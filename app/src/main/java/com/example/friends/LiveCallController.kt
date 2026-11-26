@@ -1,0 +1,724 @@
+package com.example.friends
+
+import android.Manifest
+import android.content.Context
+import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.media.AudioAttributes
+import android.media.AudioFocusRequest
+import android.media.AudioManager
+import android.media.MediaPlayer
+import android.media.ToneGenerator
+import android.os.Build
+import android.os.VibrationEffect
+import android.os.Vibrator
+import android.os.VibratorManager
+import android.util.Base64
+import android.util.Log
+import androidx.core.content.ContextCompat
+import com.example.R
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
+
+data class LiveCallUiState(
+    val callId: String? = null,
+    val isVideoCall: Boolean = false,
+    val isMinimized: Boolean = false,
+    val isMuted: Boolean = false,
+    val isSpeakerOn: Boolean = false,
+    val isCameraEnabled: Boolean = true,
+    val isNoiseCancellationOn: Boolean = true,
+    val isFrontCamera: Boolean = true,
+    val hasLocalVideo: Boolean = false,
+    val hasRemoteVideo: Boolean = false,
+    val connectionStatus: WebRtcConnectionStatus = WebRtcConnectionStatus.IDLE,
+    val elapsedSeconds: Int = 0,
+    val isRecording: Boolean = false,
+    val recordingSeconds: Int = 0,
+    val webRtcStarted: Boolean = false,
+    val hasAudioPermission: Boolean = false,
+    val hasCameraPermission: Boolean = false,
+    val videoResolution: CallVideoResolution = CallVideoResolution.LOW,
+    val remoteCloudVideoBitmap: Bitmap? = null,
+    val isPeerCloudCameraOn: Boolean = false,
+    val peerCloudResolutionLabel: String? = null
+)
+
+/**
+ * Persistent ViewModel-scoped Call Controller.
+ *
+ * Keeps WebRTC peer connections, Cloud Video Relay (Low/Medium/High resolution), microphone noise
+ * cancellation, camera streams, audio focus, call recording, ringing tones, and OngoingCallService
+ * alive independently of Compose UI — allowing calls to stay active while minimized or backgrounded.
+ */
+class LiveCallController(
+    private val appContext: Context,
+    private val scope: CoroutineScope,
+    private val currentUserId: String,
+    private val getPreferredVideoResolution: () -> CallVideoResolution,
+    private val observeSignals: (String) -> Flow<List<CallSignal>>,
+    private val sendOffer: (callId: String, peerUid: String, sdp: String) -> Unit,
+    private val sendAnswer: (callId: String, peerUid: String, sdp: String) -> Unit,
+    private val sendIceCandidate: (callId: String, peerUid: String, candidate: String, sdpMid: String, sdpMLineIndex: Int) -> Unit,
+    private val observeVideoFrames: (String) -> Flow<List<CallVideoFrame>>,
+    private val publishVideoFrame: suspend (
+        callId: String,
+        peerUid: String,
+        frameBase64: String,
+        resolution: CallVideoResolution,
+        cameraEnabled: Boolean,
+        seq: Long
+    ) -> Unit,
+    private val clearVideoFrame: suspend (callId: String) -> Unit,
+    private val onRecordingSaved: (CallRecordingItem) -> Unit,
+    private val onFeedback: (String) -> Unit
+) {
+    private val _uiState = MutableStateFlow(LiveCallUiState(videoResolution = getPreferredVideoResolution()))
+    val uiState: StateFlow<LiveCallUiState> = _uiState.asStateFlow()
+
+    private val _webRtcManager = MutableStateFlow<WebRtcCallManager?>(null)
+    val webRtcManager: StateFlow<WebRtcCallManager?> = _webRtcManager.asStateFlow()
+
+    private var activeSession: CallSession? = null
+    private var signalCollectorJob: Job? = null
+    private var cloudVideoCollectorJob: Job? = null
+    private var managerObserversJob: Job? = null
+    private var elapsedTimerJob: Job? = null
+    private var recordingTimerJob: Job? = null
+    private val processedSignalIds = LinkedHashSet<String>()
+    private val cloudFrameSeq = AtomicLong(0L)
+    private val isPublishingCloudFrame = AtomicBoolean(false)
+    private var lastDecodedPeerSeq: Long = -1L
+
+    // Ringing tone & vibration state
+    private var ringingCallKey: String? = null
+    private var ringingPlayer: MediaPlayer? = null
+    private var fallbackTone: ToneGenerator? = null
+    private var activeVibrator: Vibrator? = null
+
+    // AudioManager voice routing & AudioFocus state
+    private var audioRoutingConfigured = false
+    private var previousAudioMode: Int = AudioManager.MODE_NORMAL
+    private var previousMicMute: Boolean = false
+    private var previousSpeakerOn: Boolean = false
+    private var audioFocusRequest: AudioFocusRequest? = null
+
+    fun syncCallSession(session: CallSession?) {
+        if (session == null) {
+            if (activeSession != null || _webRtcManager.value != null) {
+                tearDownImmediately()
+            }
+            return
+        }
+
+        val previous = activeSession
+        val isNewCall = previous == null || previous.id != session.id
+        activeSession = session
+
+        val isIncoming = session.calleeUid == currentUserId
+        val isCaller = !isIncoming
+        val isVideo = session.callTypeEnum == CallType.VIDEO
+        val isRinging = session.statusEnum == CallStatus.RINGING
+        val isActive = session.statusEnum == CallStatus.ACTIVE
+        val peerUid = if (isIncoming) session.callerUid else session.calleeUid
+        val peerName = if (isIncoming) session.callerName else session.calleeName
+
+        val hasAudio = hasPermission(Manifest.permission.RECORD_AUDIO)
+        val hasCamera = hasPermission(Manifest.permission.CAMERA)
+
+        if (isNewCall) {
+            tearDownResourcesOnly()
+            processedSignalIds.clear()
+            cloudFrameSeq.set(0L)
+            lastDecodedPeerSeq = -1L
+            val selectedRes = getPreferredVideoResolution()
+
+            val manager = WebRtcCallManager(
+                context = appContext,
+                isVideoCall = isVideo,
+                isCaller = isCaller,
+                initialVideoResolution = selectedRes,
+                onLocalOfferCreated = { sdp -> sendOffer(session.id, peerUid, sdp) },
+                onLocalAnswerCreated = { sdp -> sendAnswer(session.id, peerUid, sdp) },
+                onLocalIceCandidate = { cand, mid, idx -> sendIceCandidate(session.id, peerUid, cand, mid, idx) },
+                onCloudVideoFrameReady = if (isVideo) {
+                    { frameB64 -> enqueueCloudFrameUpload(session.id, peerUid, frameB64) }
+                } else {
+                    null
+                }
+            )
+            _webRtcManager.value = manager
+            _uiState.value = LiveCallUiState(
+                callId = session.id,
+                isVideoCall = isVideo,
+                isMinimized = false,
+                isMuted = false,
+                isSpeakerOn = isVideo, // Earpiece by default for voice calls -> much less echo/noise
+                isCameraEnabled = isVideo,
+                isNoiseCancellationOn = true,
+                isFrontCamera = true,
+                hasAudioPermission = hasAudio,
+                hasCameraPermission = hasCamera,
+                videoResolution = selectedRes
+            )
+            attachManagerObservers(manager)
+            startSignalCollection(session.id, isCaller, manager)
+            if (isVideo) {
+                startCloudVideoCollection(session.id)
+            }
+
+            // Immediately start local camera preview for outgoing video call
+            if (isVideo && !isIncoming && hasCamera) {
+                manager.startLocalCameraPreviewIfNeeded(hasCamera)
+            }
+        } else {
+            _uiState.update {
+                it.copy(
+                    hasAudioPermission = hasAudio,
+                    hasCameraPermission = hasCamera
+                )
+            }
+        }
+
+        // Manage ringing tune & vibration
+        if (isRinging) {
+            ensureRinging(session.id, isIncoming)
+        } else {
+            stopRinging()
+        }
+
+        // Manage active call lifecycle (WebRTC start, AudioManager, Timer, Background Foreground Service)
+        if (isActive) {
+            configureAudioRoutingForCall()
+            ensureElapsedTimerRunning()
+            maybeStartWebRtcEngine()
+            if (hasAudio) {
+                OngoingCallService.startOrUpdate(
+                    context = appContext,
+                    callId = session.id,
+                    peerName = peerName,
+                    isVideo = isVideo,
+                    isRecording = _uiState.value.isRecording
+                )
+            }
+        }
+    }
+
+    fun onPermissionsUpdated() {
+        val hasAudio = hasPermission(Manifest.permission.RECORD_AUDIO)
+        val hasCamera = hasPermission(Manifest.permission.CAMERA)
+        _uiState.update {
+            it.copy(
+                hasAudioPermission = hasAudio,
+                hasCameraPermission = hasCamera
+            )
+        }
+        val session = activeSession ?: return
+        val isVideo = session.callTypeEnum == CallType.VIDEO
+        val isIncoming = session.calleeUid == currentUserId
+
+        if (isVideo && hasCamera && (!isIncoming || session.statusEnum == CallStatus.ACTIVE)) {
+            val manager = _webRtcManager.value
+            if (_uiState.value.webRtcStarted) {
+                manager?.attachLocalCameraIfReady(true)
+            } else {
+                manager?.startLocalCameraPreviewIfNeeded(true)
+            }
+        }
+        if (session.statusEnum == CallStatus.ACTIVE) {
+            maybeStartWebRtcEngine()
+            if (hasAudio) {
+                val peerName = if (isIncoming) session.callerName else session.calleeName
+                OngoingCallService.startOrUpdate(
+                    context = appContext,
+                    callId = session.id,
+                    peerName = peerName,
+                    isVideo = isVideo,
+                    isRecording = _uiState.value.isRecording
+                )
+            }
+        }
+    }
+
+    private fun maybeStartWebRtcEngine() {
+        val session = activeSession ?: return
+        if (session.statusEnum != CallStatus.ACTIVE) return
+        val manager = _webRtcManager.value ?: return
+        val state = _uiState.value
+        if (state.webRtcStarted) {
+            // If WebRTC is already running and camera permission just arrived, bind camera track now
+            if (state.isVideoCall && hasPermission(Manifest.permission.CAMERA)) {
+                manager.attachLocalCameraIfReady(true)
+            }
+            return
+        }
+
+        val hasAudio = hasPermission(Manifest.permission.RECORD_AUDIO)
+        val hasCamera = hasPermission(Manifest.permission.CAMERA)
+        // Start WebRTC as soon as audio permission is granted (never stall peer video waiting for camera permission!)
+        if (!hasAudio) return
+
+        manager.start(hasAudioPermission = hasAudio, hasCameraPermission = hasCamera)
+        manager.setAudioMuted(state.isMuted)
+        if (state.isVideoCall) {
+            manager.setVideoEnabled(state.isCameraEnabled)
+        }
+        manager.setNoiseCancellationEnabled(state.isNoiseCancellationOn)
+        _uiState.update {
+            it.copy(
+                webRtcStarted = true,
+                hasAudioPermission = hasAudio,
+                hasCameraPermission = hasCamera
+            )
+        }
+    }
+
+    private fun attachManagerObservers(manager: WebRtcCallManager) {
+        managerObserversJob?.cancel()
+        managerObserversJob = scope.launch {
+            launch {
+                manager.connectionStatus.collect { status ->
+                    _uiState.update { it.copy(connectionStatus = status) }
+                }
+            }
+            launch {
+                manager.hasRemoteVideo.collect { hasRemote ->
+                    _uiState.update { it.copy(hasRemoteVideo = hasRemote) }
+                }
+            }
+            launch {
+                manager.hasLocalVideo.collect { hasLocal ->
+                    _uiState.update { it.copy(hasLocalVideo = hasLocal) }
+                }
+            }
+            launch {
+                manager.isFrontCamera.collect { isFront ->
+                    _uiState.update { it.copy(isFrontCamera = isFront) }
+                }
+            }
+            launch {
+                manager.isNoiseCancellationEnabled.collect { enabled ->
+                    _uiState.update { it.copy(isNoiseCancellationOn = enabled) }
+                }
+            }
+        }
+    }
+
+    private fun startSignalCollection(callId: String, isCaller: Boolean, manager: WebRtcCallManager) {
+        signalCollectorJob?.cancel()
+        signalCollectorJob = scope.launch {
+            val webRtcReadyFlow = _uiState.map { it.webRtcStarted && it.callId == callId }.distinctUntilChanged()
+            combine(observeSignals(callId), webRtcReadyFlow) { signals, ready ->
+                signals to ready
+            }.collect { (signals, ready) ->
+                if (!ready || activeSession?.id != callId) return@collect
+                for (signal in signals) {
+                    if (signal.senderUid == currentUserId) continue
+                    if (!processedSignalIds.add(signal.id)) continue
+                    when (signal.signalType.uppercase()) {
+                        "OFFER" -> {
+                            val sdp = signal.sdp
+                            if (!sdp.isNullOrBlank()) {
+                                manager.onRemoteOfferReceived(sdp)
+                            }
+                        }
+                        "ANSWER" -> {
+                            val sdp = signal.sdp
+                            if (!sdp.isNullOrBlank()) {
+                                manager.onRemoteAnswerReceived(sdp)
+                            }
+                        }
+                        "ICE" -> {
+                            val cand = signal.iceCandidate
+                            if (!cand.isNullOrBlank()) {
+                                manager.onRemoteIceCandidateReceived(
+                                    candidateStr = cand,
+                                    sdpMid = signal.iceSdpMid ?: "0",
+                                    sdpMLineIndex = signal.iceSdpMLineIndex ?: 0
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private fun enqueueCloudFrameUpload(callId: String, peerUid: String, frameBase64: String) {
+        val session = activeSession ?: return
+        if (session.id != callId || session.statusEnum != CallStatus.ACTIVE) return
+        if (!_uiState.value.isCameraEnabled) return
+        if (!isPublishingCloudFrame.compareAndSet(false, true)) return
+
+        val seq = cloudFrameSeq.incrementAndGet()
+        val res = _uiState.value.videoResolution
+        scope.launch(Dispatchers.IO) {
+            try {
+                publishVideoFrame(callId, peerUid, frameBase64, res, true, seq)
+            } finally {
+                isPublishingCloudFrame.set(false)
+            }
+        }
+    }
+
+    private fun startCloudVideoCollection(callId: String) {
+        cloudVideoCollectorJob?.cancel()
+        cloudVideoCollectorJob = scope.launch {
+            observeVideoFrames(callId).collect { frames ->
+                if (activeSession?.id != callId) return@collect
+                val peerFrame = frames.firstOrNull { it.senderUid != currentUserId }
+                if (peerFrame == null || !peerFrame.cameraEnabled || peerFrame.frameBase64.isBlank()) {
+                    _uiState.update {
+                        it.copy(
+                            remoteCloudVideoBitmap = null,
+                            isPeerCloudCameraOn = false,
+                            peerCloudResolutionLabel = null
+                        )
+                    }
+                    return@collect
+                }
+                if (peerFrame.seq == lastDecodedPeerSeq && _uiState.value.remoteCloudVideoBitmap != null) {
+                    return@collect
+                }
+                lastDecodedPeerSeq = peerFrame.seq
+                val decoded = withContext(Dispatchers.Default) {
+                    runCatching {
+                        val bytes = Base64.decode(peerFrame.frameBase64, Base64.NO_WRAP)
+                        BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                    }.getOrNull()
+                }
+                if (decoded != null && activeSession?.id == callId) {
+                    val peerResLabel = CallVideoResolution.fromRaw(peerFrame.resolution).shortLabel
+                    _uiState.update {
+                        it.copy(
+                            remoteCloudVideoBitmap = decoded,
+                            isPeerCloudCameraOn = true,
+                            peerCloudResolutionLabel = peerResLabel
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    fun updateVideoResolution(resolution: CallVideoResolution) {
+        _uiState.update { it.copy(videoResolution = resolution) }
+        _webRtcManager.value?.updateVideoResolution(resolution)
+    }
+
+    fun minimize() {
+        if (activeSession == null) return
+        _uiState.update { it.copy(isMinimized = true) }
+    }
+
+    fun expand() {
+        _uiState.update { it.copy(isMinimized = false) }
+    }
+
+    fun toggleMute() {
+        val next = !_uiState.value.isMuted
+        _uiState.update { it.copy(isMuted = next) }
+        _webRtcManager.value?.setAudioMuted(next)
+        applyAudioFlags(muted = next, speakerOn = _uiState.value.isSpeakerOn)
+    }
+
+    fun toggleSpeaker() {
+        val next = !_uiState.value.isSpeakerOn
+        _uiState.update { it.copy(isSpeakerOn = next) }
+        applyAudioFlags(muted = _uiState.value.isMuted, speakerOn = next)
+    }
+
+    fun toggleCamera() {
+        if (!_uiState.value.isVideoCall) return
+        val next = !_uiState.value.isCameraEnabled
+        _uiState.update { it.copy(isCameraEnabled = next) }
+        _webRtcManager.value?.setVideoEnabled(next)
+        val session = activeSession
+        if (!next && session != null && session.statusEnum == CallStatus.ACTIVE) {
+            val peerUid = if (session.calleeUid == currentUserId) session.callerUid else session.calleeUid
+            val seq = cloudFrameSeq.incrementAndGet()
+            val res = _uiState.value.videoResolution
+            scope.launch(Dispatchers.IO) {
+                publishVideoFrame(session.id, peerUid, "", res, false, seq)
+            }
+        }
+    }
+
+    fun switchCamera() {
+        if (!_uiState.value.isVideoCall) return
+        _webRtcManager.value?.switchCamera()
+    }
+
+    fun toggleNoiseCancellation() {
+        val next = !_uiState.value.isNoiseCancellationOn
+        _uiState.update { it.copy(isNoiseCancellationOn = next) }
+        _webRtcManager.value?.setNoiseCancellationEnabled(next)
+        onFeedback(if (next) "Background noise cancellation enabled" else "Background noise cancellation off")
+    }
+
+    fun toggleRecording() {
+        val session = activeSession ?: return
+        val manager = _webRtcManager.value ?: return
+        if (!_uiState.value.webRtcStarted) {
+            onFeedback("Wait until the call connects before recording audio.")
+            return
+        }
+        val peerName = if (session.calleeUid == currentUserId) session.callerName else session.calleeName
+        if (_uiState.value.isRecording) {
+            val saved = manager.stopAudioRecording()
+            recordingTimerJob?.cancel()
+            recordingTimerJob = null
+            _uiState.update { it.copy(isRecording = false, recordingSeconds = 0) }
+            updateOngoingServiceNotification()
+            if (saved != null) {
+                onRecordingSaved(saved)
+                onFeedback("Call audio recording saved (${MediaAttachmentHelper.formatSeconds(saved.durationSec)})")
+            } else {
+                onFeedback("Recording stopped")
+            }
+        } else {
+            manager.startAudioRecording(peerName)
+                .onSuccess {
+                    _uiState.update { it.copy(isRecording = true, recordingSeconds = 0) }
+                    updateOngoingServiceNotification()
+                    recordingTimerJob?.cancel()
+                    recordingTimerJob = scope.launch {
+                        while (isActive) {
+                            delay(1000L)
+                            _uiState.update { it.copy(recordingSeconds = it.recordingSeconds + 1) }
+                        }
+                    }
+                    onFeedback("Recording call audio…")
+                }
+                .onFailure { err ->
+                    onFeedback(err.localizedMessage ?: "Couldn't start audio recording")
+                }
+        }
+    }
+
+    fun tearDownImmediately() {
+        val endedCallId = activeSession?.id
+        activeSession = null
+        tearDownResourcesOnly(endedCallId)
+        _uiState.value = LiveCallUiState(videoResolution = getPreferredVideoResolution())
+    }
+
+    private fun tearDownResourcesOnly(endedCallId: String? = null) {
+        stopRinging()
+        OngoingCallService.stop(appContext)
+        signalCollectorJob?.cancel()
+        signalCollectorJob = null
+        cloudVideoCollectorJob?.cancel()
+        cloudVideoCollectorJob = null
+        managerObserversJob?.cancel()
+        managerObserversJob = null
+        elapsedTimerJob?.cancel()
+        elapsedTimerJob = null
+        recordingTimerJob?.cancel()
+        recordingTimerJob = null
+        processedSignalIds.clear()
+        lastDecodedPeerSeq = -1L
+
+        if (!endedCallId.isNullOrBlank()) {
+            scope.launch(Dispatchers.IO) {
+                runCatching { clearVideoFrame(endedCallId) }
+            }
+        }
+
+        val manager = _webRtcManager.value
+        _webRtcManager.value = null
+        val savedRecording = manager?.release()
+        if (savedRecording != null) {
+            onRecordingSaved(savedRecording)
+            onFeedback("Call audio recording saved")
+        }
+        restoreAudioRouting()
+    }
+
+    private fun updateOngoingServiceNotification() {
+        val session = activeSession ?: return
+        if (session.statusEnum != CallStatus.ACTIVE) return
+        if (!hasPermission(Manifest.permission.RECORD_AUDIO)) return
+        val peerName = if (session.calleeUid == currentUserId) session.callerName else session.calleeName
+        OngoingCallService.startOrUpdate(
+            context = appContext,
+            callId = session.id,
+            peerName = peerName,
+            isVideo = session.callTypeEnum == CallType.VIDEO,
+            isRecording = _uiState.value.isRecording
+        )
+    }
+
+    private fun ensureElapsedTimerRunning() {
+        if (elapsedTimerJob?.isActive == true) return
+        elapsedTimerJob = scope.launch {
+            while (isActive) {
+                delay(1000L)
+                _uiState.update { it.copy(elapsedSeconds = it.elapsedSeconds + 1) }
+            }
+        }
+    }
+
+    private fun ensureRinging(callId: String, isIncoming: Boolean) {
+        val key = "${callId}_${isIncoming}"
+        if (ringingCallKey == key) return
+        stopRinging()
+        ringingCallKey = key
+
+        val rawRes = if (isIncoming) R.raw.incoming_call_tune else R.raw.outgoing_call_tune
+        val audioUsage = if (isIncoming) {
+            AudioAttributes.USAGE_NOTIFICATION_RINGTONE
+        } else {
+            AudioAttributes.USAGE_VOICE_COMMUNICATION_SIGNALLING
+        }
+
+        val started = runCatching {
+            val afd = appContext.resources.openRawResourceFd(rawRes)
+            val mp = MediaPlayer().apply {
+                setAudioAttributes(
+                    AudioAttributes.Builder()
+                        .setUsage(audioUsage)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                        .build()
+                )
+                setDataSource(afd.fileDescriptor, afd.startOffset, afd.length)
+                afd.close()
+                isLooping = true
+                prepare()
+                start()
+            }
+            ringingPlayer = mp
+            true
+        }.getOrElse { err ->
+            Log.w(TAG, "Custom ringing tune failed", err)
+            false
+        }
+
+        if (!started && !isIncoming) {
+            runCatching {
+                fallbackTone = ToneGenerator(AudioManager.STREAM_VOICE_CALL, 70).apply {
+                    startTone(ToneGenerator.TONE_SUP_RINGTONE)
+                }
+            }
+        }
+
+        if (isIncoming) {
+            runCatching {
+                val vibrator = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    appContext.getSystemService(VibratorManager::class.java)?.defaultVibrator
+                } else {
+                    @Suppress("DEPRECATION")
+                    appContext.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
+                }
+                activeVibrator = vibrator
+                val pattern = longArrayOf(0, 700, 900)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    vibrator?.vibrate(VibrationEffect.createWaveform(pattern, 0))
+                } else {
+                    @Suppress("DEPRECATION")
+                    vibrator?.vibrate(pattern, 0)
+                }
+            }
+        }
+    }
+
+    private fun stopRinging() {
+        ringingCallKey = null
+        runCatching { ringingPlayer?.stop() }
+        runCatching { ringingPlayer?.release() }
+        ringingPlayer = null
+        runCatching { fallbackTone?.stopTone() }
+        runCatching { fallbackTone?.release() }
+        fallbackTone = null
+        runCatching { activeVibrator?.cancel() }
+        activeVibrator = null
+    }
+
+    private fun configureAudioRoutingForCall() {
+        if (audioRoutingConfigured) return
+        val audioManager = appContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
+        audioRoutingConfigured = true
+        previousAudioMode = audioManager.mode
+        previousMicMute = audioManager.isMicrophoneMute
+        @Suppress("DEPRECATION")
+        previousSpeakerOn = audioManager.isSpeakerphoneOn
+
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
+                    .setAudioAttributes(
+                        AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                            .build()
+                    )
+                    .setAcceptsDelayedFocusGain(false)
+                    .build()
+                audioFocusRequest = req
+                audioManager.requestAudioFocus(req)
+            } else {
+                @Suppress("DEPRECATION")
+                audioManager.requestAudioFocus(
+                    null,
+                    AudioManager.STREAM_VOICE_CALL,
+                    AudioManager.AUDIOFOCUS_GAIN_TRANSIENT
+                )
+            }
+            audioManager.mode = AudioManager.MODE_IN_COMMUNICATION
+            applyAudioFlags(muted = _uiState.value.isMuted, speakerOn = _uiState.value.isSpeakerOn)
+        }.onFailure { err ->
+            Log.w(TAG, "AudioManager setup failed", err)
+        }
+    }
+
+    private fun applyAudioFlags(muted: Boolean, speakerOn: Boolean) {
+        val audioManager = appContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
+        runCatching {
+            audioManager.isMicrophoneMute = muted
+            @Suppress("DEPRECATION")
+            audioManager.isSpeakerphoneOn = speakerOn
+        }
+    }
+
+    private fun restoreAudioRouting() {
+        if (!audioRoutingConfigured) return
+        audioRoutingConfigured = false
+        val audioManager = appContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
+        runCatching {
+            audioManager.mode = previousAudioMode
+            audioManager.isMicrophoneMute = previousMicMute
+            @Suppress("DEPRECATION")
+            audioManager.isSpeakerphoneOn = previousSpeakerOn
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                audioFocusRequest?.let { audioManager.abandonAudioFocusRequest(it) }
+                audioFocusRequest = null
+            } else {
+                @Suppress("DEPRECATION")
+                audioManager.abandonAudioFocus(null)
+            }
+        }
+    }
+
+    private fun hasPermission(permission: String): Boolean =
+        ContextCompat.checkSelfPermission(appContext, permission) == PackageManager.PERMISSION_GRANTED
+
+    companion object {
+        private const val TAG = "LiveCallController"
+    }
+}

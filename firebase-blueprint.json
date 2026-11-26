@@ -1,0 +1,404 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private per-user profile storing unique handle, ECDH chat public key, avatar, online visibility preference, and UI theme accent.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "handle": { "type": "string", "description": "Unique ID-XXXXXX handle" },
+        "displayName": { "type": "string" },
+        "chatPublicKey": { "type": "string" },
+        "avatarBase64": { "type": "string" },
+        "showOnlineStatus": { "type": "boolean" },
+        "themeAccent": { "type": "string", "enum": ["TEAL", "INDIGO", "OCEAN", "CORAL", "AMBER", "VIOLET"] },
+        "deletionScheduledAtMillis": { "type": "integer", "description": "Epoch millis when scheduled account deletion takes effect (7-day grace period); 0 or omitted when active." },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "handle", "displayName", "createdAt", "updatedAt"]
+    },
+    "UserDirectoryEntry": {
+      "title": "UserDirectoryEntry",
+      "description": "PII-free exact-ID lookup entry mapping ID-XXXXXX to user UID, display name, avatar, and ECDH chat public key (get only, no list).",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string" },
+        "handle": { "type": "string" },
+        "displayName": { "type": "string" },
+        "chatPublicKey": { "type": "string" },
+        "avatarBase64": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "handle", "displayName", "createdAt", "updatedAt"]
+    },
+    "UserPresence": {
+      "title": "UserPresence",
+      "description": "Real-time online presence and synced profile avatar scoped to the user and their mutual friends.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string" },
+        "online": { "type": "boolean" },
+        "showOnlineStatus": { "type": "boolean" },
+        "lastSeenMillis": { "type": "integer" },
+        "avatarBase64": { "type": "string" },
+        "viewerUids": { "type": "array", "items": { "type": "string" } },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "online", "showOnlineStatus", "lastSeenMillis", "viewerUids", "updatedAt"]
+    },
+    "VaultCloudConfig": {
+      "title": "VaultCloudConfig",
+      "description": "Zero-knowledge PBKDF2/AES-GCM wrapped vault key blobs so users keep their existing partition PIN/Access Key across app reinstalls.",
+      "type": "object",
+      "properties": {
+        "pbkdf2Salt": { "type": "string" },
+        "wrappedMaster": { "type": "string" },
+        "recoverySalt": { "type": "string" },
+        "recoveryWrappedMaster": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["pbkdf2Salt", "wrappedMaster", "recoverySalt", "recoveryWrappedMaster", "createdAt", "updatedAt"]
+    },
+    "ChatReadMarker": {
+      "title": "ChatReadMarker",
+      "description": "Per-user last-read timestamp for a friend chat used to count distinct people with unread messages.",
+      "type": "object",
+      "properties": {
+        "chatId": { "type": "string" },
+        "lastReadAtMillis": { "type": "integer" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["chatId", "lastReadAtMillis", "updatedAt"]
+    },
+    "ChatThreadSummary": {
+      "title": "ChatThreadSummary",
+      "description": "Lightweight chat summary tracking last sender and timestamp for unread counts and notifications.",
+      "type": "object",
+      "properties": {
+        "chatId": { "type": "string" },
+        "participants": { "type": "array", "items": { "type": "string" } },
+        "lastMessageSenderUid": { "type": "string" },
+        "lastMessageSenderName": { "type": "string" },
+        "lastMessageAtMillis": { "type": "integer" },
+        "lastMessageType": { "type": "string", "enum": ["TEXT", "IMAGE", "VIDEO", "AUDIO", "DOCUMENT", "DELETED"] },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["chatId", "participants", "lastMessageSenderUid", "lastMessageSenderName", "lastMessageAtMillis", "lastMessageType", "updatedAt"]
+    },
+    "FriendRequest": {
+      "title": "FriendRequest",
+      "description": "Friend request between two authenticated users with deterministic ID {fromUid}_{toUid}.",
+      "type": "object",
+      "properties": {
+        "fromUid": { "type": "string" },
+        "fromHandle": { "type": "string" },
+        "fromName": { "type": "string" },
+        "toUid": { "type": "string" },
+        "toHandle": { "type": "string" },
+        "toName": { "type": "string" },
+        "status": { "type": "string", "enum": ["PENDING", "ACCEPTED", "REJECTED"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["fromUid", "fromHandle", "fromName", "toUid", "toHandle", "toName", "status", "createdAt", "updatedAt"]
+    },
+    "FriendRecord": {
+      "title": "FriendRecord",
+      "description": "Mutually accepted friend stored under /users/{userId}/friends/{friendUid}.",
+      "type": "object",
+      "properties": {
+        "friendUid": { "type": "string" },
+        "friendHandle": { "type": "string" },
+        "friendName": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["friendUid", "friendHandle", "friendName", "createdAt"]
+    },
+    "BlockedUserRecord": {
+      "title": "BlockedUserRecord",
+      "description": "User blocked by the account owner, stored under /users/{userId}/blocked_users/{blockedUid}.",
+      "type": "object",
+      "properties": {
+        "blockedUid": { "type": "string" },
+        "blockedHandle": { "type": "string" },
+        "blockedName": { "type": "string" },
+        "avatarBase64": { "type": "string" },
+        "blockedAtMillis": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["blockedUid", "blockedHandle", "blockedName", "blockedAtMillis", "createdAt"]
+    },
+    "SharedItem": {
+      "title": "SharedItem",
+      "description": "Normal or alarm task assigned exclusively between mutually accepted friends, with delete-for-me and delete-for-everyone support.",
+      "type": "object",
+      "properties": {
+        "senderUid": { "type": "string" },
+        "senderName": { "type": "string" },
+        "senderHandle": { "type": "string" },
+        "recipientUid": { "type": "string" },
+        "recipientName": { "type": "string" },
+        "recipientHandle": { "type": "string" },
+        "title": { "type": "string" },
+        "notes": { "type": "string" },
+        "priority": { "type": "string", "enum": ["LOW", "MEDIUM", "HIGH", "URGENT"] },
+        "taskKind": { "type": "string", "enum": ["NORMAL", "ALARM"] },
+        "alarmTimeMillis": { "type": "integer" },
+        "deletedForEveryone": { "type": "boolean" },
+        "deletedByUid": { "type": "string" },
+        "deletedByName": { "type": "string" },
+        "deletedForUids": { "type": "array", "items": { "type": "string" } },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["senderUid", "senderName", "senderHandle", "recipientUid", "title", "notes", "priority", "createdAt"]
+    },
+    "EncryptedChatMessage": {
+      "title": "EncryptedChatMessage",
+      "description": "End-to-end AES-256-GCM encrypted message with optional encrypted audio/video/image/document attachment and delete-for-me / delete-for-everyone support.",
+      "type": "object",
+      "properties": {
+        "chatId": { "type": "string" },
+        "senderUid": { "type": "string" },
+        "senderName": { "type": "string" },
+        "recipientUid": { "type": "string" },
+        "participants": { "type": "array", "items": { "type": "string" } },
+        "ciphertext": { "type": "string" },
+        "encryptionMode": { "type": "string", "enum": ["ECDH_AES256_GCM", "PASSPHRASE_AES256_GCM"] },
+        "messageType": { "type": "string", "enum": ["TEXT", "IMAGE", "VIDEO", "AUDIO", "DOCUMENT"] },
+        "attachmentName": { "type": "string" },
+        "attachmentMimeType": { "type": "string" },
+        "attachmentSizeBytes": { "type": "integer" },
+        "attachmentDurationSec": { "type": "integer" },
+        "attachmentChunkCount": { "type": "integer" },
+        "inlineMediaCiphertext": { "type": "string" },
+        "deletedForEveryone": { "type": "boolean" },
+        "deletedByUid": { "type": "string" },
+        "deletedByName": { "type": "string" },
+        "deletedForUids": { "type": "array", "items": { "type": "string" } },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["chatId", "senderUid", "senderName", "recipientUid", "participants", "ciphertext", "encryptionMode", "createdAt"]
+    },
+    "EncryptedMediaChunk": {
+      "title": "EncryptedMediaChunk",
+      "description": "Encrypted chunk of a chat attachment larger than inline Firestore threshold.",
+      "type": "object",
+      "properties": {
+        "chunkIndex": { "type": "integer" },
+        "senderUid": { "type": "string" },
+        "participants": { "type": "array", "items": { "type": "string" } },
+        "ciphertext": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["chunkIndex", "senderUid", "participants", "ciphertext", "createdAt"]
+    },
+    "Task": {
+      "title": "Task",
+      "description": "An offline-first task owned by a signed-in user.",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string" },
+        "description": { "type": "string" },
+        "completed": { "type": "boolean" },
+        "priority": { "type": "string", "enum": ["LOW", "MEDIUM", "HIGH", "URGENT"] },
+        "projectId": { "type": "string" },
+        "dueDateMillis": { "type": "integer" },
+        "tags": { "type": "array", "items": { "type": "string" } },
+        "checklist": { "type": "array", "items": { "type": "string" } },
+        "sortOrder": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["title", "description", "completed", "priority", "projectId", "tags", "checklist", "sortOrder", "createdAt", "updatedAt"]
+    },
+    "Project": {
+      "title": "Project",
+      "description": "A project folder owned by a signed-in user.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string" },
+        "colorKey": { "type": "string", "enum": ["TEAL", "CORAL", "AMBER", "INDIGO", "EMERALD", "SLATE"] },
+        "iconKey": { "type": "string", "enum": ["INBOX", "WORK", "HOME", "BOLT", "STAR", "FOLDER"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["name", "colorKey", "iconKey", "createdAt", "updatedAt"]
+    },
+    "FriendStatus": {
+      "title": "FriendStatus",
+      "description": "24-hour disappearing status update supporting text, photo, video, and audio visible exclusively to the author and accepted friends.",
+      "type": "object",
+      "properties": {
+        "authorUid": { "type": "string" },
+        "authorName": { "type": "string" },
+        "authorHandle": { "type": "string" },
+        "viewerUids": { "type": "array", "items": { "type": "string" } },
+        "text": { "type": "string" },
+        "bgColorKey": { "type": "string", "enum": ["TEAL", "NAVY", "EMERALD", "CORAL", "INDIGO", "AMBER"] },
+        "moodEmoji": { "type": "string" },
+        "mediaType": { "type": "string", "enum": ["TEXT", "IMAGE", "VIDEO", "AUDIO"] },
+        "mediaMimeType": { "type": "string" },
+        "mediaBase64": { "type": "string" },
+        "thumbnailBase64": { "type": "string" },
+        "mediaDurationSec": { "type": "integer" },
+        "mediaChunkCount": { "type": "integer" },
+        "expiresAtMillis": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["authorUid", "authorName", "authorHandle", "viewerUids", "text", "bgColorKey", "moodEmoji", "expiresAtMillis", "createdAt"]
+    },
+    "StatusMediaChunk": {
+      "title": "StatusMediaChunk",
+      "description": "Base64 media chunk for video/audio status updates.",
+      "type": "object",
+      "properties": {
+        "chunkIndex": { "type": "integer" },
+        "authorUid": { "type": "string" },
+        "viewerUids": { "type": "array", "items": { "type": "string" } },
+        "dataBase64": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["chunkIndex", "authorUid", "viewerUids", "dataBase64", "createdAt"]
+    },
+    "CallSession": {
+      "title": "CallSession",
+      "description": "Real-time audio/video call signaling session strictly between two mutually accepted friends.",
+      "type": "object",
+      "properties": {
+        "callerUid": { "type": "string" },
+        "callerName": { "type": "string" },
+        "callerHandle": { "type": "string" },
+        "calleeUid": { "type": "string" },
+        "calleeName": { "type": "string" },
+        "calleeHandle": { "type": "string" },
+        "participants": { "type": "array", "items": { "type": "string" } },
+        "callType": { "type": "string", "enum": ["AUDIO", "VIDEO"] },
+        "status": { "type": "string", "enum": ["RINGING", "ACTIVE", "ENDED", "DECLINED"] },
+        "answered": { "type": "boolean" },
+        "answeredAtMillis": { "type": "integer" },
+        "endedAtMillis": { "type": "integer" },
+        "talkDurationSec": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["callerUid", "callerName", "callerHandle", "calleeUid", "calleeName", "calleeHandle", "participants", "callType", "status", "createdAt", "updatedAt"]
+    },
+    "CallSignal": {
+      "title": "CallSignal",
+      "description": "WebRTC SDP Offer/Answer and trickle ICE candidates exchanged between call participants.",
+      "type": "object",
+      "properties": {
+        "callId": { "type": "string" },
+        "senderUid": { "type": "string" },
+        "recipientUid": { "type": "string" },
+        "participants": { "type": "array", "items": { "type": "string" } },
+        "signalType": { "type": "string", "enum": ["OFFER", "ANSWER", "ICE"] },
+        "sdp": { "type": "string" },
+        "iceCandidate": { "type": "string" },
+        "iceSdpMid": { "type": "string" },
+        "iceSdpMLineIndex": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["callId", "senderUid", "recipientUid", "participants", "signalType", "createdAt"]
+    },
+    "CallVideoFrame": {
+      "title": "CallVideoFrame",
+      "description": "Cloud-relayed video call frame document overwritten in place per participant at Low, Medium, or High resolution.",
+      "type": "object",
+      "properties": {
+        "callId": { "type": "string" },
+        "senderUid": { "type": "string" },
+        "participants": { "type": "array", "items": { "type": "string" } },
+        "frameBase64": { "type": "string" },
+        "resolution": { "type": "string", "enum": ["LOW", "MEDIUM", "HIGH"] },
+        "cameraEnabled": { "type": "boolean" },
+        "seq": { "type": "integer" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["callId", "senderUid", "participants", "frameBase64", "resolution", "cameraEnabled", "seq", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Owner-only user profile with unique handle, ECDH chat public key, avatar, online visibility toggle, and theme accent."
+    },
+    "/users/{userId}/vault_config/{configId}": {
+      "schema": { "$ref": "#/entities/VaultCloudConfig" },
+      "description": "Owner-only zero-knowledge wrapped vault key blobs preserved across reinstalls."
+    },
+    "/users/{userId}/chat_reads/{chatId}": {
+      "schema": { "$ref": "#/entities/ChatReadMarker" },
+      "description": "Owner-only per-chat last-read timestamps."
+    },
+    "/user_directory/{handle}": {
+      "schema": { "$ref": "#/entities/UserDirectoryEntry" },
+      "description": "Exact-ID lookup directory (get only, list denied)."
+    },
+    "/user_presence/{userId}": {
+      "schema": { "$ref": "#/entities/UserPresence" },
+      "description": "Real-time online presence and profile avatar visible to the user and mutual friends."
+    },
+    "/friend_requests/{requestId}": {
+      "schema": { "$ref": "#/entities/FriendRequest" },
+      "description": "Friend requests keyed by {fromUid}_{toUid}."
+    },
+    "/users/{userId}/friends/{friendUid}": {
+      "schema": { "$ref": "#/entities/FriendRecord" },
+      "description": "Accepted friends list for a user."
+    },
+    "/users/{userId}/blocked_users/{blockedUid}": {
+      "schema": { "$ref": "#/entities/BlockedUserRecord" },
+      "description": "Owner-only blocked contacts list preventing chat requests until unblocked."
+    },
+    "/shared_items/{shareId}": {
+      "schema": { "$ref": "#/entities/SharedItem" },
+      "description": "Tasks and notes shared between mutually accepted friends."
+    },
+    "/friend_chats/{chatId}": {
+      "schema": { "$ref": "#/entities/ChatThreadSummary" },
+      "description": "Chat thread summary for unread counts and notifications."
+    },
+    "/friend_chats/{chatId}/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/EncryptedChatMessage" },
+      "description": "End-to-end encrypted chat messages and attachments strictly between two mutually accepted friends."
+    },
+    "/friend_chats/{chatId}/messages/{messageId}/chunks/{chunkId}": {
+      "schema": { "$ref": "#/entities/EncryptedMediaChunk" },
+      "description": "Encrypted attachment chunks for chat audio/video/documents."
+    },
+    "/friend_statuses/{statusId}": {
+      "schema": { "$ref": "#/entities/FriendStatus" },
+      "description": "24-hour text/photo/video/audio status updates scoped to viewerUids."
+    },
+    "/friend_statuses/{statusId}/chunks/{chunkId}": {
+      "schema": { "$ref": "#/entities/StatusMediaChunk" },
+      "description": "Media chunks for video/audio status updates."
+    },
+    "/friend_calls/{callId}": {
+      "schema": { "$ref": "#/entities/CallSession" },
+      "description": "Audio/video call signaling sessions strictly between mutually accepted friends."
+    },
+    "/friend_calls/{callId}/signals/{signalId}": {
+      "schema": { "$ref": "#/entities/CallSignal" },
+      "description": "WebRTC SDP Offer/Answer and ICE candidates for active calls."
+    },
+    "/friend_calls/{callId}/video_frames/{frameOwnerUid}": {
+      "schema": { "$ref": "#/entities/CallVideoFrame" },
+      "description": "Cloud-relayed live video frames per call participant (overwritten in place)."
+    },
+    "/users/{userId}/tasks/{taskId}": {
+      "schema": { "$ref": "#/entities/Task" },
+      "description": "User-scoped offline-first tasks collection."
+    },
+    "/users/{userId}/projects/{projectId}": {
+      "schema": { "$ref": "#/entities/Project" },
+      "description": "User-scoped projects collection."
+    }
+  }
+}

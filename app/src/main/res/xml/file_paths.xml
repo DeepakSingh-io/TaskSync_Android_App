@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- Strictly restrict FileProvider exposure to ephemeral decrypted vault & chat previews -->
+    <cache-path
+        name="vault_preview"
+        path="vault_preview/" />
+    <cache-path
+        name="chat_media"
+        path="chat_media/" />
+    <files-path
+        name="call_recordings"
+        path="call_recordings/" />
+</paths>

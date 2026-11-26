@@ -1,0 +1,105 @@
+<resources>
+    <string name="app_name">Task Sync</string>
+
+    <!-- Auth Screen -->
+    <string name="auth_tagline">Offline-first tasks, synced effortlessly.</string>
+    <string name="auth_subtitle">Create, edit, and complete tasks anywhere — even without internet. Changes queue safely on-device and sync to the cloud the moment you reconnect.</string>
+    <string name="auth_sign_in_google">Sign in with Google</string>
+    <string name="auth_signing_in">Signing in…</string>
+    <string name="auth_feature_offline">Works Offline</string>
+    <string name="auth_feature_sync">Real-Time Cloud Sync</string>
+    <string name="auth_feature_private">Private Per-Account Vault</string>
+    <string name="auth_hero_desc">Illustration of task cards syncing between mobile and cloud</string>
+
+    <!-- Navigation -->
+    <string name="nav_tasks">Tasks</string>
+    <string name="nav_alarms">Alarms</string>
+    <string name="nav_projects">Projects</string>
+    <string name="nav_friends">Chats</string>
+    <string name="nav_storage">Storage</string>
+    <string name="nav_sync">Sync</string>
+    <string name="nav_profile">Settings</string>
+
+    <!-- Sync Status -->
+    <string name="sync_status_synced">Synced</string>
+    <string name="sync_status_syncing">Syncing %1$d…</string>
+    <string name="sync_status_offline_queued">Offline • %1$d queued</string>
+    <string name="sync_status_offline">Offline Mode</string>
+    <string name="sync_status_no_network">No Network</string>
+    <string name="sync_badge_pending">Pending Sync</string>
+    <string name="sync_badge_cloud">Cloud Synced</string>
+
+    <!-- Tasks Screen -->
+    <string name="tasks_title">My Tasks</string>
+    <string name="tasks_search_placeholder">Search tasks, notes, or #tags…</string>
+    <string name="tasks_new_task">New Task</string>
+    <string name="tasks_empty_title">All clear and synced</string>
+    <string name="tasks_empty_subtitle">Add your first task — it saves instantly to local storage and syncs automatically to the cloud.</string>
+    <string name="tasks_filtered_empty_title">No matching tasks</string>
+    <string name="tasks_filtered_empty_subtitle">Try clearing your search or switching to another filter.</string>
+    <string name="tasks_clear_filters">Clear Filters</string>
+    <string name="tasks_empty_illustration_desc">Minimal desk checklist with cloud sync badge</string>
+    <string name="tasks_inbox">Inbox</string>
+    <string name="tasks_retry">Retry</string>
+
+    <!-- Filters -->
+    <string name="filter_all">All</string>
+    <string name="filter_active">Active</string>
+    <string name="filter_today">Today</string>
+    <string name="filter_high_priority">High Priority</string>
+    <string name="filter_pending_sync">Pending Sync</string>
+    <string name="filter_completed">Completed</string>
+
+    <!-- Task Editor -->
+    <string name="editor_new_task">Create Task</string>
+    <string name="editor_edit_task">Edit Task</string>
+    <string name="editor_title_label">Task title</string>
+    <string name="editor_title_hint">What needs to get done?</string>
+    <string name="editor_notes_label">Notes</string>
+    <string name="editor_notes_hint">Add details, links, or offline context…</string>
+    <string name="editor_priority_label">Priority</string>
+    <string name="editor_project_label">Project</string>
+    <string name="editor_due_date_label">Due Date</string>
+    <string name="editor_due_none">No due date</string>
+    <string name="editor_due_today">Today</string>
+    <string name="editor_due_tomorrow">Tomorrow</string>
+    <string name="editor_due_pick">Pick date</string>
+    <string name="editor_tags_label">Tags (up to 8)</string>
+    <string name="editor_tag_hint">Add tag…</string>
+    <string name="editor_checklist_label">Checklist</string>
+    <string name="editor_checklist_hint">Add a subtask…</string>
+    <string name="editor_save">Save Task</string>
+    <string name="editor_save_offline">Queue Offline</string>
+    <string name="editor_delete">Delete</string>
+    <string name="editor_cancel">Cancel</string>
+    <string name="editor_delete_confirm_title">Delete task?</string>
+    <string name="editor_delete_confirm_body">This task will be removed locally and synced to the cloud.</string>
+
+    <!-- Projects Screen -->
+    <string name="projects_title">Projects</string>
+    <string name="projects_new_project">New Project</string>
+    <string name="projects_empty_title">Organize your work</string>
+    <string name="projects_empty_subtitle">Group tasks into dedicated projects for work, personal errands, or sprints.</string>
+    <string name="projects_dialog_create">Create Project</string>
+    <string name="projects_dialog_edit">Edit Project</string>
+    <string name="projects_name_label">Project name</string>
+    <string name="projects_color_label">Accent Color</string>
+    <string name="projects_icon_label">Icon</string>
+    <string name="projects_delete_confirm_title">Delete project?</string>
+    <string name="projects_delete_confirm_body">Tasks in this project will safely remain in your Inbox.</string>
+
+    <!-- Sync Center Screen -->
+    <string name="sync_center_title">Sync Center</string>
+    <string name="sync_health_title">Synchronization Engine</string>
+    <string name="sync_offline_mode_title">Work Offline Mode</string>
+    <string name="sync_offline_mode_subtitle">Pause cloud network sync to test offline writes. Edits stay safe on-device until re-enabled.</string>
+    <string name="sync_now_button">Sync Now</string>
+    <string name="sync_syncing_button">Syncing…</string>
+    <string name="sync_queue_title">Pending Sync Queue</string>
+    <string name="sync_queue_empty">All local changes are synchronized with Cloud Firestore.</string>
+    <string name="sync_activity_title">Sync Activity Log</string>
+    <string name="sync_activity_empty">Sync events will appear here as you create or update tasks.</string>
+    <string name="sync_account_title">Cloud Account</string>
+    <string name="sync_sign_out">Sign Out</string>
+    <string name="sync_last_synced_never">Not yet synced this session</string>
+</resources>

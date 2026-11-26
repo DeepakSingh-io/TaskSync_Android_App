@@ -1,0 +1,26 @@
+# Keep @Keep annotated Firestore models and no-arg constructors
+-keep @androidx.annotation.Keep class * { *; }
+-keepclassmembers class com.example.data.** {
+    public <init>(...);
+}
+-keepclassmembers class com.example.friends.** {
+    public <init>(...);
+}
+
+# Preserve generic signatures for Firestore CustomClassMapper
+-keepattributes Signature,InnerClasses,EnclosingMethod,RuntimeVisibleAnnotations
+
+# WorkManager Workers
+-keep class * extends androidx.work.CoroutineWorker {
+    public <init>(android.content.Context, androidx.work.WorkerParameters);
+}
+
+# Keep WebRTC native JNI classes
+-keep class org.webrtc.** { *; }
+-dontwarn org.webrtc.**
+
+# Strip debug logs in release builds
+-assumenosideeffects class android.util.Log {
+    public static int v(...);
+    public static int d(...);
+}

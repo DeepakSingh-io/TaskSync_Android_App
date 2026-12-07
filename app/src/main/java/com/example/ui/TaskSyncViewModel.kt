@@ -5,31 +5,23 @@ import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.ChecklistEntry
-import com.example.data.NetworkMonitor
 import com.example.data.ProjectColor
 import com.example.data.ProjectIcon
-import com.example.data.SyncLogEntry
-import com.example.data.SyncLogKind
 import com.example.data.SyncedProject
 import com.example.data.SyncedTask
 import com.example.data.TaskFilter
 import com.example.data.TaskPriority
 import com.example.data.TaskSyncRepository
-import com.example.data.WriteOutcome
 import com.example.sync.SyncAlarmScheduler
-import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
-import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
-import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-import java.util.concurrent.atomic.AtomicLong
 
 sealed interface UiState<out T> {
     data object Loading : UiState<Nothing>
@@ -38,55 +30,27 @@ sealed interface UiState<out T> {
 }
 
 enum class AppDestination {
-    TASKS,
-    ALARMS,
-    FRIENDS,
-    STORAGE,
-    PROFILE
-}
-
-data class SyncStatusUi(
-    val isDeviceOnline: Boolean = true,
-    val isManualOffline: Boolean = false,
-    val isSyncing: Boolean = false,
-    val pendingTaskCount: Int = 0,
-    val pendingProjectCount: Int = 0,
-    val hasCacheOnlyData: Boolean = false,
-    val lastSyncedAtMillis: Long? = null
-) {
-    val isEffectivelyOnline: Boolean get() = isDeviceOnline && !isManualOffline
-    val totalPendingCount: Int get() = pendingTaskCount + pendingProjectCount
+    CHATS,
+    STATUS,
+    CALLS,
+    SETTINGS
 }
 
 class TaskSyncViewModel(
     private val appContext: Context,
     private val repository: TaskSyncRepository,
-    networkMonitor: NetworkMonitor,
     private val currentUserId: String
 ) : ViewModel() {
 
     private val _armedTaskAlarmIds = MutableStateFlow(SyncAlarmScheduler.getArmedTaskAlarmIds(appContext))
     val armedTaskAlarmIds: StateFlow<Set<String>> = _armedTaskAlarmIds.asStateFlow()
 
-    private val logIdGen = AtomicLong(1L)
-
-    val isDeviceOnline: StateFlow<Boolean> = networkMonitor.observeOnlineStatus()
-        .stateIn(
-            scope = viewModelScope,
-            started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
-            initialValue = networkMonitor.isCurrentlyOnline()
-        )
-
     val tasksState: StateFlow<UiState<List<SyncedTask>>> = repository.observeTasks(currentUserId)
         .map<List<SyncedTask>, UiState<List<SyncedTask>>> { UiState.Success(it) }
         .catch { error ->
-            val firestoreError = generateSequence(error) { it.cause }
-                .filterIsInstance<FirebaseFirestoreException>()
-                .firstOrNull()
-            if (firestoreError == null && error is CancellationException) throw error
-            val rootError = firestoreError ?: error
-            Log.w(TAG, "Error observing tasks", rootError)
-            emit(UiState.Error(rootError.message ?: "Failed to load tasks"))
+            if (error is CancellationException) throw error
+            Log.w(TAG, "Error observing tasks", error)
+            emit(UiState.Error(error.message ?: "Failed to load tasks"))
         }
         .stateIn(
             scope = viewModelScope,
@@ -97,40 +61,15 @@ class TaskSyncViewModel(
     val projectsState: StateFlow<UiState<List<SyncedProject>>> = repository.observeProjects(currentUserId)
         .map<List<SyncedProject>, UiState<List<SyncedProject>>> { UiState.Success(it) }
         .catch { error ->
-            val firestoreError = generateSequence(error) { it.cause }
-                .filterIsInstance<FirebaseFirestoreException>()
-                .firstOrNull()
-            if (firestoreError == null && error is CancellationException) throw error
-            val rootError = firestoreError ?: error
-            Log.w(TAG, "Error observing projects", rootError)
-            emit(UiState.Error(rootError.message ?: "Failed to load projects"))
+            if (error is CancellationException) throw error
+            Log.w(TAG, "Error observing projects", error)
+            emit(UiState.Error(error.message ?: "Failed to load projects"))
         }
         .stateIn(
             scope = viewModelScope,
             started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
             initialValue = UiState.Loading
         )
-
-    private val _isManualOffline = MutableStateFlow(false)
-    val isManualOffline: StateFlow<Boolean> = _isManualOffline.asStateFlow()
-
-    private val _isForceSyncing = MutableStateFlow(false)
-    val isForceSyncing: StateFlow<Boolean> = _isForceSyncing.asStateFlow()
-
-    private val _lastSyncedAtMillis = MutableStateFlow<Long?>(null)
-    val lastSyncedAtMillis: StateFlow<Long?> = _lastSyncedAtMillis.asStateFlow()
-
-    private val _syncLogs = MutableStateFlow<List<SyncLogEntry>>(
-        listOf(
-            SyncLogEntry(
-                id = 0L,
-                timestampMillis = System.currentTimeMillis(),
-                message = "Persistent offline cache ready",
-                kind = SyncLogKind.NETWORK
-            )
-        )
-    )
-    val syncLogs: StateFlow<List<SyncLogEntry>> = _syncLogs.asStateFlow()
 
     private val _selectedFilter = MutableStateFlow(TaskFilter.ALL)
     val selectedFilter: StateFlow<TaskFilter> = _selectedFilter.asStateFlow()
@@ -144,81 +83,10 @@ class TaskSyncViewModel(
     private val _snackbarMessage = MutableStateFlow<String?>(null)
     val snackbarMessage: StateFlow<String?> = _snackbarMessage.asStateFlow()
 
-    val syncStatus: StateFlow<SyncStatusUi> = combine(
-        isDeviceOnline,
-        _isManualOffline,
-        _isForceSyncing,
-        tasksState,
-        projectsState,
-        _lastSyncedAtMillis
-    ) { values ->
-        val online = values[0] as Boolean
-        val manualOff = values[1] as Boolean
-        val forceSyncing = values[2] as Boolean
-        @Suppress("UNCHECKED_CAST")
-        val tasksUi = values[3] as UiState<List<SyncedTask>>
-        @Suppress("UNCHECKED_CAST")
-        val projectsUi = values[4] as UiState<List<SyncedProject>>
-        val lastSync = values[5] as Long?
-
-        val tasks = (tasksUi as? UiState.Success)?.data.orEmpty()
-        val projects = (projectsUi as? UiState.Success)?.data.orEmpty()
-        val pendingTasks = tasks.count { it.hasPendingWrites }
-        val pendingProjects = projects.count { it.hasPendingWrites }
-        val fromCacheOnly = (tasks.isNotEmpty() && tasks.all { it.isFromCache }) ||
-            (projects.isNotEmpty() && projects.all { it.isFromCache })
-
-        SyncStatusUi(
-            isDeviceOnline = online,
-            isManualOffline = manualOff,
-            isSyncing = forceSyncing || (online && !manualOff && (pendingTasks + pendingProjects) > 0),
-            pendingTaskCount = pendingTasks,
-            pendingProjectCount = pendingProjects,
-            hasCacheOnlyData = fromCacheOnly,
-            lastSyncedAtMillis = lastSync
-        )
-    }.stateIn(
-        scope = viewModelScope,
-        started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
-        initialValue = SyncStatusUi()
-    )
-
-    private var previousPendingTotal = 0
-    private var previousDeviceOnline: Boolean? = null
-
     init {
+        // Migrate any legacy server-stored tasks/projects locally and delete them from Firebase server
         viewModelScope.launch {
-            syncStatus.collect { status ->
-                val prevOnline = previousDeviceOnline
-                if (prevOnline != null && prevOnline != status.isDeviceOnline) {
-                    appendLog(
-                        message = if (status.isDeviceOnline) {
-                            "Device network restored — resuming cloud sync"
-                        } else {
-                            "Device went offline — writes will queue locally"
-                        },
-                        kind = SyncLogKind.NETWORK
-                    )
-                }
-                previousDeviceOnline = status.isDeviceOnline
-
-                val currentPending = status.totalPendingCount
-                if (previousPendingTotal > 0 && currentPending == 0 && status.isEffectivelyOnline) {
-                    _lastSyncedAtMillis.value = System.currentTimeMillis()
-                    val count = previousPendingTotal
-                    val noun = if (count == 1) "change" else "changes"
-                    appendLog("Synced $count queued $noun to cloud", SyncLogKind.SYNCED)
-                } else if (
-                    _lastSyncedAtMillis.value == null &&
-                    status.isEffectivelyOnline &&
-                    !status.hasCacheOnlyData &&
-                    currentPending == 0 &&
-                    tasksState.value is UiState.Success
-                ) {
-                    _lastSyncedAtMillis.value = System.currentTimeMillis()
-                }
-                previousPendingTotal = currentPending
-            }
+            repository.migrateAndDeleteLegacyServerTasksAndProjects(currentUserId)
         }
     }
 
@@ -244,8 +112,6 @@ class TaskSyncViewModel(
         _snackbarMessage.value = null
     }
 
-    private fun expectOffline(): Boolean = !isDeviceOnline.value || _isManualOffline.value
-
     fun createTask(
         title: String,
         description: String,
@@ -257,18 +123,17 @@ class TaskSyncViewModel(
         ringAlarm: Boolean = false
     ) {
         viewModelScope.launch {
-            val offline = expectOffline()
             val result = repository.createTask(
+                userId = currentUserId,
                 title = title,
                 description = description,
                 priority = priority,
                 projectId = projectId,
                 dueDateMillis = dueDateMillis,
                 tags = tags,
-                checklist = checklist,
-                expectOffline = offline
+                checklist = checklist
             )
-            result.onSuccess { (taskId, outcome) ->
+            result.onSuccess { taskId ->
                 val alarmScheduled = if (ringAlarm && dueDateMillis != null && dueDateMillis > System.currentTimeMillis()) {
                     SyncAlarmScheduler.scheduleTaskAlarm(appContext, taskId, title.trim(), dueDateMillis)
                     true
@@ -277,7 +142,7 @@ class TaskSyncViewModel(
                 }
                 refreshArmedAlarms()
                 val suffix = if (alarmScheduled) " (alarm armed)" else ""
-                handleWriteSuccess("Created \"${title.trim()}\"$suffix", outcome)
+                _snackbarMessage.value = "Created \"${title.trim()}\"$suffix"
             }.onFailure { err ->
                 handleWriteFailure("Couldn't create task", err)
             }
@@ -297,8 +162,11 @@ class TaskSyncViewModel(
         ringAlarm: Boolean = false
     ) {
         viewModelScope.launch {
-            val offline = expectOffline()
+            val existingSortOrder = (tasksState.value as? UiState.Success)?.data
+                ?.firstOrNull { it.task.id == taskId }?.task?.sortOrder
+                ?: System.currentTimeMillis()
             val result = repository.updateTask(
+                userId = currentUserId,
                 taskId = taskId,
                 title = title,
                 description = description,
@@ -308,9 +176,9 @@ class TaskSyncViewModel(
                 dueDateMillis = dueDateMillis,
                 tags = tags,
                 checklist = checklist,
-                expectOffline = offline
+                sortOrder = existingSortOrder
             )
-            result.onSuccess { outcome ->
+            result.onSuccess {
                 val alarmScheduled = if (!completed && ringAlarm && dueDateMillis != null && dueDateMillis > System.currentTimeMillis()) {
                     SyncAlarmScheduler.scheduleTaskAlarm(appContext, taskId, title.trim(), dueDateMillis)
                     true
@@ -320,7 +188,7 @@ class TaskSyncViewModel(
                 }
                 refreshArmedAlarms()
                 val suffix = if (alarmScheduled) " (alarm armed)" else ""
-                handleWriteSuccess("Updated \"${title.trim()}\"$suffix", outcome)
+                _snackbarMessage.value = "Updated \"${title.trim()}\"$suffix"
             }.onFailure { err ->
                 handleWriteFailure("Couldn't update task", err)
             }
@@ -329,19 +197,16 @@ class TaskSyncViewModel(
 
     fun toggleTaskCompletion(taskId: String, title: String, newCompleted: Boolean) {
         viewModelScope.launch {
-            val offline = expectOffline()
             val result = repository.toggleTaskCompletion(
+                userId = currentUserId,
                 taskId = taskId,
-                completed = newCompleted,
-                expectOffline = offline
+                completed = newCompleted
             )
-            result.onSuccess { outcome ->
+            result.onSuccess {
                 if (newCompleted) {
                     SyncAlarmScheduler.cancelTaskAlarm(appContext, taskId)
                     refreshArmedAlarms()
                 }
-                val verb = if (newCompleted) "Completed" else "Reopened"
-                handleWriteSuccess("$verb \"$title\"", outcome, showSnackbar = offline)
             }.onFailure { err ->
                 handleWriteFailure("Couldn't update status", err)
             }
@@ -354,11 +219,8 @@ class TaskSyncViewModel(
             if (idx == index) entry.copy(done = !entry.done) else entry
         }
         viewModelScope.launch {
-            val offline = expectOffline()
-            val result = repository.updateTaskChecklist(taskId, updated, expectOffline = offline)
-            result.onSuccess { outcome ->
-                handleWriteSuccess("Updated checklist", outcome, showSnackbar = false)
-            }.onFailure { err ->
+            val result = repository.toggleChecklistItem(currentUserId, taskId, updated)
+            result.onFailure { err ->
                 handleWriteFailure("Couldn't update checklist", err)
             }
         }
@@ -366,12 +228,11 @@ class TaskSyncViewModel(
 
     fun deleteTask(taskId: String, title: String) {
         viewModelScope.launch {
-            val offline = expectOffline()
-            val result = repository.deleteTask(taskId, expectOffline = offline)
-            result.onSuccess { outcome ->
+            val result = repository.deleteTask(currentUserId, taskId)
+            result.onSuccess {
                 SyncAlarmScheduler.cancelTaskAlarm(appContext, taskId)
                 refreshArmedAlarms()
-                handleWriteSuccess("Deleted \"$title\"", outcome)
+                _snackbarMessage.value = "Deleted \"$title\""
             }.onFailure { err ->
                 handleWriteFailure("Couldn't delete task", err)
             }
@@ -414,10 +275,9 @@ class TaskSyncViewModel(
 
     fun createProject(name: String, color: ProjectColor, icon: ProjectIcon) {
         viewModelScope.launch {
-            val offline = expectOffline()
-            val result = repository.createProject(name, color, icon, expectOffline = offline)
-            result.onSuccess { outcome ->
-                handleWriteSuccess("Created project \"${name.trim()}\"", outcome)
+            val result = repository.createProject(currentUserId, name, color, icon)
+            result.onSuccess {
+                _snackbarMessage.value = "Created project \"${name.trim()}\""
             }.onFailure { err ->
                 handleWriteFailure("Couldn't create project", err)
             }
@@ -426,10 +286,9 @@ class TaskSyncViewModel(
 
     fun updateProject(projectId: String, name: String, color: ProjectColor, icon: ProjectIcon) {
         viewModelScope.launch {
-            val offline = expectOffline()
-            val result = repository.updateProject(projectId, name, color, icon, expectOffline = offline)
-            result.onSuccess { outcome ->
-                handleWriteSuccess("Updated project \"${name.trim()}\"", outcome)
+            val result = repository.updateProject(currentUserId, projectId, name, color, icon)
+            result.onSuccess {
+                _snackbarMessage.value = "Updated project \"${name.trim()}\""
             }.onFailure { err ->
                 handleWriteFailure("Couldn't update project", err)
             }
@@ -438,113 +297,21 @@ class TaskSyncViewModel(
 
     fun deleteProject(projectId: String, name: String) {
         viewModelScope.launch {
-            val offline = expectOffline()
-            val affectedTaskIds = (tasksState.value as? UiState.Success)?.data
-                .orEmpty()
-                .filter { it.task.projectId == projectId }
-                .map { it.task.id }
-            val result = repository.deleteProjectAndMoveTasksToInbox(
-                projectId = projectId,
-                affectedTaskIds = affectedTaskIds,
-                expectOffline = offline
-            )
-            result.onSuccess { outcome ->
+            val result = repository.deleteProject(currentUserId, projectId)
+            result.onSuccess {
                 if (_selectedProjectId.value == projectId) {
                     _selectedProjectId.value = null
                 }
-                handleWriteSuccess("Removed project \"$name\"", outcome)
+                _snackbarMessage.value = "Removed project \"$name\""
             }.onFailure { err ->
                 handleWriteFailure("Couldn't remove project", err)
             }
         }
     }
 
-    fun setManualOfflineMode(offline: Boolean) {
-        viewModelScope.launch {
-            val result = repository.setOfflineMode(offline)
-            result.onSuccess {
-                _isManualOffline.value = offline
-                if (offline) {
-                    appendLog("Work Offline mode enabled (network paused)", SyncLogKind.NETWORK)
-                    _snackbarMessage.value = "Working offline — changes will queue locally"
-                } else {
-                    appendLog("Reconnecting to Cloud Firestore…", SyncLogKind.NETWORK)
-                    _snackbarMessage.value = "Back online — syncing queued changes"
-                    if (isDeviceOnline.value) {
-                        triggerPendingFlush()
-                    }
-                }
-            }.onFailure { err ->
-                handleWriteFailure("Couldn't switch network mode", err)
-            }
-        }
-    }
-
-    fun forceSyncNow() {
-        if (!isDeviceOnline.value) {
-            _snackbarMessage.value = "No internet connection — changes remain queued safely"
-            appendLog("Sync deferred: device is offline", SyncLogKind.NETWORK)
-            return
-        }
-        viewModelScope.launch {
-            if (_isManualOffline.value) {
-                _isManualOffline.value = false
-            }
-            triggerPendingFlush()
-        }
-    }
-
-    private suspend fun triggerPendingFlush() {
-        _isForceSyncing.value = true
-        val result = repository.waitForPendingWritesSync()
-        _isForceSyncing.value = false
-        result.onSuccess { flushed ->
-            if (flushed) {
-                _lastSyncedAtMillis.value = System.currentTimeMillis()
-                appendLog("Cloud synchronization verified", SyncLogKind.SYNCED)
-                _snackbarMessage.value = "All tasks synced with cloud"
-            } else {
-                appendLog("Sync in progress — still awaiting network confirmation", SyncLogKind.QUEUED)
-                _snackbarMessage.value = "Still waiting for cloud confirmation"
-            }
-        }.onFailure { err ->
-            handleWriteFailure("Sync failed", err)
-        }
-    }
-
-    private fun handleWriteSuccess(
-        action: String,
-        outcome: WriteOutcome,
-        showSnackbar: Boolean = true
-    ) {
-        if (outcome == WriteOutcome.QUEUED_OFFLINE) {
-            appendLog("$action (queued offline)", SyncLogKind.QUEUED)
-            if (showSnackbar) {
-                _snackbarMessage.value = "$action • Saved offline"
-            }
-        } else {
-            _lastSyncedAtMillis.value = System.currentTimeMillis()
-            appendLog("$action (synced)", SyncLogKind.SYNCED)
-            if (showSnackbar) {
-                _snackbarMessage.value = action
-            }
-        }
-    }
-
     private fun handleWriteFailure(prefix: String, error: Throwable) {
         val reason = error.localizedMessage ?: "Unknown error"
-        appendLog("$prefix: $reason", SyncLogKind.ERROR)
         _snackbarMessage.value = "$prefix: $reason"
-    }
-
-    private fun appendLog(message: String, kind: SyncLogKind) {
-        val entry = SyncLogEntry(
-            id = logIdGen.getAndIncrement(),
-            timestampMillis = System.currentTimeMillis(),
-            message = message,
-            kind = kind
-        )
-        _syncLogs.update { current -> (listOf(entry) + current).take(25) }
     }
 
     private companion object {

@@ -38,6 +38,7 @@ data class VaultUiState(
     val errorMessage: String? = null,
     val statusMessage: String? = null,
     val previewImage: Pair<VaultFileItem, File>? = null,
+    val activeMediaItem: Pair<VaultFileItem, File>? = null,
     val integrityWarning: String? = null
 ) {
     val isStorageConfigured: Boolean
@@ -183,6 +184,7 @@ class VaultViewModel(
     }
 
     fun beginExternalPickerSession() {
+        AppLockGuard.beginExternalFlow()
         externalPickerDeadlineMillis = System.currentTimeMillis() + EXTERNAL_PICKER_GRACE_MS
         inactivityJob?.cancel()
     }
@@ -232,7 +234,7 @@ class VaultViewModel(
                             isUnlocked = true,
                             hasRecoveryKey = true,
                             newlyGeneratedRecoveryKey = recoveryKey,
-                            statusMessage = "Storage index initialized. Save your Recovery Key safely."
+                            statusMessage = "Vault ready. Save your Recovery Key safely."
                         )
                     }
                     refreshItems()
@@ -268,7 +270,7 @@ class VaultViewModel(
                         hasRecoveryKey = cryptoManager.hasRecoveryKey(),
                         lockoutRemainingSec = 0L,
                         errorMessage = null,
-                        statusMessage = "Storage index mounted"
+                        statusMessage = null
                     )
                 }
                 refreshItems()
@@ -427,6 +429,7 @@ class VaultViewModel(
                 isUnlocked = false,
                 items = emptyList(),
                 previewImage = null,
+                activeMediaItem = null,
                 newlyGeneratedRecoveryKey = null,
                 statusMessage = if (it.isUnlocked) reason else it.statusMessage
             )
@@ -567,9 +570,88 @@ class VaultViewModel(
         }
     }
 
+    fun openItemInAppMedia(item: VaultFileItem) {
+        recordUserActivity()
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    isBusy = true,
+                    busyMessage = "Decrypting \"${item.originalName}\"…",
+                    errorMessage = null
+                )
+            }
+            fileManager.decryptToPrivatePreviewCache(item)
+                .onSuccess { decryptedFile ->
+                    // Pause inactivity auto-lock while actively viewing media/docs in-app
+                    inactivityJob?.cancel()
+                    _uiState.update {
+                        it.copy(
+                            isBusy = false,
+                            busyMessage = null,
+                            activeMediaItem = item to decryptedFile
+                        )
+                    }
+                }
+                .onFailure { err ->
+                    _uiState.update {
+                        it.copy(
+                            isBusy = false,
+                            busyMessage = null,
+                            errorMessage = err.localizedMessage ?: "Decryption failed"
+                        )
+                    }
+                }
+        }
+    }
+
+    fun decryptItemsForShare(
+        items: List<VaultFileItem>,
+        onFilesReady: (List<Pair<File, String>>) -> Unit
+    ) {
+        if (items.isEmpty()) return
+        recordUserActivity()
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    isBusy = true,
+                    busyMessage = if (items.size == 1) {
+                        "Preparing \"${items.first().originalName}\" to share…"
+                    } else {
+                        "Preparing ${items.size} files to share…"
+                    },
+                    errorMessage = null
+                )
+            }
+            val prepared = mutableListOf<Pair<File, String>>()
+            var lastError: String? = null
+            for (item in items) {
+                fileManager.decryptToPrivatePreviewCache(item)
+                    .onSuccess { decryptedFile ->
+                        prepared.add(decryptedFile to item.mimeType)
+                    }
+                    .onFailure { err ->
+                        lastError = err.localizedMessage ?: "Could not prepare ${item.originalName}"
+                    }
+            }
+            if (prepared.isNotEmpty()) {
+                beginExternalPickerSession()
+                _uiState.update { it.copy(isBusy = false, busyMessage = null) }
+                onFilesReady(prepared)
+            } else {
+                _uiState.update {
+                    it.copy(
+                        isBusy = false,
+                        busyMessage = null,
+                        errorMessage = lastError ?: "Could not prepare files to share"
+                    )
+                }
+            }
+        }
+    }
+
     fun closePreviewAndWipeCache() {
         fileManager.purgeDecryptedCache()
-        _uiState.update { it.copy(previewImage = null) }
+        _uiState.update { it.copy(previewImage = null, activeMediaItem = null) }
         recordUserActivity()
     }
 
@@ -603,6 +685,104 @@ class VaultViewModel(
         }
     }
 
+    fun downloadItemToUri(item: VaultFileItem, destinationUri: Uri) {
+        endExternalPickerSession()
+        recordUserActivity()
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    isBusy = true,
+                    busyMessage = "Downloading \"${item.originalName}\"…",
+                    errorMessage = null
+                )
+            }
+            fileManager.exportDecryptedCopyToUri(item, destinationUri)
+                .onSuccess {
+                    _uiState.update {
+                        it.copy(
+                            isBusy = false,
+                            busyMessage = null,
+                            statusMessage = "Downloaded \"${item.originalName}\" (encrypted copy kept in Storage)"
+                        )
+                    }
+                }
+                .onFailure { err ->
+                    _uiState.update {
+                        it.copy(
+                            isBusy = false,
+                            busyMessage = null,
+                            errorMessage = err.localizedMessage ?: "Download failed"
+                        )
+                    }
+                }
+        }
+    }
+
+    fun renameItem(item: VaultFileItem, newName: String) {
+        recordUserActivity()
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    isBusy = true,
+                    busyMessage = "Renaming \"${item.originalName}\"…",
+                    errorMessage = null
+                )
+            }
+            fileManager.renameVaultItem(item, newName)
+                .onSuccess { renamed ->
+                    _uiState.update {
+                        it.copy(
+                            isBusy = false,
+                            busyMessage = null,
+                            statusMessage = "Renamed to \"${renamed.originalName}\""
+                        )
+                    }
+                    refreshItems()
+                }
+                .onFailure { err ->
+                    _uiState.update {
+                        it.copy(
+                            isBusy = false,
+                            busyMessage = null,
+                            errorMessage = err.localizedMessage ?: "Rename failed"
+                        )
+                    }
+                }
+        }
+    }
+
+    fun deleteItems(items: List<VaultFileItem>) {
+        if (items.isEmpty()) return
+        recordUserActivity()
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    isBusy = true,
+                    busyMessage = "Deleting ${items.size} file${if (items.size == 1) "" else "s"}…",
+                    errorMessage = null
+                )
+            }
+            var deletedCount = 0
+            var lastErr: String? = null
+            for (item in items) {
+                fileManager.deleteVaultItem(item)
+                    .onSuccess { deletedCount += 1 }
+                    .onFailure { err -> lastErr = err.localizedMessage ?: "Delete failed" }
+            }
+            _uiState.update {
+                it.copy(
+                    isBusy = false,
+                    busyMessage = null,
+                    statusMessage = if (deletedCount > 0) {
+                        "Deleted $deletedCount encrypted file${if (deletedCount == 1) "" else "s"}"
+                    } else null,
+                    errorMessage = lastErr
+                )
+            }
+            refreshItems()
+        }
+    }
+
     fun deleteItem(item: VaultFileItem) {
         recordUserActivity()
         viewModelScope.launch {
@@ -630,6 +810,35 @@ class VaultViewModel(
         }
     }
 
+    suspend fun exportEncryptedVaultArchive(): Result<Pair<ByteArray, Int>> {
+        val keyBackup = cryptoManager.exportCloudBackup()
+        return fileManager.exportEncryptedVaultArchiveBytes(keyBackup)
+    }
+
+    suspend fun importEncryptedVaultArchive(zipBytes: ByteArray): Result<Int> {
+        return fileManager.importEncryptedVaultArchiveBytes(zipBytes).map { (restoredKeyBackup, restoredCount) ->
+            if (restoredKeyBackup != null) {
+                cryptoManager.importCloudBackup(restoredKeyBackup)
+                pushVaultBackupToCloud()
+            }
+            val detectedMode = fileManager.autoDetectStorageLocation()
+            val label = fileManager.getStorageLocationLabel(detectedMode)
+            _uiState.update { state ->
+                state.copy(
+                    storageMode = detectedMode,
+                    storageLocationLabel = label,
+                    isPasswordConfigured = cryptoManager.isVaultInitialized(),
+                    hasRecoveryKey = cryptoManager.hasRecoveryKey(),
+                    statusMessage = "Restored $restoredCount encrypted Vault file(s) from backup"
+                )
+            }
+            if (cryptoManager.isUnlocked()) {
+                refreshItems()
+            }
+            restoredCount
+        }
+    }
+
     private fun refreshItems() {
         viewModelScope.launch {
             fileManager.listVaultItems()
@@ -642,10 +851,11 @@ class VaultViewModel(
 
     private fun resetInactivityTimer() {
         inactivityJob?.cancel()
+        val configured = com.example.settings.AppSettingsStore.settingsFlow.value.vaultAutoLockTimeout
         inactivityJob = viewModelScope.launch {
-            delay(INACTIVITY_LOCK_MS)
+            delay(configured.timeoutMs)
             if (System.currentTimeMillis() >= externalPickerDeadlineMillis) {
-                lockVaultInternal("Index auto-locked after 60s of inactivity")
+                lockVaultInternal("Index auto-locked after ${configured.label} of inactivity")
             }
         }
     }

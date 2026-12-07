@@ -16,12 +16,14 @@ import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import com.example.MainActivity
 import com.example.R
+import com.example.friends.CallSettingsStore
 import com.example.friends.CallType
 
 /**
- * Posts Android system notifications for incoming audio/video calls and new friend chat messages.
+ * Posts Android system notifications for incoming audio/video calls, encrypted chat messages,
+ * and assigned tasks / assigned alarmed tasks.
  * Respects Android 13+ POST_NOTIFICATIONS runtime permission and user preferences in
- * [NotificationSettingsStore].
+ * [NotificationSettingsStore] and [CallSettingsStore].
  */
 object SocialNotificationHelper {
     const val EXTRA_OPEN_CHAT_FRIEND_UID = "extra_open_chat_friend_uid"
@@ -29,9 +31,11 @@ object SocialNotificationHelper {
 
     private const val CHANNEL_CALLS = "tasksync_incoming_calls_v1"
     private const val CHANNEL_CHATS = "tasksync_chat_messages_v1"
+    private const val CHANNEL_ASSIGNED_TASKS = "tasksync_assigned_tasks_v1"
 
     private const val CALL_NOTIF_BASE_ID = 4200
     private const val CHAT_NOTIF_BASE_ID = 5200
+    private const val ASSIGNED_TASK_NOTIF_BASE_ID = 6200
 
     fun ensureChannels(context: Context) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
@@ -68,6 +72,19 @@ object SocialNotificationHelper {
             }
             manager.createNotificationChannel(chatChannel)
         }
+
+        if (manager.getNotificationChannel(CHANNEL_ASSIGNED_TASKS) == null) {
+            val taskChannel = NotificationChannel(
+                CHANNEL_ASSIGNED_TASKS,
+                "Assigned Tasks & Alarms",
+                NotificationManager.IMPORTANCE_HIGH
+            ).apply {
+                description = "Notifications when contacts assign you tasks or alarmed tasks"
+                enableVibration(true)
+                setShowBadge(false)
+            }
+            manager.createNotificationChannel(taskChannel)
+        }
     }
 
     fun hasNotificationPermission(context: Context): Boolean {
@@ -100,7 +117,7 @@ object SocialNotificationHelper {
         callType: CallType
     ) {
         val prefs = NotificationSettingsStore.load(context)
-        if (!prefs.incomingCallAlerts) return
+        val commPrefs = CallSettingsStore.loadCommunicationPreferences(context)
         if (!hasNotificationPermission(context)) return
         ensureChannels(context)
 
@@ -116,17 +133,21 @@ object SocialNotificationHelper {
         )
 
         val typeLabel = if (callType == CallType.VIDEO) "Incoming video call" else "Incoming voice call"
-        val notification = NotificationCompat.Builder(context, CHANNEL_CALLS)
+        val builder = NotificationCompat.Builder(context, CHANNEL_CALLS)
             .setSmallIcon(R.mipmap.ic_launcher)
             .setContentTitle(callerName)
             .setContentText(typeLabel)
             .setPriority(NotificationCompat.PRIORITY_MAX)
             .setCategory(NotificationCompat.CATEGORY_CALL)
-            .setSilent(!prefs.soundAndVibration)
+            .setSilent(!prefs.soundEnabled && !commPrefs.vibrateOnIncomingCall)
             .setAutoCancel(true)
             .setOngoing(true)
             .setContentIntent(pendingIntent)
-            .build()
+
+        if (!commPrefs.vibrateOnIncomingCall) {
+            builder.setVibrate(longArrayOf(0L))
+        }
+        val notification = builder.build()
 
         runCatching {
             NotificationManagerCompat.from(context).notify(
@@ -152,6 +173,7 @@ object SocialNotificationHelper {
     ) {
         val prefs = NotificationSettingsStore.load(context)
         if (!prefs.chatMessageAlerts) return
+        if (friendUid in prefs.mutedChatUids) return
         if (!hasNotificationPermission(context)) return
         ensureChannels(context)
 
@@ -179,16 +201,23 @@ object SocialNotificationHelper {
             }
         }
 
-        val notification = NotificationCompat.Builder(context, CHANNEL_CHATS)
+        val builder = NotificationCompat.Builder(context, CHANNEL_CHATS)
             .setSmallIcon(R.mipmap.ic_launcher)
             .setContentTitle(senderName)
             .setContentText(body)
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setCategory(NotificationCompat.CATEGORY_MESSAGE)
-            .setSilent(!prefs.soundAndVibration)
+            .setSilent(!prefs.soundEnabled && !prefs.vibrationEnabled)
             .setAutoCancel(true)
             .setContentIntent(pendingIntent)
-            .build()
+
+        if (prefs.soundEnabled && !prefs.customSoundUri.isNullOrBlank()) {
+            runCatching { builder.setSound(Uri.parse(prefs.customSoundUri)) }
+        }
+        if (!prefs.vibrationEnabled) {
+            builder.setVibrate(longArrayOf(0L))
+        }
+        val notification = builder.build()
 
         runCatching {
             NotificationManagerCompat.from(context).notify(notifId, notification)
@@ -200,6 +229,66 @@ object SocialNotificationHelper {
             NotificationManagerCompat.from(context).cancel(
                 CHAT_NOTIF_BASE_ID + (friendUid.hashCode() and 0x3FF)
             )
+        }
+    }
+
+    fun showAssignedTaskNotification(
+        context: Context,
+        shareId: String,
+        senderName: String,
+        taskTitle: String,
+        isAlarmedTask: Boolean
+    ) {
+        val prefs = NotificationSettingsStore.load(context)
+        if (isAlarmedTask && !prefs.assignedAlarmedTaskAlerts) return
+        if (!isAlarmedTask && !prefs.assignedTaskAlerts) return
+        if (!hasNotificationPermission(context)) return
+        ensureChannels(context)
+
+        val intent = Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        }
+        val notifId = ASSIGNED_TASK_NOTIF_BASE_ID + (shareId.hashCode() and 0x3FF)
+        val pendingIntent = PendingIntent.getActivity(
+            context,
+            notifId,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val heading = if (isAlarmedTask) {
+            "Assigned Alarmed Task from $senderName"
+        } else {
+            "Assigned Task from $senderName"
+        }
+        val body = if (prefs.showMessagePreview && taskTitle.isNotBlank()) {
+            taskTitle
+        } else if (isAlarmedTask) {
+            "Tap to view and arm your assigned alarmed task"
+        } else {
+            "Tap to view your assigned task"
+        }
+
+        val builder = NotificationCompat.Builder(context, CHANNEL_ASSIGNED_TASKS)
+            .setSmallIcon(R.mipmap.ic_launcher)
+            .setContentTitle(heading)
+            .setContentText(body)
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setCategory(NotificationCompat.CATEGORY_REMINDER)
+            .setSilent(!prefs.soundEnabled && !prefs.vibrationEnabled)
+            .setAutoCancel(true)
+            .setContentIntent(pendingIntent)
+
+        if (prefs.soundEnabled && !prefs.customSoundUri.isNullOrBlank()) {
+            runCatching { builder.setSound(Uri.parse(prefs.customSoundUri)) }
+        }
+        if (!prefs.vibrationEnabled) {
+            builder.setVibrate(longArrayOf(0L))
+        }
+        val notification = builder.build()
+
+        runCatching {
+            NotificationManagerCompat.from(context).notify(notifId, notification)
         }
     }
 }

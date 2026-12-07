@@ -88,6 +88,7 @@ fun TaskEditorSheet(
     projects: List<Project>,
     defaultProjectId: String?,
     isOffline: Boolean,
+    isAlarmedMode: Boolean = false,
     onDismiss: () -> Unit,
     onSave: (
         title: String,
@@ -112,7 +113,6 @@ fun TaskEditorSheet(
     var projectId by remember(initial?.id) {
         mutableStateOf(initial?.projectId ?: defaultProjectId.orEmpty())
     }
-    var dueDateMillis by remember(initial?.id) { mutableStateOf(initial?.dueDateMillis) }
 
     val initialCal = remember(initial?.id, initial?.dueDateMillis) {
         Calendar.getInstance().apply {
@@ -125,13 +125,21 @@ fun TaskEditorSheet(
             }
         }
     }
+    var dueDateMillis by remember(initial?.id, isAlarmedMode) {
+        mutableStateOf(
+            initial?.dueDateMillis ?: if (isAlarmedMode) initialCal.timeInMillis else null
+        )
+    }
     var dueHour by remember(initial?.id) { mutableIntStateOf(initialCal.get(Calendar.HOUR_OF_DAY)) }
     var dueMinute by remember(initial?.id) { mutableIntStateOf(initialCal.get(Calendar.MINUTE)) }
 
-    var ringAlarm by remember(initial?.id) {
+    var ringAlarm by remember(initial?.id, isAlarmedMode) {
         mutableStateOf(
-            if (initial != null) SyncAlarmScheduler.isTaskAlarmArmed(context, initial.id)
-            else true
+            if (initial != null) {
+                SyncAlarmScheduler.isTaskAlarmArmed(context, initial.id)
+            } else {
+                isAlarmedMode
+            }
         )
     }
 
@@ -185,11 +193,7 @@ fun TaskEditorSheet(
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Text(
-                    text = if (initial == null) {
-                        stringResource(R.string.editor_new_task)
-                    } else {
-                        stringResource(R.string.editor_edit_task)
-                    },
+                    text = if (initial == null) "New Task" else "Edit Task",
                     style = MaterialTheme.typography.headlineSmall
                 )
                 IconButton(onClick = onDismiss) {
@@ -260,16 +264,16 @@ fun TaskEditorSheet(
 
             Spacer(modifier = Modifier.height(16.dp))
 
-            // Due Date, Time & Alarm Ringing Section
+            // Due Date, Time & Alarm
             Text(
-                text = "Schedule Date, Time & Alarm",
+                text = "Date, Time & Alarm",
                 style = MaterialTheme.typography.titleSmall
             )
             Spacer(modifier = Modifier.height(8.dp))
 
             val todayBaseMs = remember { startOfTodayMillis() }
             val tomorrowBaseMs = remember { todayBaseMs + 86_400_000L }
-            val dateFmt = remember { SimpleDateFormat("MMM d", Locale.getDefault()) }
+            val dateFmt = remember { SimpleDateFormat("EEE, MMM d", Locale.getDefault()) }
 
             Row(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -279,7 +283,10 @@ fun TaskEditorSheet(
             ) {
                 FilterChip(
                     selected = dueDateMillis == null,
-                    onClick = { dueDateMillis = null },
+                    onClick = {
+                        dueDateMillis = null
+                        ringAlarm = false
+                    },
                     label = { Text(stringResource(R.string.editor_due_none)) }
                 )
                 FilterChip(
@@ -318,18 +325,22 @@ fun TaskEditorSheet(
                 )
             }
 
-            if (dueDateMillis != null) {
-                Spacer(modifier = Modifier.height(10.dp))
-                Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                    modifier = Modifier.fillMaxWidth()
+            Spacer(modifier = Modifier.height(10.dp))
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                border = BorderStroke(
+                    1.dp,
+                    if (ringAlarm) MaterialTheme.colorScheme.primary.copy(alpha = 0.5f)
+                    else MaterialTheme.colorScheme.outlineVariant
+                ),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.padding(12.dp)
                 ) {
-                    Column(
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                        modifier = Modifier.padding(12.dp)
-                    ) {
+                    if (dueDateMillis != null) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween,
@@ -337,7 +348,8 @@ fun TaskEditorSheet(
                         ) {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.weight(1f)
                             ) {
                                 Icon(
                                     imageVector = Icons.Filled.Schedule,
@@ -346,7 +358,7 @@ fun TaskEditorSheet(
                                     modifier = Modifier.size(18.dp)
                                 )
                                 Text(
-                                    text = SimpleDateFormat("EEE, MMM d • h:mm a", Locale.getDefault())
+                                    text = SimpleDateFormat("EEEE, MMM d • h:mm a", Locale.getDefault())
                                         .format(Date(dueDateMillis!!)),
                                     style = MaterialTheme.typography.titleSmall
                                 )
@@ -359,32 +371,45 @@ fun TaskEditorSheet(
                                 Text("Set Time")
                             }
                         }
+                    }
 
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Icon(
-                                imageVector = Icons.Filled.Alarm,
-                                contentDescription = null,
-                                tint = if (ringAlarm) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(18.dp)
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Alarm,
+                            contentDescription = null,
+                            tint = if (ringAlarm) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Set Alarm",
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.Medium
                             )
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text("Ring alarm at this date & time", style = MaterialTheme.typography.bodyMedium)
-                                Text(
-                                    text = "Uses your selected alarm tone (configure in Sync tab)",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                            Switch(
-                                checked = ringAlarm,
-                                onCheckedChange = { ringAlarm = it },
-                                modifier = Modifier.testTag("task_ring_alarm_switch")
+                            Text(
+                                text = if (ringAlarm && dueDateMillis != null) {
+                                    "Rings at selected date & time"
+                                } else {
+                                    "Turn on to schedule an alarm for this task"
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
+                        Switch(
+                            checked = ringAlarm,
+                            onCheckedChange = { enabled ->
+                                ringAlarm = enabled
+                                if (enabled && dueDateMillis == null) {
+                                    dueDateMillis = initialCal.timeInMillis
+                                }
+                            },
+                            modifier = Modifier.testTag("task_ring_alarm_switch")
+                        )
                     }
                 }
             }
@@ -601,7 +626,8 @@ fun TaskEditorSheet(
             // Save Action
             Button(
                 onClick = {
-                    if (dueDateMillis != null && ringAlarm && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    val effectiveRingAlarm = dueDateMillis != null && ringAlarm
+                    if (effectiveRingAlarm && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                         val granted = ContextCompat.checkSelfPermission(
                             context,
                             Manifest.permission.POST_NOTIFICATIONS
@@ -619,7 +645,7 @@ fun TaskEditorSheet(
                         dueDateMillis,
                         tags.toList(),
                         checklist.toList(),
-                        dueDateMillis != null && ringAlarm
+                        effectiveRingAlarm
                     )
                 },
                 enabled = title.trim().isNotEmpty(),
@@ -644,105 +670,31 @@ fun TaskEditorSheet(
     }
 
     if (showDatePicker) {
-        val datePickerState = rememberDatePickerState(initialSelectedDateMillis = dueDateMillis)
-        DatePickerDialog(
-            onDismissRequest = { showDatePicker = false },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        datePickerState.selectedDateMillis?.let { utcMs ->
-                            dueDateMillis = combineUtcDateAndLocalTime(utcMs, dueHour, dueMinute)
-                        }
-                        showDatePicker = false
-                    }
-                ) {
-                    Text("Select")
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showDatePicker = false }) {
-                    Text(stringResource(R.string.editor_cancel))
-                }
+        EnhancedAlarmDatePickerDialog(
+            initialDateMillis = dueDateMillis ?: System.currentTimeMillis(),
+            hour = dueHour,
+            minute = dueMinute,
+            onDismiss = { showDatePicker = false },
+            onConfirmDateMillis = { confirmed ->
+                dueDateMillis = confirmed
+                showDatePicker = false
             }
-        ) {
-            DatePicker(state = datePickerState)
-        }
+        )
     }
 
     if (showTimePicker) {
-        val timePickerState = rememberTimePickerState(
-            initialHour = dueHour,
-            initialMinute = dueMinute
-        )
-        var useKeyboardInput by remember { mutableStateOf(false) }
-
-        Dialog(
-            onDismissRequest = { showTimePicker = false },
-            properties = DialogProperties(usePlatformDefaultWidth = false)
-        ) {
-            Surface(
-                shape = RoundedCornerShape(28.dp),
-                color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                tonalElevation = 6.dp,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 20.dp)
-                    .widthIn(max = 380.dp)
-            ) {
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(16.dp),
-                    modifier = Modifier
-                        .verticalScroll(rememberScrollState())
-                        .padding(20.dp)
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text(
-                            text = "Task Reminder Time",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                        IconButton(onClick = { useKeyboardInput = !useKeyboardInput }) {
-                            Icon(
-                                imageVector = if (useKeyboardInput) Icons.Filled.Schedule else Icons.Filled.Keyboard,
-                                contentDescription = if (useKeyboardInput) "Switch to clock dial" else "Switch to keyboard input"
-                            )
-                        }
-                    }
-
-                    if (useKeyboardInput) {
-                        TimeInput(state = timePickerState)
-                    } else {
-                        TimePicker(state = timePickerState)
-                    }
-
-                    Row(
-                        horizontalArrangement = Arrangement.End,
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        TextButton(onClick = { showTimePicker = false }) {
-                            Text(stringResource(R.string.editor_cancel))
-                        }
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Button(
-                            onClick = {
-                                dueHour = timePickerState.hour
-                                dueMinute = timePickerState.minute
-                                val base = dueDateMillis ?: startOfTodayMillis()
-                                dueDateMillis = applyTimeToDueDate(base, dueHour, dueMinute)
-                                showTimePicker = false
-                            },
-                            shape = RoundedCornerShape(12.dp)
-                        ) {
-                            Text("Set Time")
-                        }
-                    }
-                }
+        EnhancedAlarmTimePickerDialog(
+            initialHour24 = dueHour,
+            initialMinute = dueMinute,
+            title = if (ringAlarm) "Task Alarm Time" else "Task Reminder Time",
+            onDismiss = { showTimePicker = false },
+            onConfirm = { hour24, minute ->
+                dueHour = hour24
+                dueMinute = minute
+                val base = dueDateMillis ?: startOfTodayMillis()
+                dueDateMillis = applyTimeToDueDate(base, dueHour, dueMinute)
+                showTimePicker = false
             }
-        }
+        )
     }
 }

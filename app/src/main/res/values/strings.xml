@@ -1,5 +1,8 @@
 <resources>
-    <string name="app_name">Task Sync</string>
+    <string name="app_name">MediaChat</string>
+    <string name="app_name_my_tasks">Chat Hub</string>
+    <string name="app_name_sync_pro">Media Pro</string>
+    <string name="app_name_daily_hub">Daily Hub</string>
 
     <!-- Auth Screen -->
     <string name="auth_tagline">Offline-first tasks, synced effortlessly.</string>
@@ -13,10 +16,13 @@
 
     <!-- Navigation -->
     <string name="nav_tasks">Tasks</string>
+    <string name="nav_media">Media</string>
     <string name="nav_alarms">Alarms</string>
     <string name="nav_projects">Projects</string>
     <string name="nav_friends">Chats</string>
-    <string name="nav_storage">Storage</string>
+    <string name="nav_status">Status</string>
+    <string name="nav_calls">Calls</string>
+    <string name="nav_storage">Vault</string>
     <string name="nav_sync">Sync</string>
     <string name="nav_profile">Settings</string>
 

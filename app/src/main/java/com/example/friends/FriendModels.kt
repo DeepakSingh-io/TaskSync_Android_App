@@ -50,6 +50,8 @@ data class UserPresence(
     val lastSeenMillis: Long = 0L,
     val avatarBase64: String? = null,
     val displayName: String? = null,
+    val handle: String? = null,
+    val chatPublicKey: String? = null,
     val viewerUids: List<String> = emptyList(),
     @ServerTimestamp val updatedAt: Timestamp? = null
 ) {
@@ -73,8 +75,24 @@ data class ChatThreadSummary(
     val lastMessageSenderName: String = "",
     val lastMessageAtMillis: Long = 0L,
     val lastMessageType: String = "TEXT",
+    val uid0DeliveredAtMillis: Long = 0L,
+    val uid1DeliveredAtMillis: Long = 0L,
+    val uid0ReadAtMillis: Long = 0L,
+    val uid1ReadAtMillis: Long = 0L,
     @ServerTimestamp val updatedAt: Timestamp? = null
-)
+) {
+    fun peerDeliveredAtMillis(myUid: String): Long {
+        if (participants.size != 2) return 0L
+        val sorted = participants.sorted()
+        return if (sorted[0] == myUid) uid1DeliveredAtMillis else uid0DeliveredAtMillis
+    }
+
+    fun peerReadAtMillis(myUid: String): Long {
+        if (participants.size != 2) return 0L
+        val sorted = participants.sorted()
+        return if (sorted[0] == myUid) uid1ReadAtMillis else uid0ReadAtMillis
+    }
+}
 
 @Keep
 @IgnoreExtraProperties
@@ -222,6 +240,18 @@ data class EncryptedMediaChunk(
     @ServerTimestamp val createdAt: Timestamp? = null
 )
 
+enum class MessageDeliveryStatus {
+    SENDING,
+    SENT,
+    DELIVERED,
+    READ;
+
+    companion object {
+        fun fromRaw(raw: String?): MessageDeliveryStatus =
+            entries.firstOrNull { it.name.equals(raw, ignoreCase = true) } ?: SENT
+    }
+}
+
 data class DecryptedChatMessage(
     val id: String,
     val chatId: String,
@@ -240,11 +270,121 @@ data class DecryptedChatMessage(
     val deletedByUid: String? = null,
     val deletedByName: String? = null,
     val timestampMillis: Long,
-    val isMine: Boolean
+    val isMine: Boolean,
+    val deliveryStatus: MessageDeliveryStatus = MessageDeliveryStatus.SENT,
+    val localFilePath: String? = null,
+    val savedToDeviceUri: String? = null,
+    val reactions: Map<String, String> = emptyMap(),
+    val isForwarded: Boolean = false,
+    val replyToId: String? = null,
+    val replyToSender: String? = null,
+    val replyToPreview: String? = null
 ) {
     val hasAttachment: Boolean
         get() = !deletedForEveryone && messageType != ChatMessageType.TEXT &&
-            (!inlineMediaCiphertext.isNullOrBlank() || attachmentChunkCount > 0)
+            (!localFilePath.isNullOrBlank() || !inlineMediaCiphertext.isNullOrBlank() || attachmentChunkCount > 0)
+
+    fun replySummaryText(): String = when {
+        deletedForEveryone -> "Deleted message"
+        messageType == ChatMessageType.IMAGE -> plaintext.takeIf { it.isNotBlank() && it != "Photo" }?.let { "Photo: $it" } ?: "Photo"
+        messageType == ChatMessageType.VIDEO -> plaintext.takeIf { it.isNotBlank() && it != "Video" }?.let { "Video: $it" } ?: "Video"
+        messageType == ChatMessageType.AUDIO -> "Voice / Audio"
+        messageType == ChatMessageType.DOCUMENT -> attachmentName?.takeIf { it.isNotBlank() } ?: "Document"
+        else -> plaintext.replace('\n', ' ').trim().take(120)
+    }
+}
+
+/**
+ * Backward-compatible E2E encrypted payload envelope for replies, forwarded messages,
+ * and live emoji reactions (so even reactions remain 100% end-to-end encrypted).
+ */
+object ChatMessageEnvelope {
+    private const val MSG_PREFIX = "__MC_ENV_V1__:"
+    private const val REACT_PREFIX = "__MC_REACT_V1__:"
+
+    sealed class Decoded {
+        data class Message(
+            val text: String,
+            val isForwarded: Boolean = false,
+            val replyToId: String? = null,
+            val replyToSender: String? = null,
+            val replyToPreview: String? = null
+        ) : Decoded()
+
+        data class Reaction(
+            val targetMessageId: String,
+            val emoji: String
+        ) : Decoded()
+    }
+
+    fun encodeMessage(
+        text: String,
+        isForwarded: Boolean = false,
+        replyToId: String? = null,
+        replyToSender: String? = null,
+        replyToPreview: String? = null
+    ): String {
+        if (!isForwarded && replyToId.isNullOrBlank() && replyToPreview.isNullOrBlank()) {
+            return text
+        }
+        val json = org.json.JSONObject().apply {
+            put("t", text)
+            if (isForwarded) put("f", true)
+            if (!replyToId.isNullOrBlank()) put("rid", replyToId)
+            if (!replyToSender.isNullOrBlank()) put("rs", replyToSender.take(60))
+            if (!replyToPreview.isNullOrBlank()) put("rp", replyToPreview.take(140))
+        }
+        return MSG_PREFIX + json.toString()
+    }
+
+    fun encodeReaction(targetMessageId: String, emoji: String): String {
+        val json = org.json.JSONObject().apply {
+            put("tid", targetMessageId)
+            put("e", emoji.take(16))
+        }
+        return REACT_PREFIX + json.toString()
+    }
+
+    fun decode(raw: String): Decoded {
+        if (raw.startsWith(REACT_PREFIX)) {
+            val payload = raw.removePrefix(REACT_PREFIX)
+            val parsed = runCatching {
+                val obj = org.json.JSONObject(payload)
+                val tid = obj.optString("tid")
+                val emoji = obj.optString("e")
+                if (tid.isNotBlank()) Decoded.Reaction(tid, emoji) else null
+            }.getOrNull()
+            if (parsed != null) return parsed
+        }
+        if (raw.startsWith(MSG_PREFIX)) {
+            val payload = raw.removePrefix(MSG_PREFIX)
+            val parsed = runCatching {
+                val obj = org.json.JSONObject(payload)
+                Decoded.Message(
+                    text = obj.optString("t"),
+                    isForwarded = obj.optBoolean("f", false),
+                    replyToId = obj.optString("rid").takeIf { it.isNotBlank() },
+                    replyToSender = obj.optString("rs").takeIf { it.isNotBlank() },
+                    replyToPreview = obj.optString("rp").takeIf { it.isNotBlank() }
+                )
+            }.getOrNull()
+            if (parsed != null) return parsed
+        }
+        return Decoded.Message(text = raw)
+    }
+
+    fun previewForMessage(msg: DecryptedChatMessage): String {
+        return when {
+            msg.deletedForEveryone -> "Deleted message"
+            msg.messageType == ChatMessageType.IMAGE ->
+                msg.plaintext.takeIf { it.isNotBlank() && it != "Photo" }?.let { "Photo: $it" } ?: "Photo"
+            msg.messageType == ChatMessageType.VIDEO ->
+                msg.plaintext.takeIf { it.isNotBlank() && it != "Video" }?.let { "Video: $it" } ?: "Video"
+            msg.messageType == ChatMessageType.AUDIO -> "Voice / Audio"
+            msg.messageType == ChatMessageType.DOCUMENT -> msg.attachmentName?.ifBlank { "Document" } ?: "Document"
+            else -> msg.plaintext.replace(Regex("\\s+"), " ").trim().take(120)
+        }
+    }
 }
 
 enum class StatusBgColor(val label: String) {
@@ -289,6 +429,7 @@ data class FriendStatus(
     val mediaBase64: String? = null,
     val thumbnailBase64: String? = null,
     val mediaDurationSec: Int = 0,
+    val mediaSizeBytes: Long = 0L,
     val mediaChunkCount: Int = 0,
     val expiresAtMillis: Long = 0L,
     @ServerTimestamp val createdAt: Timestamp? = null
@@ -426,4 +567,33 @@ data class CallVideoFrame(
     val seq: Long = 0L,
     @ServerTimestamp val updatedAt: Timestamp? = null
 )
+
+@Keep
+@IgnoreExtraProperties
+data class CallMediaSettingsRecord(
+    val videoResolution: String = CallVideoResolution.AUTO.name,
+    val noiseCancellationDefault: Boolean = true,
+    val startAudioOnSpeaker: Boolean = false,
+    val allowIncomingCalls: Boolean = true,
+    val vibrateOnIncomingCall: Boolean = true,
+    val silenceUnknownCallers: Boolean = false,
+    val mediaShareQuality: String = MediaShareQuality.STANDARD.name,
+    val autoCompressVideos: Boolean = true,
+    val preserveOriginalFilenames: Boolean = true,
+    val callLowDataMode: Boolean = false,
+    val autoDownloadWifi: String = "ALL",
+    val autoDownloadMobile: String = "PHOTOS_ONLY",
+    @ServerTimestamp val updatedAt: Timestamp? = null
+)
+
+@Keep
+@IgnoreExtraProperties
+data class AccountPreferencesRecord(
+    val profileVisibility: String = "EVERYONE",
+    val readReceiptsEnabled: Boolean = true,
+    val vaultAutoLockTimeout: String = "ONE_MIN",
+    @ServerTimestamp val updatedAt: Timestamp? = null
+)
+
+
 

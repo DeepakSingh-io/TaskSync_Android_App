@@ -7,14 +7,18 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.provider.DocumentsContract
+import android.os.ParcelFileDescriptor
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContract
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -37,21 +41,28 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.AddCircleOutline
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AudioFile
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Checklist
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Description
+import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.DriveFileRenameOutline
+import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Image
-import androidx.compose.material.icons.filled.InsertDriveFile
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.Memory
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PhotoLibrary
-import androidx.compose.material.icons.filled.Restore
+import androidx.compose.material.icons.filled.SelectAll
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material.icons.filled.VideoFile
 import androidx.compose.material.icons.filled.Visibility
@@ -59,18 +70,25 @@ import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.filled.VpnKey
 import androidx.compose.material.icons.filled.WarningAmber
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
@@ -92,12 +110,21 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import coil.compose.AsyncImage
+import com.example.media.LocalMediaItem
+import com.example.media.MediaCategory
+import com.example.media.MediaFileKind
+import com.example.media.MediaFormatClassifier
 import com.example.security.SecurityHardeningHelper
+import com.example.ui.theme.AccentAmber
+import com.example.ui.theme.AccentCoral
+import com.example.ui.theme.AccentIndigo
+import com.example.ui.theme.AccentTeal
 import com.example.ui.theme.BrandHeroNavy
 import com.example.ui.theme.BrandHeroNavyDeep
 import com.example.vault.VaultCategory
@@ -199,20 +226,22 @@ fun VaultScreen(
     onSelectCategory: (VaultCategory) -> Unit,
     onImportFiles: (List<Uri>) -> Unit,
     onImportFolder: (Uri) -> Unit,
-    onDecryptForPreview: (VaultFileItem, (File, String) -> Unit) -> Unit,
+    onOpenItemInMedia: (VaultFileItem) -> Unit,
+    onDecryptItemsForShare: (List<VaultFileItem>, (List<Pair<File, String>>) -> Unit) -> Unit,
     onClosePreview: () -> Unit,
     onRestoreToUri: (VaultFileItem, Uri) -> Unit,
+    onDownloadToUri: (VaultFileItem, Uri) -> Unit,
+    onRenameItem: (VaultFileItem, String) -> Unit,
     onDeleteItem: (VaultFileItem) -> Unit,
+    onDeleteItems: (List<VaultFileItem>) -> Unit,
+    onReadTextDocument: suspend (Uri, Boolean) -> Result<String>,
+    onOpenPdfDescriptor: suspend (LocalMediaItem) -> Result<Pair<ParcelFileDescriptor, File?>>,
     onCopyFeedback: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
     val activity = remember(context) { context.findHostActivity() }
     val clipboard = LocalClipboardManager.current
-
-    if (onBack != null) {
-        BackHandler { onBack() }
-    }
 
     // Hardening: block screenshots, screen recording, and recent-apps preview while active
     DisposableEffect(activity) {
@@ -221,6 +250,91 @@ fun VaultScreen(
             SecurityHardeningHelper.setSecureScreen(activity, false)
             onClosePreview()
         }
+    }
+
+    // Open ANY decrypted Storage item natively inside our app's own Media player & viewer
+    val activeVaultMedia = uiState.activeMediaItem
+    if (activeVaultMedia != null) {
+        val (vaultItem, decryptedFile) = activeVaultMedia
+        val inferredMime = MediaFormatClassifier.inferMimeType(vaultItem.originalName, vaultItem.mimeType)
+        val (mediaCat, mediaKind) = MediaFormatClassifier.classify(vaultItem.originalName, inferredMime)
+            ?: when (vaultItem.category) {
+                VaultCategory.IMAGES -> MediaCategory.ALL to MediaFileKind.IMAGE
+                VaultCategory.VIDEOS -> MediaCategory.VIDEO to MediaFileKind.VIDEO
+                VaultCategory.AUDIO -> MediaCategory.AUDIO to MediaFileKind.AUDIO
+                else -> MediaCategory.DOCUMENTS to MediaFileKind.EXTERNAL_DOC
+            }
+        val localItem = remember(vaultItem.id, decryptedFile.absolutePath, mediaKind) {
+            LocalMediaItem(
+                id = "vault_${vaultItem.id}",
+                uri = Uri.fromFile(decryptedFile),
+                displayName = vaultItem.originalName,
+                mimeType = inferredMime,
+                sizeBytes = decryptedFile.length().takeIf { it > 0L } ?: vaultItem.sizeBytes,
+                dateModifiedSec = vaultItem.addedAtMillis / 1000L,
+                category = mediaCat,
+                kind = mediaKind,
+                isPickedManually = true
+            )
+        }
+        val shareCurrentDecrypted: () -> Unit = {
+            onBeginExternalPicker()
+            runCatching {
+                val shareIntent = SecurityHardeningHelper.buildVaultShareIntent(
+                    context = context,
+                    filesWithMime = listOf(decryptedFile to inferredMime)
+                )
+                context.startActivity(Intent.createChooser(shareIntent, "Share ${vaultItem.originalName}"))
+            }.onFailure {
+                onCopyFeedback("Couldn't share file")
+            }
+        }
+        when (mediaKind) {
+            MediaFileKind.AUDIO, MediaFileKind.VIDEO -> {
+                MediaPlayerScreen(
+                    item = localItem,
+                    playlist = listOf(localItem),
+                    onSelectTrack = {},
+                    onBack = onClosePreview,
+                    modifier = modifier.fillMaxSize()
+                )
+            }
+            MediaFileKind.IMAGE -> {
+                InAppImageViewerScreen(
+                    item = localItem,
+                    onBack = onClosePreview,
+                    onShare = shareCurrentDecrypted,
+                    modifier = modifier.fillMaxSize()
+                )
+            }
+            MediaFileKind.PDF, MediaFileKind.TEXT, MediaFileKind.EXTERNAL_DOC -> {
+                DocumentViewerScreen(
+                    item = localItem,
+                    onLoadText = onReadTextDocument,
+                    onOpenPdfDescriptor = onOpenPdfDescriptor,
+                    onOpenExternalApp = {
+                        onBeginExternalPicker()
+                        runCatching {
+                            val intent = SecurityHardeningHelper.buildStrictPreviewIntent(
+                                context = context,
+                                previewFile = decryptedFile,
+                                mimeType = inferredMime
+                            )
+                            context.startActivity(intent)
+                        }.onFailure {
+                            onCopyFeedback("No external viewer found for ${vaultItem.originalName}")
+                        }
+                    },
+                    onBack = onClosePreview,
+                    modifier = modifier.fillMaxSize()
+                )
+            }
+        }
+        return
+    }
+
+    if (onBack != null) {
+        BackHandler { onBack() }
     }
 
     val persistentFolderPermissionLauncher = rememberLauncherForActivityResult(
@@ -271,6 +385,19 @@ fun VaultScreen(
         pendingRestoreItem = null
         if (item != null && destUri != null) {
             onRestoreToUri(item, destUri)
+        } else {
+            onEndExternalPicker()
+        }
+    }
+
+    var pendingDownloadItem by remember { mutableStateOf<VaultFileItem?>(null) }
+    val createDownloadDocLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("*/*")
+    ) { destUri ->
+        val item = pendingDownloadItem
+        pendingDownloadItem = null
+        if (item != null && destUri != null) {
+            onDownloadToUri(item, destUri)
         } else {
             onEndExternalPicker()
         }
@@ -362,37 +489,37 @@ fun VaultScreen(
                                 PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)
                             )
                         },
-                        onPickAudioFiles = {
-                            onBeginExternalPicker()
-                            allFilesPicker.launch(arrayOf("audio/*"))
-                        },
-                        onPickAnyFiles = {
+                        onPickDocuments = {
                             onBeginExternalPicker()
                             allFilesPicker.launch(arrayOf("*/*"))
                         },
-                        onImportWholeFolder = {
-                            onBeginExternalPicker()
-                            importFolderPicker.launch(null)
-                        },
                         onSelectCategory = onSelectCategory,
-                        onOpenItem = { item ->
-                            onDecryptForPreview(item) { decryptedFile, mimeType ->
+                        onOpenItem = onOpenItemInMedia,
+                        onShareItems = { itemsToShare ->
+                            onDecryptItemsForShare(itemsToShare) { preparedFiles ->
                                 runCatching {
-                                    val intent = SecurityHardeningHelper.buildStrictPreviewIntent(
+                                    val shareIntent = SecurityHardeningHelper.buildVaultShareIntent(
                                         context = context,
-                                        previewFile = decryptedFile,
-                                        mimeType = mimeType
+                                        filesWithMime = preparedFiles
                                     )
-                                    context.startActivity(intent)
+                                    val chooserTitle = if (preparedFiles.size == 1) {
+                                        "Share file"
+                                    } else {
+                                        "Share ${preparedFiles.size} files"
+                                    }
+                                    context.startActivity(Intent.createChooser(shareIntent, chooserTitle))
+                                }.onFailure {
+                                    onCopyFeedback("Couldn't open share sheet")
                                 }
                             }
                         },
-                        onRestoreItem = { item ->
-                            pendingRestoreItem = item
+                        onRenameItem = onRenameItem,
+                        onDownloadItem = { item ->
                             onBeginExternalPicker()
-                            createRestoreDocLauncher.launch(item.originalName)
+                            pendingDownloadItem = item
+                            createDownloadDocLauncher.launch(item.originalName)
                         },
-                        onDeleteItem = onDeleteItem
+                        onDeleteItems = onDeleteItems
                     )
                 }
             }
@@ -553,9 +680,9 @@ private fun StoragePermissionSetupScreen(
                 Spacer(modifier = Modifier.height(6.dp))
                 Text(
                     text = if (uiState.isPasswordConfigured) {
-                        "Your account Access Key was restored automatically. Allow access to your Documents folder once to auto-detect your existing TaskSyncData encrypted files."
+                        "Your account Access Key was restored automatically. Allow access to your Documents folder once to auto-detect your existing encrypted vault files."
                     } else {
-                        "Grant folder permission once so Task Sync can automatically create and manage its TaskSyncData folder (with .nomedia protection). Next time you open the app, it auto-detects automatically."
+                        "Grant folder permission once so MediaChat can automatically create and manage its private vault folder (with .nomedia protection). Next time you open the app, it auto-detects automatically."
                     },
                     style = MaterialTheme.typography.bodySmall,
                     color = Color(0xFFCBD5E1)
@@ -594,7 +721,7 @@ private fun StoragePermissionSetupScreen(
                     fontWeight = FontWeight.SemiBold
                 )
                 Text(
-                    text = "Tap below and choose \"Use this folder\" inside Documents. Task Sync automatically sets up TaskSyncData and remembers it on every future launch.",
+                    text = "Tap below and choose \"Use this folder\" inside Documents. MediaChat automatically sets up your encrypted vault folder and remembers it on every future launch.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -975,6 +1102,7 @@ private fun StorageIndexLockScreen(
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun UnlockedStorageIndexContent(
     uiState: VaultUiState,
@@ -982,21 +1110,47 @@ private fun UnlockedStorageIndexContent(
     onChangePassword: (String, String, String) -> Unit,
     onRegenerateRecoveryKey: () -> Unit,
     onPickGalleryMedia: () -> Unit,
-    onPickAudioFiles: () -> Unit,
-    onPickAnyFiles: () -> Unit,
-    onImportWholeFolder: () -> Unit,
+    onPickDocuments: () -> Unit,
     onSelectCategory: (VaultCategory) -> Unit,
     onOpenItem: (VaultFileItem) -> Unit,
-    onRestoreItem: (VaultFileItem) -> Unit,
-    onDeleteItem: (VaultFileItem) -> Unit
+    onShareItems: (List<VaultFileItem>) -> Unit,
+    onRenameItem: (VaultFileItem, String) -> Unit,
+    onDownloadItem: (VaultFileItem) -> Unit,
+    onDeleteItems: (List<VaultFileItem>) -> Unit
 ) {
-    var deletingItem by remember { mutableStateOf<VaultFileItem?>(null) }
+    var renamingItem by remember { mutableStateOf<VaultFileItem?>(null) }
+    var showBulkDeleteDialog by remember { mutableStateOf(false) }
     var showSecurityDialog by remember { mutableStateOf(false) }
-    var showImportSheetDialog by remember { mutableStateOf(false) }
+    var isSelectionMode by remember { mutableStateOf(false) }
+    var selectedItemIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var openFolder by remember { mutableStateOf<VaultCategory?>(null) }
 
-    val filteredItems = remember(uiState.items, uiState.selectedCategory) {
-        if (uiState.selectedCategory == VaultCategory.ALL) uiState.items
-        else uiState.items.filter { it.category == uiState.selectedCategory }
+    val folderCategories = remember {
+        VaultCategory.entries.filter { it != VaultCategory.ALL }
+    }
+    val filteredItems = remember(uiState.items, openFolder) {
+        val folder = openFolder
+        if (folder == null) uiState.items
+        else uiState.items.filter { it.category == folder }
+    }
+    val selectedItems = remember(uiState.items, selectedItemIds) {
+        uiState.items.filter { it.id in selectedItemIds }
+    }
+
+    val exitFolder = {
+        openFolder = null
+        isSelectionMode = false
+        selectedItemIds = emptySet()
+        onSelectCategory(VaultCategory.ALL)
+    }
+
+    BackHandler(enabled = isSelectionMode || openFolder != null) {
+        if (isSelectionMode) {
+            isSelectionMode = false
+            selectedItemIds = emptySet()
+        } else {
+            exitFolder()
+        }
     }
 
     LazyColumn(
@@ -1005,34 +1159,117 @@ private fun UnlockedStorageIndexContent(
         modifier = Modifier.fillMaxSize()
     ) {
         item(key = "header") {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(text = "Private App Storage", style = MaterialTheme.typography.titleLarge)
-                    Text(
-                        text = "${uiState.storageLocationLabel.ifBlank { "Auto App-Data Partition" }} • AES-256",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.primary
-                    )
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    IconButton(
-                        onClick = { showSecurityDialog = true },
-                        modifier = Modifier.testTag("vault_key_settings_button")
+            if (isSelectionMode) {
+                val allVisibleSelected = filteredItems.isNotEmpty() &&
+                    filteredItems.all { it.id in selectedItemIds }
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = MaterialTheme.colorScheme.primaryContainer,
+                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("vault_selection_bar")
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 6.dp, vertical = 6.dp)
                     ) {
-                        Icon(Icons.Filled.Key, contentDescription = "Access & Recovery Keys")
+                        IconButton(
+                            onClick = {
+                                isSelectionMode = false
+                                selectedItemIds = emptySet()
+                            },
+                            modifier = Modifier.testTag("vault_selection_close_button")
+                        ) {
+                            Icon(Icons.Filled.Close, contentDescription = "Cancel selection")
+                        }
+                        Text(
+                            text = "${selectedItems.size} selected",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.weight(1f)
+                        )
+                        IconButton(
+                            onClick = {
+                                selectedItemIds = if (allVisibleSelected) {
+                                    emptySet()
+                                } else {
+                                    filteredItems.map { it.id }.toSet()
+                                }
+                            },
+                            modifier = Modifier.testTag("vault_selection_select_all_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.SelectAll,
+                                contentDescription = if (allVisibleSelected) "Deselect all" else "Select all"
+                            )
+                        }
+                        IconButton(
+                            onClick = {
+                                if (selectedItems.isNotEmpty()) {
+                                    val targets = selectedItems
+                                    isSelectionMode = false
+                                    selectedItemIds = emptySet()
+                                    onShareItems(targets)
+                                }
+                            },
+                            enabled = selectedItems.isNotEmpty() && !uiState.isBusy,
+                            modifier = Modifier.testTag("vault_selection_share_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Share,
+                                contentDescription = "Share selected files"
+                            )
+                        }
+                        IconButton(
+                            onClick = {
+                                if (selectedItems.isNotEmpty()) {
+                                    showBulkDeleteDialog = true
+                                }
+                            },
+                            enabled = selectedItems.isNotEmpty() && !uiState.isBusy,
+                            modifier = Modifier.testTag("vault_selection_delete_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.DeleteOutline,
+                                contentDescription = "Delete selected files",
+                                tint = MaterialTheme.colorScheme.error
+                            )
+                        }
                     }
-                    OutlinedButton(
-                        onClick = onLockNow,
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.testTag("vault_lock_now_button")
-                    ) {
-                        Icon(Icons.Filled.Lock, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("Lock")
+                }
+            } else {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(text = "Private Vault", style = MaterialTheme.typography.titleLarge)
+                        Text(
+                            text = "${uiState.storageLocationLabel.ifBlank { "Auto App-Data Partition" }} • AES-256",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                        IconButton(
+                            onClick = { showSecurityDialog = true },
+                            modifier = Modifier.testTag("vault_key_settings_button")
+                        ) {
+                            Icon(Icons.Filled.Key, contentDescription = "Access & Recovery Keys")
+                        }
+                        OutlinedButton(
+                            onClick = onLockNow,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.testTag("vault_lock_now_button")
+                        ) {
+                            Icon(Icons.Filled.Lock, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Lock")
+                        }
                     }
                 }
             }
@@ -1063,50 +1300,57 @@ private fun UnlockedStorageIndexContent(
             }
         }
 
-        // Single Unified Media & File Import Section (Zero custom storage folder selection)
+        // Compact Import Row (Gallery + Import Files — zero tall card)
         item(key = "unified_import_section") {
-            Surface(
-                shape = RoundedCornerShape(18.dp),
-                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.25f)),
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(18.dp))
-                    .clickable(enabled = !uiState.isBusy) { showImportSheetDialog = true }
                     .testTag("vault_unified_import_section")
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(14.dp),
-                    modifier = Modifier.padding(16.dp)
+                FilledTonalButton(
+                    onClick = onPickGalleryMedia,
+                    enabled = !uiState.isBusy,
+                    shape = RoundedCornerShape(14.dp),
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(48.dp)
+                        .testTag("vault_import_gallery_tile")
                 ) {
-                    Box(
-                        contentAlignment = Alignment.Center,
-                        modifier = Modifier
-                            .size(46.dp)
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(MaterialTheme.colorScheme.primary)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.AddCircleOutline,
-                            contentDescription = "Bring Media & Files",
-                            tint = MaterialTheme.colorScheme.onPrimary,
-                            modifier = Modifier.size(24.dp)
-                        )
-                    }
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "Import Media & Files",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.SemiBold,
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
-                        Text(
-                            text = "Bring photos, videos, docs, audio, files, or a folder into private storage",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
+                    Icon(
+                        imageVector = Icons.Filled.PhotoLibrary,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = "Gallery",
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                FilledTonalButton(
+                    onClick = onPickDocuments,
+                    enabled = !uiState.isBusy,
+                    shape = RoundedCornerShape(14.dp),
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(48.dp)
+                        .testTag("vault_import_documents_tile")
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Description,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = "Import Files",
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
             }
         }
@@ -1160,125 +1404,166 @@ private fun UnlockedStorageIndexContent(
             }
         }
 
-        // Category filter chips
-        item(key = "category_chips") {
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState())
-            ) {
-                VaultCategory.entries.forEach { cat ->
-                    val count = if (cat == VaultCategory.ALL) uiState.items.size
-                    else uiState.items.count { it.category == cat }
-                    FilterChip(
-                        selected = uiState.selectedCategory == cat,
-                        onClick = { onSelectCategory(cat) },
-                        label = { Text("${cat.label} ($count)") }
+        // Folder Root vs Inside-Folder Files View
+        val activeFolder = openFolder
+        if (activeFolder == null) {
+            item(key = "vault_folders_heading") {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = "Folders",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    val totalFiles = uiState.items.size
+                    Text(
+                        text = "$totalFiles ${if (totalFiles == 1) "file" else "files"}",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
             }
-        }
 
-        if (filteredItems.isEmpty()) {
-            item(key = "empty_vault") {
+            items(folderCategories, key = { "vault_folder_${it.name}" }) { cat ->
+                val folderFiles = uiState.items.filter { it.category == cat }
+                val count = folderFiles.size
+                val totalBytes = folderFiles.sumOf { it.sizeBytes.coerceAtLeast(0L) }
+                val subtitle = if (count == 0) {
+                    "Empty folder"
+                } else {
+                    val unit = if (count == 1) "file" else "files"
+                    "$count $unit • ${formatFileSize(totalBytes)}"
+                }
+                VaultFolderCard(
+                    category = cat,
+                    subtitle = subtitle,
+                    onClick = {
+                        onSelectCategory(cat)
+                        openFolder = cat
+                    }
+                )
+            }
+        } else {
+            item(key = "vault_folder_breadcrumb") {
                 Surface(
-                    shape = RoundedCornerShape(18.dp),
-                    color = MaterialTheme.colorScheme.surface,
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("vault_folder_breadcrumb")
                 ) {
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        modifier = Modifier.padding(24.dp)
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 6.dp, vertical = 4.dp)
                     ) {
+                        IconButton(
+                            onClick = exitFolder,
+                            modifier = Modifier.testTag("vault_folder_back_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                contentDescription = "Back to Vault Folders"
+                            )
+                        }
                         Icon(
-                            imageVector = Icons.Filled.Storage,
+                            imageVector = Icons.Filled.FolderOpen,
                             contentDescription = null,
                             tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(36.dp)
+                            modifier = Modifier.size(20.dp)
                         )
-                        Spacer(modifier = Modifier.height(10.dp))
-                        Text("No encrypted files yet", style = MaterialTheme.typography.titleMedium)
-                        Spacer(modifier = Modifier.height(4.dp))
                         Text(
-                            text = "Tap Import Media & Files above to encrypt photos, videos, docs, audio, or folders into private app storage.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            text = activeFolder.label,
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.weight(1f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        val count = filteredItems.size
+                        Text(
+                            text = "$count ${if (count == 1) "file" else "files"}",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(end = 10.dp)
                         )
                     }
                 }
             }
-        } else {
-            items(filteredItems, key = { it.id }) { item ->
-                VaultFileCard(
-                    item = item,
-                    onOpen = { onOpenItem(item) },
-                    onRestore = { onRestoreItem(item) },
-                    onDelete = { deletingItem = item }
-                )
+
+            if (filteredItems.isEmpty()) {
+                item(key = "empty_vault_folder") {
+                    Surface(
+                        shape = RoundedCornerShape(18.dp),
+                        color = MaterialTheme.colorScheme.surface,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            modifier = Modifier.padding(24.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.FolderOpen,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(36.dp)
+                            )
+                            Spacer(modifier = Modifier.height(10.dp))
+                            Text(
+                                text = "No ${activeFolder.label.lowercase()} files yet",
+                                style = MaterialTheme.typography.titleMedium
+                            )
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Text(
+                                text = "Use Gallery, All Files, or System Folder above to encrypt items into this folder.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                textAlign = TextAlign.Center
+                            )
+                        }
+                    }
+                }
+            } else {
+                items(filteredItems, key = { it.id }) { item ->
+                    val isSelected = item.id in selectedItemIds
+                    val toggleSelection = {
+                        isSelectionMode = true
+                        selectedItemIds = if (isSelected) {
+                            val next = selectedItemIds - item.id
+                            if (next.isEmpty()) isSelectionMode = false
+                            next
+                        } else {
+                            selectedItemIds + item.id
+                        }
+                    }
+                    VaultFileCard(
+                        item = item,
+                        isSelected = isSelected,
+                        isSelectionMode = isSelectionMode,
+                        onOpen = {
+                            if (isSelectionMode) toggleSelection() else onOpenItem(item)
+                        },
+                        onLongPress = toggleSelection,
+                        onShare = { onShareItems(listOf(item)) },
+                        onRename = { renamingItem = item },
+                        onDownload = { onDownloadItem(item) }
+                    )
+                }
             }
         }
 
         item(key = "bottom_spacer") {
             Spacer(modifier = Modifier.height(20.dp))
         }
-    }
-
-    // Unified Import Chooser Modal
-    if (showImportSheetDialog) {
-        AlertDialog(
-            onDismissRequest = { showImportSheetDialog = false },
-            title = { Text("Import to Private Storage") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        text = "Selected items are encrypted with AES-256-GCM directly into your private app-data partition.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    VaultImportOptionRow(
-                        icon = Icons.Filled.PhotoLibrary,
-                        title = "Photos & Videos",
-                        subtitle = "Pick from Gallery / Photo Picker",
-                        testTag = "vault_import_media_button"
-                    ) {
-                        showImportSheetDialog = false
-                        onPickGalleryMedia()
-                    }
-                    VaultImportOptionRow(
-                        icon = Icons.Filled.AudioFile,
-                        title = "Audio Files",
-                        subtitle = "MP3, M4A, WAV, recordings",
-                        testTag = "vault_import_audio_button"
-                    ) {
-                        showImportSheetDialog = false
-                        onPickAudioFiles()
-                    }
-                    VaultImportOptionRow(
-                        icon = Icons.Filled.InsertDriveFile,
-                        title = "Documents & Any File",
-                        subtitle = "PDF, DOCX, ZIP, or any device file",
-                        testTag = "vault_import_docs_button"
-                    ) {
-                        showImportSheetDialog = false
-                        onPickAnyFiles()
-                    }
-                    VaultImportOptionRow(
-                        icon = Icons.Filled.FolderOpen,
-                        title = "Import Folder",
-                        subtitle = "Bring all files from a folder at once",
-                        testTag = "vault_import_folder_button"
-                    ) {
-                        showImportSheetDialog = false
-                        onImportWholeFolder()
-                    }
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = { showImportSheetDialog = false }) { Text("Close") }
-            }
-        )
     }
 
     if (showSecurityDialog) {
@@ -1347,23 +1632,82 @@ private fun UnlockedStorageIndexContent(
         )
     }
 
-    deletingItem?.let { item ->
+    renamingItem?.let { item ->
+        var newNameInput by remember(item.id) { mutableStateOf(item.originalName) }
         AlertDialog(
-            onDismissRequest = { deletingItem = null },
-            title = { Text("Delete encrypted file?") },
-            text = { Text("Permanently erase \"${item.originalName}\" from your private storage?") },
+            onDismissRequest = { renamingItem = null },
+            title = { Text("Rename File") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "Enter a new display name for this encrypted file.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    OutlinedTextField(
+                        value = newNameInput,
+                        onValueChange = { newNameInput = it },
+                        label = { Text("File name") },
+                        singleLine = true,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("vault_rename_input")
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val trimmed = newNameInput.trim()
+                        if (trimmed.isNotBlank()) {
+                            onRenameItem(item, trimmed)
+                            renamingItem = null
+                        }
+                    },
+                    enabled = newNameInput.trim().isNotBlank(),
+                    modifier = Modifier.testTag("vault_rename_confirm_button")
+                ) {
+                    Text("Rename")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { renamingItem = null }) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
+
+    if (showBulkDeleteDialog && selectedItems.isNotEmpty()) {
+        val count = selectedItems.size
+        AlertDialog(
+            onDismissRequest = { showBulkDeleteDialog = false },
+            title = { Text(if (count == 1) "Delete encrypted file?" else "Delete $count encrypted files?") },
+            text = {
+                Text(
+                    if (count == 1) {
+                        "Permanently erase \"${selectedItems.first().originalName}\" from your private storage?"
+                    } else {
+                        "Permanently erase $count selected files from your private storage?"
+                    }
+                )
+            },
             confirmButton = {
                 TextButton(
                     onClick = {
-                        onDeleteItem(item)
-                        deletingItem = null
+                        val targets = selectedItems
+                        showBulkDeleteDialog = false
+                        isSelectionMode = false
+                        selectedItemIds = emptySet()
+                        onDeleteItems(targets)
                     }
                 ) {
                     Text("Delete", color = MaterialTheme.colorScheme.error)
                 }
             },
             dismissButton = {
-                TextButton(onClick = { deletingItem = null }) {
+                TextButton(onClick = { showBulkDeleteDialog = false }) {
                     Text("Cancel")
                 }
             }
@@ -1371,60 +1715,17 @@ private fun UnlockedStorageIndexContent(
     }
 }
 
-@Composable
-private fun VaultImportOptionRow(
-    icon: ImageVector,
-    title: String,
-    subtitle: String,
-    testTag: String,
-    onClick: () -> Unit
-) {
-    Surface(
-        shape = RoundedCornerShape(12.dp),
-        color = MaterialTheme.colorScheme.surfaceVariant,
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
-            .clickable(onClick = onClick)
-            .testTag(testTag)
-    ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-            modifier = Modifier.padding(12.dp)
-        ) {
-            Box(
-                contentAlignment = Alignment.Center,
-                modifier = Modifier
-                    .size(38.dp)
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(MaterialTheme.colorScheme.primaryContainer)
-            ) {
-                Icon(
-                    imageVector = icon,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                    modifier = Modifier.size(20.dp)
-                )
-            }
-            Column(modifier = Modifier.weight(1f)) {
-                Text(text = title, style = MaterialTheme.typography.titleSmall)
-                Text(
-                    text = subtitle,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-        }
-    }
-}
-
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun VaultFileCard(
     item: VaultFileItem,
+    isSelected: Boolean,
+    isSelectionMode: Boolean,
     onOpen: () -> Unit,
-    onRestore: () -> Unit,
-    onDelete: () -> Unit
+    onLongPress: () -> Unit,
+    onShare: () -> Unit,
+    onRename: () -> Unit,
+    onDownload: () -> Unit
 ) {
     val icon = when (item.category) {
         VaultCategory.IMAGES -> Icons.Filled.Image
@@ -1433,15 +1734,27 @@ private fun VaultFileCard(
         else -> Icons.Filled.Description
     }
     val sizeLabel = formatFileSize(item.sizeBytes)
+    var actionsMenuExpanded by remember(item.id) { mutableStateOf(false) }
 
     Surface(
         shape = RoundedCornerShape(16.dp),
-        color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        color = if (isSelected) {
+            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
+        } else {
+            MaterialTheme.colorScheme.surface
+        },
+        border = BorderStroke(
+            width = if (isSelected) 1.5.dp else 1.dp,
+            color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant
+        ),
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(16.dp))
-            .clickable(onClick = onOpen)
+            .combinedClickable(
+                onClick = onOpen,
+                onLongClick = onLongPress
+            )
+            .testTag("vault_file_card_${item.id}")
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
@@ -1452,12 +1765,15 @@ private fun VaultFileCard(
                 modifier = Modifier
                     .size(42.dp)
                     .clip(RoundedCornerShape(12.dp))
-                    .background(MaterialTheme.colorScheme.primaryContainer)
+                    .background(
+                        if (isSelected) MaterialTheme.colorScheme.primary
+                        else MaterialTheme.colorScheme.primaryContainer
+                    )
             ) {
                 Icon(
-                    imageVector = icon,
-                    contentDescription = item.category.label,
-                    tint = MaterialTheme.colorScheme.onPrimaryContainer
+                    imageVector = if (isSelected) Icons.Filled.Check else icon,
+                    contentDescription = if (isSelected) "Selected" else item.category.label,
+                    tint = if (isSelected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onPrimaryContainer
                 )
             }
             Spacer(modifier = Modifier.width(12.dp))
@@ -1469,25 +1785,170 @@ private fun VaultFileCard(
                     overflow = TextOverflow.Ellipsis
                 )
                 Text(
-                    text = "${item.category.label.uppercase()} • $sizeLabel • AES-256",
+                    text = "${item.category.label.uppercase()} • $sizeLabel • Open in Media",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
-            IconButton(onClick = onRestore) {
+            if (isSelectionMode) {
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .size(24.dp)
+                        .clip(CircleShape)
+                        .background(
+                            if (isSelected) MaterialTheme.colorScheme.primary else Color.Transparent
+                        )
+                        .border(
+                            width = 1.5.dp,
+                            color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline,
+                            shape = CircleShape
+                        )
+                ) {
+                    if (isSelected) {
+                        Icon(
+                            imageVector = Icons.Filled.Check,
+                            contentDescription = "Selected",
+                            tint = MaterialTheme.colorScheme.onPrimary,
+                            modifier = Modifier.size(15.dp)
+                        )
+                    }
+                }
+            } else {
+                Box {
+                    IconButton(
+                        onClick = { actionsMenuExpanded = true },
+                        modifier = Modifier.testTag("vault_item_menu_${item.id}")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.MoreVert,
+                            contentDescription = "File options",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    DropdownMenu(
+                        expanded = actionsMenuExpanded,
+                        onDismissRequest = { actionsMenuExpanded = false }
+                    ) {
+                        DropdownMenuItem(
+                            text = { Text("Share") },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Filled.Share,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary
+                                )
+                            },
+                            onClick = {
+                                actionsMenuExpanded = false
+                                onShare()
+                            },
+                            modifier = Modifier.testTag("vault_share_${item.id}")
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Rename") },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Filled.DriveFileRenameOutline,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onSurface
+                                )
+                            },
+                            onClick = {
+                                actionsMenuExpanded = false
+                                onRename()
+                            },
+                            modifier = Modifier.testTag("vault_rename_${item.id}")
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Download") },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Filled.Download,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary
+                                )
+                            },
+                            onClick = {
+                                actionsMenuExpanded = false
+                                onDownload()
+                            },
+                            modifier = Modifier.testTag("vault_download_${item.id}")
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun VaultFolderCard(
+    category: VaultCategory,
+    subtitle: String,
+    onClick: () -> Unit
+) {
+    val accent = when (category) {
+        VaultCategory.IMAGES -> AccentIndigo
+        VaultCategory.VIDEOS -> AccentCoral
+        VaultCategory.AUDIO -> AccentTeal
+        VaultCategory.DOCUMENTS -> AccentAmber
+        VaultCategory.ALL -> MaterialTheme.colorScheme.primary
+    }
+
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .clickable(onClick = onClick)
+            .testTag("vault_folder_${category.name.lowercase()}")
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(14.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 14.dp)
+        ) {
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .size(46.dp)
+                    .clip(RoundedCornerShape(13.dp))
+                    .background(accent.copy(alpha = 0.14f))
+            ) {
                 Icon(
-                    imageVector = Icons.Filled.Restore,
-                    contentDescription = "Restore file",
-                    tint = MaterialTheme.colorScheme.primary
+                    imageVector = Icons.Filled.Folder,
+                    contentDescription = "${category.label} folder",
+                    tint = accent,
+                    modifier = Modifier.size(26.dp)
                 )
             }
-            IconButton(onClick = onDelete) {
-                Icon(
-                    imageVector = Icons.Filled.DeleteOutline,
-                    contentDescription = "Delete",
-                    tint = MaterialTheme.colorScheme.error
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = category.label,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Spacer(modifier = Modifier.height(2.dp))
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
+            Icon(
+                imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                contentDescription = "Open ${category.label} folder",
+                tint = MaterialTheme.colorScheme.onSurfaceVariant
+            )
         }
     }
 }

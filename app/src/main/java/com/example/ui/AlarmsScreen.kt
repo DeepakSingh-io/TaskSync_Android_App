@@ -1,8 +1,8 @@
 package com.example.ui
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -20,18 +20,16 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Alarm
-import androidx.compose.material.icons.filled.AlarmOff
-import androidx.compose.material.icons.filled.Notifications
+import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Repeat
-import androidx.compose.material.icons.filled.TaskAlt
-import androidx.compose.material3.Badge
-import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -41,95 +39,87 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import com.example.data.SyncedTask
-import com.example.friends.AssignedTaskKind
-import com.example.friends.FriendRecord
-import com.example.friends.SharedTaskItem
-import com.example.friends.UserPresence
+import com.example.sync.ScheduledAlarmItem
 import com.example.sync.SyncAlarmScheduler
+import com.example.sync.SyncRepeatMode
+import com.example.sync.SyncScheduleConfig
 import com.example.sync.SyncSchedulePrefs
+import com.example.ui.theme.BrandHeroNavy
+import com.example.ui.theme.BrandHeroNavyDeep
+import com.example.ui.theme.LocalAppThemeAccent
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-private enum class AlarmSectionTab(
-    val shortTitle: String,
-    val fullTitle: String,
-    val icon: ImageVector,
-    val testTag: String
-) {
-    ALARM("Alarm", "Current Alarm", Icons.Filled.Alarm, "alarms_bottom_tab_alarm"),
-    TASK_ALARM("Task Alarm", "Task Alarms", Icons.Filled.TaskAlt, "alarms_bottom_tab_task")
-}
-
-private enum class TaskAlarmSourceTab(val label: String, val tag: String) {
-    CREATED("Created", "task_alarm_source_created"),
-    RECEIVED("Received", "task_alarm_source_received"),
-    SENT("Sent", "task_alarm_source_sent")
-}
-
 @Composable
 fun AlarmsScreen(
-    currentUserId: String,
-    tasksState: UiState<List<SyncedTask>>,
-    armedTaskAlarmIds: Set<String>,
-    friends: List<FriendRecord>,
-    presences: Map<String, UserPresence>,
-    incomingSharedItems: List<SharedTaskItem>,
-    outgoingSharedItems: List<SharedTaskItem>,
-    notificationCount: Int,
-    onOpenNotifications: () -> Unit,
-    onOpenTaskEditor: (SyncedTask) -> Unit,
-    onCancelTaskAlarm: (String, String) -> Unit,
-    onArmAssignedAlarm: (SharedTaskItem, String) -> Unit,
-    onCancelAssignedAlarm: (SharedTaskItem) -> Unit,
-    onSaveAssignedAlarmAsTask: (SharedTaskItem) -> Unit,
-    onDeleteAssignedForMe: (SharedTaskItem) -> Unit,
-    onDeleteAssignedForEveryone: (SharedTaskItem) -> Unit,
     onScheduleFeedback: (String) -> Unit,
+    onBack: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
+    if (onBack != null) {
+        BackHandler { onBack() }
+    }
     val context = LocalContext.current
     val schedulePrefs = remember(context) { SyncSchedulePrefs(context) }
-    var currentAlarmConfig by remember { mutableStateOf(schedulePrefs.load()) }
+    var alarms by remember { mutableStateOf(schedulePrefs.loadAlarms()) }
     var schedulerRefreshKey by remember { mutableIntStateOf(0) }
 
-    val armedTasks = remember(tasksState, armedTaskAlarmIds) {
-        (tasksState as? UiState.Success)?.data
-            .orEmpty()
-            .filter { !it.task.completed && it.task.id in armedTaskAlarmIds }
-            .sortedBy { it.task.dueDateMillis ?: Long.MAX_VALUE }
+    val activeAccent = LocalAppThemeAccent.current
+    val cardAccent = activeAccent.darkPrimary
+    val onCardAccent = activeAccent.darkOnPrimary
+    val alarmCardBrush = remember {
+        Brush.linearGradient(listOf(BrandHeroNavy, BrandHeroNavyDeep))
     }
 
-    val incomingAlarmTasks = remember(incomingSharedItems) {
-        incomingSharedItems.filter { it.taskKindEnum == AssignedTaskKind.ALARM }
-    }
-    val outgoingAlarmTasks = remember(outgoingSharedItems) {
-        outgoingSharedItems.filter { it.taskKindEnum == AssignedTaskKind.ALARM }
-    }
-    val friendsByUid = remember(friends) {
-        friends.associateBy { it.friendUid }
-    }
+    val timeFmt = remember { SimpleDateFormat("h:mm a", Locale.US) }
+    val dateFmt = remember { SimpleDateFormat("EEE, MMM d", Locale.US) }
+    val anchorDateFmt = remember { SimpleDateFormat("MMM d, yyyy", Locale.US) }
 
-    var selectedSection by remember { mutableStateOf(AlarmSectionTab.ALARM) }
-    var taskAlarmSourceTab by remember { mutableStateOf(TaskAlarmSourceTab.CREATED) }
-
-    val activeSimpleAlarmCount = if (currentAlarmConfig.enabled) 1 else 0
-    val receivedAlarmCount = remember(incomingAlarmTasks) {
-        incomingAlarmTasks.count { !it.deletedForEveryone }
+    fun recomputeNextTriggerForReEnable(alarm: ScheduledAlarmItem): Long {
+        val now = System.currentTimeMillis()
+        if (alarm.triggerAtMillis > now) return alarm.triggerAtMillis
+        return when (alarm.repeatMode) {
+            SyncRepeatMode.ONCE -> {
+                var next = alarm.triggerAtMillis
+                while (next <= now) {
+                    next += 24L * 60L * 60_000L
+                }
+                next
+            }
+            SyncRepeatMode.DAILY -> {
+                var next = alarm.triggerAtMillis
+                while (next <= now) {
+                    next += 24L * 60L * 60_000L
+                }
+                next
+            }
+            SyncRepeatMode.WEEKLY -> {
+                var next = alarm.triggerAtMillis
+                while (next <= now) {
+                    next += 7L * 24L * 60L * 60_000L
+                }
+                next
+            }
+            SyncRepeatMode.EVERY_N_DAYS -> {
+                SyncScheduleConfig.computeNextCustomOccurrence(
+                    anchorMillis = alarm.effectiveAnchorMillis(),
+                    count = alarm.clampedIntervalValue(),
+                    unit = alarm.repeatIntervalUnit,
+                    nowMillis = now
+                )
+            }
+        }
     }
-    val sentAlarmCount = remember(outgoingAlarmTasks) {
-        outgoingAlarmTasks.count { !it.deletedForEveryone }
-    }
-    val totalTaskAlarmsCount = armedTasks.size + receivedAlarmCount + sentAlarmCount
 
     Box(modifier = modifier.fillMaxSize()) {
         LazyColumn(
@@ -143,36 +133,24 @@ fun AlarmsScreen(
             item(key = "alarms_header") {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
                     modifier = Modifier.fillMaxWidth()
                 ) {
+                    if (onBack != null) {
+                        IconButton(
+                            onClick = onBack,
+                            modifier = Modifier.testTag("alarms_back_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                contentDescription = "Back to Settings"
+                            )
+                        }
+                    }
                     Text(
                         text = "Alarms",
                         style = MaterialTheme.typography.headlineMedium,
                         fontWeight = FontWeight.Bold
                     )
-                    IconButton(
-                        onClick = onOpenNotifications,
-                        modifier = Modifier.testTag("alarms_notifications_button")
-                    ) {
-                        BadgedBox(
-                            badge = {
-                                if (notificationCount > 0) {
-                                    Badge(
-                                        containerColor = MaterialTheme.colorScheme.tertiary,
-                                        contentColor = MaterialTheme.colorScheme.onTertiary
-                                    ) {
-                                        Text("$notificationCount")
-                                    }
-                                }
-                            }
-                        ) {
-                            Icon(
-                                imageVector = Icons.Filled.Notifications,
-                                contentDescription = "Notifications"
-                            )
-                        }
-                    }
                 }
             }
 
@@ -181,368 +159,227 @@ fun AlarmsScreen(
                 SyncSchedulerCard(
                     onStatusFeedback = onScheduleFeedback,
                     externalRefreshKey = schedulerRefreshKey,
-                    onConfigUpdated = { updated -> currentAlarmConfig = updated }
+                    onAlarmsUpdated = { updatedList -> alarms = updatedList }
                 )
             }
 
-            // Directly below Set Alarms card: 2 Horizontal Sections — Alarm | Task Alarm
-            item(key = "alarm_section_selector") {
+            // Single heading: All Alarms
+            item(key = "all_alarms_heading") {
                 Row(
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.fillMaxWidth()
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 4.dp)
+                        .testTag("all_alarms_heading")
                 ) {
-                    AlarmSectionTab.entries.forEach { section ->
-                        val isSelected = selectedSection == section
-                        val count = when (section) {
-                            AlarmSectionTab.ALARM -> activeSimpleAlarmCount
-                            AlarmSectionTab.TASK_ALARM -> totalTaskAlarmsCount
-                        }
+                    Text(
+                        text = "All Alarms",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold
+                    )
+                    if (alarms.isNotEmpty()) {
                         Surface(
-                            onClick = { selectedSection = section },
-                            shape = RoundedCornerShape(14.dp),
-                            color = if (isSelected) {
-                                MaterialTheme.colorScheme.primaryContainer
-                            } else {
-                                MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
-                            },
-                            border = BorderStroke(
-                                width = if (isSelected) 1.5.dp else 1.dp,
-                                color = if (isSelected) {
-                                    MaterialTheme.colorScheme.primary
-                                } else {
-                                    MaterialTheme.colorScheme.outlineVariant
-                                }
-                            ),
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(54.dp)
-                                .testTag(section.testTag)
+                            shape = RoundedCornerShape(10.dp),
+                            color = MaterialTheme.colorScheme.primaryContainer
                         ) {
-                            Row(
-                                horizontalArrangement = Arrangement.Center,
-                                verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .padding(horizontal = 10.dp)
-                            ) {
-                                Icon(
-                                    imageVector = section.icon,
-                                    contentDescription = section.fullTitle,
-                                    tint = if (isSelected) {
-                                        MaterialTheme.colorScheme.primary
-                                    } else {
-                                        MaterialTheme.colorScheme.onSurfaceVariant
-                                    },
-                                    modifier = Modifier.size(18.dp)
-                                )
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text(
-                                    text = section.shortTitle,
-                                    style = MaterialTheme.typography.labelLarge,
-                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-                                    color = if (isSelected) {
-                                        MaterialTheme.colorScheme.onPrimaryContainer
-                                    } else {
-                                        MaterialTheme.colorScheme.onSurfaceVariant
-                                    },
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                if (count > 0) {
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    Surface(
-                                        shape = RoundedCornerShape(8.dp),
-                                        color = if (isSelected) {
-                                            MaterialTheme.colorScheme.primary
-                                        } else {
-                                            MaterialTheme.colorScheme.secondaryContainer
-                                        }
-                                    ) {
-                                        Text(
-                                            text = "$count",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            fontWeight = FontWeight.Bold,
-                                            color = if (isSelected) {
-                                                MaterialTheme.colorScheme.onPrimary
-                                            } else {
-                                                MaterialTheme.colorScheme.onSecondaryContainer
-                                            },
-                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
-                                        )
-                                    }
-                                }
-                            }
+                            Text(
+                                text = "${alarms.count { it.enabled }} / ${alarms.size}",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp)
+                            )
                         }
                     }
                 }
             }
 
-            // Active Section Content
-            when (selectedSection) {
-                AlarmSectionTab.ALARM -> {
-                    if (!currentAlarmConfig.enabled) {
-                        item(key = "section_alarm_empty") {
-                            Surface(
-                                shape = RoundedCornerShape(20.dp),
-                                color = MaterialTheme.colorScheme.surfaceContainerLow,
-                                border = BorderStroke(
-                                    1.dp,
-                                    MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.75f)
-                                ),
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Text(
-                                    text = "No simple alarm set yet. Pick a date, time, and repeat schedule above, then tap Set Alarm.",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.padding(16.dp)
-                                )
-                            }
-                        }
-                    } else {
-                        item(key = "section_alarm_active_card") {
-                            val fmt = remember { SimpleDateFormat("EEE, MMM d 'at' h:mm a", Locale.US) }
-                            val timeLabel = if (currentAlarmConfig.triggerAtMillis > 0L) {
-                                fmt.format(Date(currentAlarmConfig.triggerAtMillis))
-                                    .replace("am", "AM")
-                                    .replace("pm", "PM")
-                            } else {
-                                "Scheduled"
-                            }
-                            Surface(
-                                shape = RoundedCornerShape(20.dp),
-                                color = MaterialTheme.colorScheme.surfaceContainerLow,
-                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .testTag("active_simple_alarm_card")
-                            ) {
-                                Column(
-                                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                                    modifier = Modifier.padding(16.dp)
-                                ) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(12.dp)
-                                    ) {
-                                        Box(
-                                            contentAlignment = Alignment.Center,
-                                            modifier = Modifier
-                                                .size(44.dp)
-                                                .clip(RoundedCornerShape(12.dp))
-                                                .background(MaterialTheme.colorScheme.primaryContainer)
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Filled.Alarm,
-                                                contentDescription = null,
-                                                tint = MaterialTheme.colorScheme.onPrimaryContainer
-                                            )
-                                        }
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            Text(
-                                                text = timeLabel,
-                                                style = MaterialTheme.typography.titleMedium,
-                                                fontWeight = FontWeight.SemiBold
-                                            )
-                                            Row(
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                            ) {
-                                                Icon(
-                                                    imageVector = Icons.Filled.Repeat,
-                                                    contentDescription = null,
-                                                    tint = MaterialTheme.colorScheme.primary,
-                                                    modifier = Modifier.size(14.dp)
-                                                )
-                                                Text(
-                                                    text = "${currentAlarmConfig.repeatDisplayLabel()} • ${currentAlarmConfig.toneTitle}",
-                                                    style = MaterialTheme.typography.bodySmall,
-                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis
-                                                )
-                                            }
-                                        }
-                                    }
-                                    OutlinedButton(
-                                        onClick = {
-                                            SyncAlarmScheduler.cancelScheduledSync(context)
-                                            currentAlarmConfig = schedulePrefs.load()
-                                            schedulerRefreshKey++
-                                            onScheduleFeedback("Current alarm cancelled")
-                                        },
-                                        shape = RoundedCornerShape(12.dp),
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .testTag("active_alarm_cancel_button")
-                                    ) {
-                                        Icon(
-                                            Icons.Filled.AlarmOff,
-                                            contentDescription = null,
-                                            modifier = Modifier.size(16.dp)
-                                        )
-                                        Spacer(modifier = Modifier.width(6.dp))
-                                        Text("Cancel Alarm")
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-
-                AlarmSectionTab.TASK_ALARM -> {
-                    // Created (default) | Received | Sent inside Task Alarm
-                    item(key = "task_alarm_source_toggle") {
-                        TaskAlarmSourceToggle(
-                            selectedTab = taskAlarmSourceTab,
-                            createdCount = armedTasks.size,
-                            receivedCount = receivedAlarmCount,
-                            sentCount = sentAlarmCount,
-                            onSelect = { taskAlarmSourceTab = it }
+            if (alarms.isEmpty()) {
+                item(key = "all_alarms_empty") {
+                    Surface(
+                        shape = RoundedCornerShape(20.dp),
+                        color = Color.Transparent,
+                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(20.dp))
+                            .background(alarmCardBrush)
+                    ) {
+                        Text(
+                            text = "No alarms set yet. Pick a date, time, and repeat schedule above, then tap Set Alarm to add one or more alarms.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = Color.White.copy(alpha = 0.78f),
+                            modifier = Modifier.padding(16.dp)
                         )
                     }
+                }
+            } else {
+                items(alarms, key = { it.id }) { alarm ->
+                    val timeLabel = if (alarm.triggerAtMillis > 0L) {
+                        timeFmt.format(Date(alarm.triggerAtMillis)).uppercase(Locale.US)
+                    } else {
+                        "Scheduled"
+                    }
+                    val dateLabel = if (alarm.triggerAtMillis > 0L) {
+                        dateFmt.format(Date(alarm.triggerAtMillis))
+                    } else {
+                        ""
+                    }
+                    val fromDateLabel = if (alarm.dateOnlyCustom && alarm.anchorTriggerMillis > 0L) {
+                        "From ${anchorDateFmt.format(Date(alarm.anchorTriggerMillis))}"
+                    } else {
+                        null
+                    }
 
-                    when (taskAlarmSourceTab) {
-                        TaskAlarmSourceTab.CREATED -> {
-                            if (armedTasks.isEmpty()) {
-                                item(key = "task_alarms_empty") {
-                                    Surface(
-                                        shape = RoundedCornerShape(16.dp),
-                                        color = MaterialTheme.colorScheme.surface,
-                                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                                        modifier = Modifier.fillMaxWidth()
-                                    ) {
-                                        Text(
-                                            text = "No created task alarms set yet. Create or edit a task with a due date and time, then enable its alarm.",
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            modifier = Modifier.padding(16.dp)
-                                        )
-                                    }
-                                }
+                    Surface(
+                        shape = RoundedCornerShape(20.dp),
+                        color = Color.Transparent,
+                        border = BorderStroke(
+                            1.dp,
+                            if (alarm.enabled) {
+                                cardAccent.copy(alpha = 0.45f)
                             } else {
-                                items(armedTasks, key = { it.task.id }) { syncedTask ->
-                                    val task = syncedTask.task
-                                    Surface(
-                                        shape = RoundedCornerShape(16.dp),
-                                        color = MaterialTheme.colorScheme.surface,
-                                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .clip(RoundedCornerShape(16.dp))
-                                            .clickable { onOpenTaskEditor(syncedTask) }
-                                            .testTag("armed_task_alarm_${task.id}")
-                                    ) {
-                                        Row(
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            modifier = Modifier.padding(14.dp)
-                                        ) {
-                                            Box(
-                                                contentAlignment = Alignment.Center,
-                                                modifier = Modifier
-                                                    .size(40.dp)
-                                                    .clip(RoundedCornerShape(12.dp))
-                                                    .background(MaterialTheme.colorScheme.primaryContainer)
-                                            ) {
-                                                Icon(
-                                                    imageVector = Icons.Filled.Alarm,
-                                                    contentDescription = null,
-                                                    tint = MaterialTheme.colorScheme.onPrimaryContainer
-                                                )
-                                            }
-                                            Spacer(modifier = Modifier.width(12.dp))
-                                            Column(modifier = Modifier.weight(1f)) {
-                                                Text(
-                                                    text = task.title,
-                                                    style = MaterialTheme.typography.titleSmall,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis
-                                                )
-                                                Text(
-                                                    text = task.dueDateMillis?.let { formatDueDateLabel(it) } ?: "Scheduled",
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    color = MaterialTheme.colorScheme.primary
-                                                )
-                                            }
-                                            PriorityPill(priority = task.priorityEnum)
-                                            IconButton(
-                                                onClick = { onCancelTaskAlarm(task.id, task.title) }
-                                            ) {
-                                                Icon(
-                                                    imageVector = Icons.Filled.AlarmOff,
-                                                    contentDescription = "Cancel task alarm",
-                                                    tint = MaterialTheme.colorScheme.error
-                                                )
-                                            }
-                                        }
-                                    }
-                                }
+                                Color.White.copy(alpha = 0.14f)
                             }
-                        }
-
-                        TaskAlarmSourceTab.RECEIVED, TaskAlarmSourceTab.SENT -> {
-                            val isIncoming = taskAlarmSourceTab == TaskAlarmSourceTab.RECEIVED
-                            val displayedAlarmItems = if (isIncoming) incomingAlarmTasks else outgoingAlarmTasks
-
-                            if (displayedAlarmItems.isEmpty()) {
-                                item(key = "assigned_alarms_empty_${taskAlarmSourceTab.name}") {
-                                    Surface(
-                                        shape = RoundedCornerShape(16.dp),
-                                        color = MaterialTheme.colorScheme.surface,
-                                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                                        modifier = Modifier.fillMaxWidth()
-                                    ) {
-                                        Text(
-                                            text = if (isIncoming) {
-                                                "No received alarm tasks yet. Alarm tasks shared with you by other users will appear here."
-                                            } else {
-                                                "No sent alarm tasks yet. Alarm tasks you share to chats will appear here."
-                                            },
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            modifier = Modifier.padding(16.dp)
-                                        )
-                                    }
-                                }
-                            } else {
-                                items(displayedAlarmItems, key = { "alarm_${taskAlarmSourceTab.name}_${it.id}" }) { item ->
-                                    val peerUid = if (isIncoming) item.senderUid else item.recipientUid
-                                    val friendRecord = friendsByUid[peerUid]
-                                    val peerName = friendRecord?.resolvedDisplayName(presences[peerUid])
-                                        ?: presences[peerUid]?.displayName?.takeIf { it.isNotBlank() }
-                                        ?: if (isIncoming) {
-                                            item.senderName.ifBlank { "Chat" }
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .alpha(if (alarm.enabled) 1f else 0.72f)
+                            .clip(RoundedCornerShape(20.dp))
+                            .background(alarmCardBrush)
+                            .testTag("alarm_item_${alarm.id}")
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp)
+                        ) {
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier
+                                    .size(44.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(
+                                        if (alarm.enabled) {
+                                            cardAccent.copy(alpha = 0.20f)
                                         } else {
-                                            item.recipientName?.takeIf { it.isNotBlank() } ?: "Chat"
+                                            Color.White.copy(alpha = 0.08f)
                                         }
-                                    val peerHandle = if (isIncoming) {
-                                        item.senderHandle
+                                    )
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Alarm,
+                                    contentDescription = null,
+                                    tint = if (alarm.enabled) {
+                                        cardAccent
                                     } else {
-                                        item.recipientHandle ?: friendRecord?.friendHandle.orEmpty()
+                                        Color.White.copy(alpha = 0.55f)
                                     }
-                                    val isArmed = assignedAlarmKey(item.id) in armedTaskAlarmIds
+                                )
+                            }
 
-                                    AssignedTaskCard(
-                                        item = item,
-                                        isIncoming = isIncoming,
-                                        currentUserId = currentUserId,
-                                        peerDisplayName = peerName,
-                                        peerHandle = peerHandle,
-                                        isAlarmArmed = isArmed,
-                                        onArmAlarm = if (isIncoming) {
-                                            { onArmAssignedAlarm(item, peerName) }
-                                        } else null,
-                                        onCancelAlarm = if (isIncoming) {
-                                            { onCancelAssignedAlarm(item) }
-                                        } else null,
-                                        onSaveToMyTasks = if (isIncoming) {
-                                            { onSaveAssignedAlarmAsTask(item) }
-                                        } else null,
-                                        onDeleteForMe = { onDeleteAssignedForMe(item) },
-                                        onDeleteForEveryone = { onDeleteAssignedForEveryone(item) }
+                            Column(
+                                verticalArrangement = Arrangement.spacedBy(2.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Text(
+                                        text = if (alarm.dateOnlyCustom) dateLabel else timeLabel,
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        color = Color.White,
+                                        maxLines = 1
+                                    )
+                                    Text(
+                                        text = if (alarm.dateOnlyCustom) timeLabel else dateLabel,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = cardAccent,
+                                        fontWeight = FontWeight.Medium,
+                                        maxLines = 1
                                     )
                                 }
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Repeat,
+                                        contentDescription = null,
+                                        tint = cardAccent,
+                                        modifier = Modifier.size(13.dp)
+                                    )
+                                    Text(
+                                        text = "${alarm.repeatDisplayLabel()} • ${alarm.toneTitle}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = Color.White.copy(alpha = 0.74f),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                if (fromDateLabel != null) {
+                                    Text(
+                                        text = fromDateLabel,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = cardAccent
+                                    )
+                                }
+                            }
+
+                            Switch(
+                                checked = alarm.enabled,
+                                onCheckedChange = { shouldEnable ->
+                                    if (shouldEnable) {
+                                        val nextTrigger = recomputeNextTriggerForReEnable(alarm)
+                                        val conflict = SyncScheduleConfig.findConflictingAlarm(
+                                            existingAlarms = alarms.filter { it.enabled },
+                                            candidateTriggerMillis = nextTrigger,
+                                            candidateRepeatMode = alarm.repeatMode,
+                                            candidateIntervalValue = alarm.clampedIntervalValue(),
+                                            candidateUnit = alarm.repeatIntervalUnit,
+                                            excludeId = alarm.id
+                                        )
+                                        if (conflict != null) {
+                                            onScheduleFeedback("Another active alarm is already set for this timing.")
+                                            return@Switch
+                                        }
+                                        SyncAlarmScheduler.scheduleAlarm(
+                                            context,
+                                            alarm.copy(enabled = true, triggerAtMillis = nextTrigger)
+                                        )
+                                        alarms = schedulePrefs.loadAlarms()
+                                        onScheduleFeedback("Alarm turned on")
+                                    } else {
+                                        alarms = SyncAlarmScheduler.disableAlarm(context, alarm.id)
+                                        onScheduleFeedback("Alarm turned off")
+                                    }
+                                },
+                                colors = SwitchDefaults.colors(
+                                    checkedThumbColor = onCardAccent,
+                                    checkedTrackColor = cardAccent,
+                                    uncheckedThumbColor = Color.White.copy(alpha = 0.80f),
+                                    uncheckedTrackColor = Color.White.copy(alpha = 0.14f),
+                                    uncheckedBorderColor = Color.White.copy(alpha = 0.28f)
+                                ),
+                                modifier = Modifier.testTag("alarm_toggle_${alarm.id}")
+                            )
+
+                            IconButton(
+                                onClick = {
+                                    alarms = SyncAlarmScheduler.deleteAlarm(context, alarm.id)
+                                    schedulerRefreshKey++
+                                    onScheduleFeedback("Alarm deleted")
+                                },
+                                modifier = Modifier.testTag("alarm_delete_${alarm.id}")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.DeleteOutline,
+                                    contentDescription = "Delete alarm",
+                                    tint = Color(0xFFFCA5A5)
+                                )
                             }
                         }
                     }
@@ -551,89 +388,6 @@ fun AlarmsScreen(
 
             item(key = "bottom_list_spacer") {
                 Spacer(modifier = Modifier.height(16.dp))
-            }
-        }
-    }
-}
-
-@Composable
-private fun TaskAlarmSourceToggle(
-    selectedTab: TaskAlarmSourceTab,
-    createdCount: Int,
-    receivedCount: Int,
-    sentCount: Int,
-    onSelect: (TaskAlarmSourceTab) -> Unit
-) {
-    Surface(
-        shape = RoundedCornerShape(16.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.75f)),
-        modifier = Modifier.fillMaxWidth()
-    ) {
-        Row(
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(4.dp)
-        ) {
-            TaskAlarmSourceTab.entries.forEach { tab ->
-                val isSelected = selectedTab == tab
-                val badgeCount = when (tab) {
-                    TaskAlarmSourceTab.CREATED -> createdCount
-                    TaskAlarmSourceTab.RECEIVED -> receivedCount
-                    TaskAlarmSourceTab.SENT -> sentCount
-                }
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = if (isSelected) MaterialTheme.colorScheme.primary else Color.Transparent,
-                    contentColor = if (isSelected) {
-                        MaterialTheme.colorScheme.onPrimary
-                    } else {
-                        MaterialTheme.colorScheme.onSurfaceVariant
-                    },
-                    modifier = Modifier
-                        .weight(1f)
-                        .clip(RoundedCornerShape(12.dp))
-                        .clickable { onSelect(tab) }
-                        .testTag(tab.tag)
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.Center,
-                        modifier = Modifier.padding(vertical = 10.dp, horizontal = 6.dp)
-                    ) {
-                        Text(
-                            text = tab.label,
-                            style = MaterialTheme.typography.labelLarge,
-                            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        if (badgeCount > 0) {
-                            Spacer(modifier = Modifier.width(5.dp))
-                            Surface(
-                                shape = RoundedCornerShape(8.dp),
-                                color = if (isSelected) {
-                                    MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.22f)
-                                } else {
-                                    MaterialTheme.colorScheme.primaryContainer
-                                }
-                            ) {
-                                Text(
-                                    text = "$badgeCount",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontWeight = FontWeight.Bold,
-                                    color = if (isSelected) {
-                                        MaterialTheme.colorScheme.onPrimary
-                                    } else {
-                                        MaterialTheme.colorScheme.onPrimaryContainer
-                                    },
-                                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
-                                )
-                            }
-                        }
-                    }
-                }
             }
         }
     }

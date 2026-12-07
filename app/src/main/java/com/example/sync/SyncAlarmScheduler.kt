@@ -12,6 +12,7 @@ object SyncAlarmScheduler {
     const val ACTION_TASK_REMINDER_ALARM = "com.aistudio.tasksync.ACTION_TASK_REMINDER_ALARM"
     const val EXTRA_RING_ALARM = "extra_ring_alarm"
     const val EXTRA_IS_SNOOZE = "extra_is_snooze"
+    const val EXTRA_ALARM_ID = "extra_alarm_id"
     const val EXTRA_TASK_ID = "extra_task_id"
     const val EXTRA_TASK_TITLE = "extra_task_title"
 
@@ -23,6 +24,50 @@ object SyncAlarmScheduler {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return true
         val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
         return alarmManager.canScheduleExactAlarms()
+    }
+
+    /**
+     * Schedules an individual alarm with a deterministic PendingIntent requestCode derived from [alarm.id],
+     * allowing unlimited concurrent alarms at different times.
+     */
+    fun scheduleAlarm(context: Context, alarm: ScheduledAlarmItem): Boolean {
+        val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
+        val triggerAt = alarm.triggerAtMillis.coerceAtLeast(System.currentTimeMillis() + 5_000L)
+        val pendingIntent = buildAlarmPendingIntent(
+            context = context,
+            alarmId = alarm.id,
+            ringAlarm = alarm.ringAlarm
+        )
+        val exactUsed = setAlarmCompat(alarmManager, triggerAt, pendingIntent, context)
+        SyncSchedulePrefs(context).upsertAlarm(
+            alarm.copy(enabled = true, triggerAtMillis = triggerAt)
+        )
+        return exactUsed
+    }
+
+    /** Disables an individual alarm without deleting it from All Alarms. */
+    fun disableAlarm(context: Context, alarmId: String): List<ScheduledAlarmItem> {
+        if (alarmId.isBlank()) return SyncSchedulePrefs(context).loadAlarms()
+        val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
+        alarmManager.cancel(buildAlarmPendingIntent(context, alarmId, ringAlarm = true))
+        val prefs = SyncSchedulePrefs(context)
+        val existing = prefs.getAlarm(alarmId)
+        return if (existing != null) {
+            prefs.upsertAlarm(existing.copy(enabled = false))
+        } else {
+            prefs.loadAlarms()
+        }
+    }
+
+    /** Permanently deletes an individual alarm and cancels its pending OS schedule. */
+    fun deleteAlarm(context: Context, alarmId: String): List<ScheduledAlarmItem> {
+        if (alarmId.isBlank()) return SyncSchedulePrefs(context).loadAlarms()
+        val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
+        alarmManager.cancel(buildAlarmPendingIntent(context, alarmId, ringAlarm = true))
+        if (alarmId == "legacy_alarm_1") {
+            alarmManager.cancel(buildSyncPendingIntent(context, REQUEST_CODE_MAIN, ringAlarm = false, isSnooze = false))
+        }
+        return SyncSchedulePrefs(context).removeAlarm(alarmId)
     }
 
     fun scheduleSync(context: Context, config: SyncScheduleConfig): Boolean {
@@ -133,6 +178,26 @@ object SyncAlarmScheduler {
             alarmManager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, pendingIntent)
             false
         }
+    }
+
+    private fun buildAlarmPendingIntent(
+        context: Context,
+        alarmId: String,
+        ringAlarm: Boolean
+    ): PendingIntent {
+        val requestCode = 50_000 + (alarmId.hashCode() and 0x0FFF_FFFF) % 400_000
+        val intent = Intent(context.applicationContext, SyncAlarmReceiver::class.java).apply {
+            action = ACTION_SCHEDULED_SYNC_ALARM
+            putExtra(EXTRA_ALARM_ID, alarmId)
+            putExtra(EXTRA_RING_ALARM, ringAlarm)
+            putExtra(EXTRA_IS_SNOOZE, false)
+        }
+        return PendingIntent.getBroadcast(
+            context.applicationContext,
+            requestCode,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
     }
 
     private fun buildSyncPendingIntent(

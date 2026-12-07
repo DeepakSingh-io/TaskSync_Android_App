@@ -32,9 +32,12 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.AccessTime
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Alarm
+import androidx.compose.material.icons.filled.AlarmOff
+import androidx.compose.material.icons.filled.AssignmentTurnedIn
 import androidx.compose.material.icons.filled.CalendarToday
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
@@ -49,9 +52,10 @@ import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Inbox
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.RadioButtonUnchecked
+import androidx.compose.material.icons.filled.Repeat
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.SelectAll
-import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.TaskAlt
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
@@ -73,6 +77,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -82,6 +87,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -97,10 +103,6 @@ import com.example.data.SyncedProject
 import com.example.data.SyncedTask
 import com.example.data.TaskFilter
 import com.example.data.TaskPriority
-import com.example.friends.AssignedTaskKind
-import com.example.friends.FriendRecord
-import com.example.friends.SharedTaskItem
-import com.example.friends.UserPresence
 import com.example.ui.theme.BrandHeroNavy
 import com.example.ui.theme.BrandHeroNavyDeep
 import java.text.SimpleDateFormat
@@ -108,45 +110,31 @@ import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 
-private enum class TaskListSourceTab(val label: String, val tag: String) {
-    CREATED("Created", "tasks_source_created"),
-    RECEIVED("Received", "tasks_source_received"),
-    SENT("Sent", "tasks_source_sent")
-}
-
 @Composable
 fun TasksScreen(
     currentUserId: String,
     tasksState: UiState<List<SyncedTask>>,
     projectsState: UiState<List<SyncedProject>>,
-    syncStatus: SyncStatusUi,
     armedTaskAlarmIds: Set<String>,
     selectedFilter: TaskFilter,
     selectedProjectId: String?,
     searchQuery: String,
-    friends: List<FriendRecord>,
-    presences: Map<String, UserPresence>,
-    incomingSharedItems: List<SharedTaskItem>,
-    outgoingSharedItems: List<SharedTaskItem>,
     onSelectFilter: (TaskFilter) -> Unit,
     onSelectProjectFilter: (String?) -> Unit,
     onClearProjectFilter: () -> Unit,
     onSearchQueryChange: (String) -> Unit,
     onClearAllFilters: () -> Unit,
     onToggleTask: (SyncedTask) -> Unit,
-    onOpenTaskEditor: (SyncedTask?) -> Unit,
+    onOpenTaskEditor: (SyncedTask?, Boolean) -> Unit,
     onDeleteTasks: (List<SyncedTask>) -> Unit,
-    onShareTasksToChats: (List<FriendRecord>, List<SyncedTask>) -> Unit,
     onCreateProject: (String, ProjectColor, ProjectIcon) -> Unit,
     onUpdateProject: (String, String, ProjectColor, ProjectIcon) -> Unit,
     onDeleteProject: (String, String) -> Unit,
-    onSaveAssignedTaskToMyTasks: (SharedTaskItem) -> Unit,
-    onDeleteAssignedForMe: (SharedTaskItem) -> Unit,
-    onDeleteAssignedForEveryone: (SharedTaskItem) -> Unit,
-    onOpenSyncCenter: () -> Unit,
-    onToggleManualOffline: (Boolean) -> Unit,
+    onCancelTaskAlarm: (String, String) -> Unit = { _, _ -> },
+    onScheduleFeedback: (String) -> Unit = {},
     notificationCount: Int = 0,
     onOpenNotifications: () -> Unit = {},
+    onBack: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val projectsList = remember(projectsState) {
@@ -155,27 +143,14 @@ fun TasksScreen(
     val projectsById = remember(projectsList) {
         projectsList.associate { it.project.id to it.project }
     }
-    val friendsByUid = remember(friends) {
-        friends.associateBy { it.friendUid }
-    }
-
-    val incomingNormalTasks = remember(incomingSharedItems) {
-        incomingSharedItems.filter { it.taskKindEnum == AssignedTaskKind.NORMAL }
-    }
-    val outgoingNormalTasks = remember(outgoingSharedItems) {
-        outgoingSharedItems.filter { it.taskKindEnum == AssignedTaskKind.NORMAL }
-    }
-
-    var selectedSourceTab by remember { mutableStateOf(TaskListSourceTab.CREATED) }
     var showCreateProjectDialog by remember { mutableStateOf(false) }
     var showManageProjectsDialog by remember { mutableStateOf(false) }
     var editingProject by remember { mutableStateOf<Project?>(null) }
     var deletingProject by remember { mutableStateOf<Project?>(null) }
 
-    // Multi-select & Share-to-Chats / Delete confirmation popup state
+    // Multi-select & Delete confirmation popup state
     var selectedTaskIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var showDeleteTasksPopup by remember { mutableStateOf(false) }
-    var tasksToShare by remember { mutableStateOf<List<SyncedTask>?>(null) }
 
     val allTasksForLookup = remember(tasksState) {
         (tasksState as? UiState.Success)?.data.orEmpty()
@@ -187,6 +162,9 @@ fun TasksScreen(
 
     BackHandler(enabled = isSelectionMode) {
         selectedTaskIds = emptySet()
+    }
+    BackHandler(enabled = !isSelectionMode && onBack != null) {
+        onBack?.invoke()
     }
 
     Box(modifier = modifier.fillMaxSize()) {
@@ -246,16 +224,6 @@ fun TasksScreen(
                                 Icon(Icons.Filled.SelectAll, contentDescription = "Select all tasks")
                             }
                             IconButton(
-                                onClick = {
-                                    if (selectedTaskObjects.isNotEmpty()) {
-                                        tasksToShare = selectedTaskObjects
-                                    }
-                                },
-                                modifier = Modifier.testTag("tasks_multi_share_button")
-                            ) {
-                                Icon(Icons.Filled.Share, contentDescription = "Share selected tasks to chats")
-                            }
-                            IconButton(
                                 onClick = { showDeleteTasksPopup = true },
                                 modifier = Modifier.testTag("tasks_multi_delete_button")
                             ) {
@@ -274,8 +242,19 @@ fun TasksScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 20.dp, vertical = 12.dp)
+                        .padding(start = if (onBack != null) 8.dp else 20.dp, end = 20.dp, top = 12.dp, bottom = 12.dp)
                 ) {
+                    if (onBack != null) {
+                        IconButton(
+                            onClick = onBack,
+                            modifier = Modifier.testTag("tasks_back_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                contentDescription = "Back to Settings"
+                            )
+                        }
+                    }
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
                             text = selectedProjectId?.let { projectsById[it]?.name }
@@ -284,56 +263,6 @@ fun TasksScreen(
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
-                    }
-
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        SyncStatusPill(
-                            status = syncStatus,
-                            onClick = onOpenSyncCenter
-                        )
-                        IconButton(
-                            onClick = onOpenNotifications,
-                            modifier = Modifier.testTag("tasks_notifications_button")
-                        ) {
-                            BadgedBox(
-                                badge = {
-                                    if (notificationCount > 0) {
-                                        Badge(
-                                            containerColor = MaterialTheme.colorScheme.tertiary,
-                                            contentColor = MaterialTheme.colorScheme.onTertiary
-                                        ) {
-                                            Text("$notificationCount")
-                                        }
-                                    }
-                                }
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Filled.Notifications,
-                                    contentDescription = "Notifications"
-                                )
-                            }
-                        }
-                        IconButton(
-                            onClick = { onToggleManualOffline(!syncStatus.isManualOffline) },
-                            modifier = Modifier.testTag("quick_offline_toggle")
-                        ) {
-                            Icon(
-                                imageVector = if (syncStatus.isManualOffline) {
-                                    Icons.Filled.CloudOff
-                                } else {
-                                    Icons.Filled.CloudQueue
-                                },
-                                contentDescription = stringResource(R.string.sync_offline_mode_title),
-                                tint = if (syncStatus.isManualOffline) {
-                                    MaterialTheme.colorScheme.tertiary
-                                } else {
-                                    MaterialTheme.colorScheme.onSurfaceVariant
-                                }
-                            )
-                        }
                     }
                 }
             }
@@ -369,10 +298,6 @@ fun TasksScreen(
                                     text = tasksState.message,
                                     style = MaterialTheme.typography.bodyLarge
                                 )
-                                Spacer(modifier = Modifier.height(14.dp))
-                                OutlinedButton(onClick = onOpenSyncCenter) {
-                                    Text(stringResource(R.string.nav_sync))
-                                }
                             }
                         }
                     }
@@ -395,36 +320,16 @@ fun TasksScreen(
                                 TaskFilter.TODAY -> !t.completed && isDueToday(t.dueDateMillis)
                                 TaskFilter.HIGH_PRIORITY -> !t.completed &&
                                     (t.priorityEnum == TaskPriority.HIGH || t.priorityEnum == TaskPriority.URGENT)
-                                TaskFilter.PENDING_SYNC -> synced.hasPendingWrites
                                 TaskFilter.COMPLETED -> t.completed
                             }
                             matchesProject && matchesQuery && matchesFilter
                         }
                     }
 
-                    val filteredReceived = remember(incomingNormalTasks, query) {
-                        if (query.isEmpty()) incomingNormalTasks
-                        else incomingNormalTasks.filter { item ->
-                            item.title.lowercase().contains(query) ||
-                                item.notes.lowercase().contains(query) ||
-                                item.senderName.lowercase().contains(query)
-                        }
-                    }
-                    val filteredSent = remember(outgoingNormalTasks, query) {
-                        if (query.isEmpty()) outgoingNormalTasks
-                        else outgoingNormalTasks.filter { item ->
-                            item.title.lowercase().contains(query) ||
-                                item.notes.lowercase().contains(query) ||
-                                (item.recipientName?.lowercase()?.contains(query) == true)
-                        }
-                    }
-
                     val totalCount = allTasks.size
                     val doneCount = allTasks.count { it.task.completed }
                     val activeCount = totalCount - doneCount
-                    val pendingCount = allTasks.count { it.hasPendingWrites }
-                    val receivedBadgeCount = incomingNormalTasks.count { !it.deletedForEveryone }
-                    val sentBadgeCount = outgoingNormalTasks.count { !it.deletedForEveryone }
+                    val pendingSyncCount = allTasks.count { it.hasPendingWrites }
 
                     LazyColumn(
                         contentPadding = PaddingValues(
@@ -434,198 +339,162 @@ fun TasksScreen(
                             bottom = 104.dp
                         ),
                         verticalArrangement = Arrangement.spacedBy(12.dp),
-                        modifier = Modifier.fillMaxSize()
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f)
                     ) {
-                        // 1. Cloud Sync Active Hero Card (FIRST)
-                        item(key = "progress_card") {
-                            TaskProgressHeroCard(
-                                activeCount = activeCount,
-                                doneCount = doneCount,
-                                pendingCount = pendingCount,
-                                isOffline = !syncStatus.isEffectivelyOnline,
-                                onOpenSyncCenter = onOpenSyncCenter
-                            )
-                        }
-
-                        // 2. Search Bar (SECOND)
-                        item(key = "search_bar") {
-                            OutlinedTextField(
-                                value = searchQuery,
-                                onValueChange = onSearchQueryChange,
-                                placeholder = {
-                                    Text(
-                                        text = stringResource(R.string.tasks_search_placeholder),
-                                        style = MaterialTheme.typography.bodyMedium
-                                    )
-                                },
-                                leadingIcon = {
-                                    Icon(
-                                        imageVector = Icons.Filled.Search,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                },
-                                trailingIcon = {
-                                    if (searchQuery.isNotEmpty()) {
-                                        IconButton(onClick = { onSearchQueryChange("") }) {
-                                            Icon(
-                                                imageVector = Icons.Filled.Close,
-                                                contentDescription = "Clear search"
-                                            )
+                            item(key = "tasks_search_bar") {
+                                OutlinedTextField(
+                                    value = searchQuery,
+                                    onValueChange = onSearchQueryChange,
+                                    placeholder = {
+                                        Text(
+                                            text = stringResource(R.string.tasks_search_placeholder),
+                                            style = MaterialTheme.typography.bodyMedium
+                                        )
+                                    },
+                                    leadingIcon = {
+                                        Icon(
+                                            imageVector = Icons.Filled.Search,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    },
+                                    trailingIcon = {
+                                        if (searchQuery.isNotEmpty()) {
+                                            IconButton(onClick = { onSearchQueryChange("") }) {
+                                                Icon(
+                                                    imageVector = Icons.Filled.Close,
+                                                    contentDescription = "Clear search"
+                                                )
+                                            }
                                         }
-                                    }
-                                },
-                                singleLine = true,
-                                shape = RoundedCornerShape(16.dp),
-                                colors = OutlinedTextFieldDefaults.colors(
-                                    focusedContainerColor = MaterialTheme.colorScheme.surface,
-                                    unfocusedContainerColor = MaterialTheme.colorScheme.surface,
-                                    unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant
-                                ),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .testTag("task_search_input")
-                            )
-                        }
-
-                        // 3. Projects Strip (THIRD)
-                        item(key = "inline_projects_strip") {
-                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    modifier = Modifier.fillMaxWidth()
-                                ) {
-                                    Text(
-                                        text = "Projects",
-                                        style = MaterialTheme.typography.titleSmall,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                    TextButton(
-                                        onClick = { showManageProjectsDialog = true },
-                                        modifier = Modifier.testTag("manage_projects_inline_button")
-                                    ) {
-                                        Text("Manage (${projectsList.size})")
-                                    }
-                                }
-                                Row(
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    },
+                                    singleLine = true,
+                                    shape = RoundedCornerShape(16.dp),
+                                    colors = OutlinedTextFieldDefaults.colors(
+                                        focusedContainerColor = MaterialTheme.colorScheme.surface,
+                                        unfocusedContainerColor = MaterialTheme.colorScheme.surface,
+                                        unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant
+                                    ),
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .horizontalScroll(rememberScrollState())
-                                ) {
-                                    FilterChip(
-                                        selected = selectedProjectId == null,
-                                        onClick = {
-                                            onSelectProjectFilter(null)
-                                            selectedSourceTab = TaskListSourceTab.CREATED
-                                        },
-                                        label = { Text("All (${allTasks.size})") },
-                                        modifier = Modifier.testTag("inline_project_all")
-                                    )
-                                    val inboxCount = allTasks.count { it.task.projectId.isEmpty() }
-                                    FilterChip(
-                                        selected = selectedProjectId == "",
-                                        onClick = {
-                                            onSelectProjectFilter("")
-                                            selectedSourceTab = TaskListSourceTab.CREATED
-                                        },
-                                        label = { Text("Inbox ($inboxCount)") },
-                                        leadingIcon = {
-                                            Icon(
-                                                Icons.Filled.Inbox,
-                                                contentDescription = null,
-                                                modifier = Modifier.size(16.dp)
-                                            )
-                                        },
-                                        modifier = Modifier.testTag("inline_project_inbox")
-                                    )
-                                    projectsList.forEach { sp ->
-                                        val proj = sp.project
-                                        val count = allTasks.count { it.task.projectId == proj.id }
+                                        .testTag("task_search_input")
+                                )
+                            }
+
+                            item(key = "tasks_progress_hero_card") {
+                                TaskProgressHeroCard(
+                                    activeCount = activeCount,
+                                    pendingSyncCount = pendingSyncCount,
+                                    doneCount = doneCount
+                                )
+                            }
+
+                            item(key = "inline_projects_strip") {
+                                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Text(
+                                            text = "Projects",
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                        TextButton(
+                                            onClick = { showManageProjectsDialog = true },
+                                            modifier = Modifier.testTag("manage_projects_inline_button")
+                                        ) {
+                                            Text("Manage (${projectsList.size})")
+                                        }
+                                    }
+                                    Row(
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .horizontalScroll(rememberScrollState())
+                                    ) {
+                                        val inboxCount = allTasks.count { it.task.projectId.isEmpty() }
                                         FilterChip(
-                                            selected = selectedProjectId == proj.id,
+                                            selected = selectedProjectId == "",
                                             onClick = {
-                                                onSelectProjectFilter(proj.id)
-                                                selectedSourceTab = TaskListSourceTab.CREATED
+                                                onSelectProjectFilter(if (selectedProjectId == "") null else "")
                                             },
-                                            label = { Text("${proj.name} ($count)") },
+                                            label = { Text("Inbox ($inboxCount)") },
                                             leadingIcon = {
                                                 Icon(
-                                                    imageVector = projectIconVector(proj.iconEnum),
+                                                    Icons.Filled.Inbox,
                                                     contentDescription = null,
-                                                    tint = proj.colorEnum.color,
                                                     modifier = Modifier.size(16.dp)
                                                 )
                                             },
-                                            modifier = Modifier.testTag("inline_project_${proj.id}")
+                                            modifier = Modifier.testTag("inline_project_inbox")
+                                        )
+                                        projectsList.forEach { sp ->
+                                            val proj = sp.project
+                                            val count = allTasks.count { it.task.projectId == proj.id }
+                                            FilterChip(
+                                                selected = selectedProjectId == proj.id,
+                                                onClick = {
+                                                    onSelectProjectFilter(if (selectedProjectId == proj.id) null else proj.id)
+                                                },
+                                                label = { Text("${proj.name} ($count)") },
+                                                leadingIcon = {
+                                                    Icon(
+                                                        imageVector = projectIconVector(proj.iconEnum),
+                                                        contentDescription = null,
+                                                        tint = proj.colorEnum.color,
+                                                        modifier = Modifier.size(16.dp)
+                                                    )
+                                                },
+                                                modifier = Modifier.testTag("inline_project_${proj.id}")
+                                            )
+                                        }
+                                        FilterChip(
+                                            selected = false,
+                                            onClick = { showCreateProjectDialog = true },
+                                            label = { Text("New") },
+                                            leadingIcon = {
+                                                Icon(
+                                                    Icons.Filled.Add,
+                                                    contentDescription = null,
+                                                    modifier = Modifier.size(16.dp)
+                                                )
+                                            },
+                                            modifier = Modifier.testTag("inline_project_add")
                                         )
                                     }
-                                    FilterChip(
-                                        selected = false,
-                                        onClick = { showCreateProjectDialog = true },
-                                        label = { Text("New") },
-                                        leadingIcon = {
-                                            Icon(
-                                                Icons.Filled.Add,
-                                                contentDescription = null,
-                                                modifier = Modifier.size(16.dp)
-                                            )
-                                        },
-                                        modifier = Modifier.testTag("inline_project_add")
-                                    )
                                 }
                             }
-                        }
 
-                        // 4. Task Headings + Created / Received / Sent Toggle (FOURTH)
-                        item(key = "task_headings") {
-                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    modifier = Modifier.fillMaxWidth()
-                                ) {
-                                    Text(
-                                        text = when {
-                                            selectedSourceTab == TaskListSourceTab.RECEIVED -> "Tasks"
-                                            selectedSourceTab == TaskListSourceTab.SENT -> "Tasks"
-                                            selectedProjectId == "" -> stringResource(R.string.tasks_inbox)
-                                            selectedProjectId != null -> projectsById[selectedProjectId]?.name ?: "Tasks"
-                                            else -> "Tasks"
-                                        },
-                                        style = MaterialTheme.typography.titleSmall,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                    val shownCount = when (selectedSourceTab) {
-                                        TaskListSourceTab.CREATED -> filteredTasks.size
-                                        TaskListSourceTab.RECEIVED -> filteredReceived.size
-                                        TaskListSourceTab.SENT -> filteredSent.size
+                            // Task Headings & Filter Chips
+                            item(key = "task_headings") {
+                                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Text(
+                                            text = when {
+                                                selectedProjectId == "" -> stringResource(R.string.tasks_inbox)
+                                                selectedProjectId != null -> projectsById[selectedProjectId]?.name ?: "Tasks"
+                                                else -> "Tasks"
+                                            },
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                        Text(
+                                            text = "${filteredTasks.size} shown",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
                                     }
-                                    Text(
-                                        text = "$shownCount shown",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
 
-                                // Created (default) | Received | Sent toggle styled like Alarms
-                                TaskSourceToggle(
-                                    selectedTab = selectedSourceTab,
-                                    createdCount = filteredTasks.size,
-                                    receivedCount = receivedBadgeCount,
-                                    sentCount = sentBadgeCount,
-                                    onSelect = { tab ->
-                                        selectedSourceTab = tab
-                                        if (tab != TaskListSourceTab.CREATED) {
-                                            selectedTaskIds = emptySet()
-                                        }
-                                    }
-                                )
-
-                                if (selectedSourceTab == TaskListSourceTab.CREATED) {
                                     Row(
                                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                                         modifier = Modifier
@@ -673,16 +542,6 @@ fun TasksScreen(
                                             tag = "filter_high"
                                         )
                                         TaskFilterChip(
-                                            label = if (pendingCount > 0) {
-                                                "${stringResource(R.string.filter_pending_sync)} ($pendingCount)"
-                                            } else {
-                                                stringResource(R.string.filter_pending_sync)
-                                            },
-                                            selected = selectedFilter == TaskFilter.PENDING_SYNC,
-                                            onClick = { onSelectFilter(TaskFilter.PENDING_SYNC) },
-                                            tag = "filter_pending"
-                                        )
-                                        TaskFilterChip(
                                             label = stringResource(R.string.filter_completed),
                                             selected = selectedFilter == TaskFilter.COMPLETED,
                                             onClick = { onSelectFilter(TaskFilter.COMPLETED) },
@@ -691,124 +550,59 @@ fun TasksScreen(
                                     }
                                 }
                             }
-                        }
 
-                        // 5. Tasks List (FIFTH)
-                        when (selectedSourceTab) {
-                            TaskListSourceTab.CREATED -> {
-                                if (filteredTasks.isEmpty()) {
-                                    item(key = "empty_state") {
-                                        TasksEmptyState(
-                                            hasAnyTasks = allTasks.isNotEmpty(),
-                                            onCreateTask = { onOpenTaskEditor(null) },
-                                            onClearFilters = onClearAllFilters
-                                        )
-                                    }
-                                } else {
-                                    items(
-                                        items = filteredTasks,
-                                        key = { it.task.id }
-                                    ) { syncedTask ->
-                                        val isSelected = syncedTask.task.id in selectedTaskIds
-                                        TaskCard(
-                                            syncedTask = syncedTask,
-                                            project = projectsById[syncedTask.task.projectId],
-                                            hasArmedAlarm = syncedTask.task.id in armedTaskAlarmIds,
-                                            isSelected = isSelected,
-                                            isSelectionMode = isSelectionMode,
-                                            onToggleComplete = { onToggleTask(syncedTask) },
-                                            onShareClick = { tasksToShare = listOf(syncedTask) },
-                                            onLongClick = {
+                            // Tasks List
+                            if (filteredTasks.isEmpty()) {
+                                item(key = "empty_state") {
+                                    TasksEmptyState(
+                                        hasAnyTasks = allTasks.isNotEmpty(),
+                                        onCreateTask = { onOpenTaskEditor(null, false) },
+                                        onClearFilters = onClearAllFilters
+                                    )
+                                }
+                            } else {
+                                items(
+                                    items = filteredTasks,
+                                    key = { it.task.id }
+                                ) { syncedTask ->
+                                    val isSelected = syncedTask.task.id in selectedTaskIds
+                                    val hasArmedAlarm = syncedTask.task.id in armedTaskAlarmIds
+                                    TaskCard(
+                                        syncedTask = syncedTask,
+                                        project = projectsById[syncedTask.task.projectId],
+                                        hasArmedAlarm = hasArmedAlarm,
+                                        isSelected = isSelected,
+                                        isSelectionMode = isSelectionMode,
+                                        onToggleComplete = { onToggleTask(syncedTask) },
+                                        onLongClick = {
+                                            selectedTaskIds = if (isSelected) {
+                                                selectedTaskIds - syncedTask.task.id
+                                            } else {
+                                                selectedTaskIds + syncedTask.task.id
+                                            }
+                                        },
+                                        onClick = {
+                                            if (isSelectionMode) {
                                                 selectedTaskIds = if (isSelected) {
                                                     selectedTaskIds - syncedTask.task.id
                                                 } else {
                                                     selectedTaskIds + syncedTask.task.id
                                                 }
-                                            },
-                                            onClick = {
-                                                if (isSelectionMode) {
-                                                    selectedTaskIds = if (isSelected) {
-                                                        selectedTaskIds - syncedTask.task.id
-                                                    } else {
-                                                        selectedTaskIds + syncedTask.task.id
-                                                    }
-                                                } else {
-                                                    onOpenTaskEditor(syncedTask)
-                                                }
-                                            }
-                                        )
-                                    }
-                                }
-                            }
-
-                            TaskListSourceTab.RECEIVED, TaskListSourceTab.SENT -> {
-                                val isIncoming = selectedSourceTab == TaskListSourceTab.RECEIVED
-                                val displayedAssigned = if (isIncoming) filteredReceived else filteredSent
-                                if (displayedAssigned.isEmpty()) {
-                                    item(key = "assigned_tasks_empty_${selectedSourceTab.name}") {
-                                        Surface(
-                                            shape = RoundedCornerShape(18.dp),
-                                            color = MaterialTheme.colorScheme.surface,
-                                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                                            modifier = Modifier.fillMaxWidth()
-                                        ) {
-                                            Text(
-                                                text = if (isIncoming) {
-                                                    "No received tasks yet. Tasks shared with you by other users will appear here."
-                                                } else {
-                                                    "No sent tasks yet. Use the Share option on any created task to send it to your chats."
-                                                },
-                                                style = MaterialTheme.typography.bodySmall,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                modifier = Modifier.padding(18.dp)
-                                            )
-                                        }
-                                    }
-                                } else {
-                                    items(
-                                        items = displayedAssigned,
-                                        key = { "normal_assigned_${selectedSourceTab.name}_${it.id}" }
-                                    ) { item ->
-                                        val peerUid = if (isIncoming) item.senderUid else item.recipientUid
-                                        val friendRecord = friendsByUid[peerUid]
-                                        val peerName = friendRecord?.resolvedDisplayName(presences[peerUid])
-                                            ?: presences[peerUid]?.displayName?.takeIf { it.isNotBlank() }
-                                            ?: if (isIncoming) {
-                                                item.senderName.ifBlank { "Chat" }
                                             } else {
-                                                item.recipientName?.takeIf { it.isNotBlank() } ?: "Chat"
+                                                onOpenTaskEditor(syncedTask, hasArmedAlarm)
                                             }
-                                        val peerHandle = if (isIncoming) {
-                                            item.senderHandle
-                                        } else {
-                                            item.recipientHandle ?: friendRecord?.friendHandle.orEmpty()
                                         }
-
-                                        AssignedTaskCard(
-                                            item = item,
-                                            isIncoming = isIncoming,
-                                            currentUserId = currentUserId,
-                                            peerDisplayName = peerName,
-                                            peerHandle = peerHandle,
-                                            onSaveToMyTasks = if (isIncoming) {
-                                                { onSaveAssignedTaskToMyTasks(item) }
-                                            } else null,
-                                            onDeleteForMe = { onDeleteAssignedForMe(item) },
-                                            onDeleteForEveryone = { onDeleteAssignedForEveryone(item) }
-                                        )
-                                    }
+                                    )
                                 }
                             }
-                        }
                     }
                 }
             }
         }
 
-        // Show New Task FAB only on Created tab when not in multi-select mode (no Assign Task button in Sent)
-        if (selectedSourceTab == TaskListSourceTab.CREATED && !isSelectionMode) {
+        if (!isSelectionMode) {
             ExtendedFloatingActionButton(
-                onClick = { onOpenTaskEditor(null) },
+                onClick = { onOpenTaskEditor(null, false) },
                 icon = {
                     Icon(
                         imageVector = Icons.Filled.Add,
@@ -867,26 +661,11 @@ fun TasksScreen(
         )
     }
 
-    tasksToShare?.let { shareList ->
-        ShareTasksToChatsDialog(
-            tasks = shareList,
-            friends = friends,
-            presences = presences,
-            onDismiss = { tasksToShare = null },
-            onSend = { chosenFriends ->
-                onShareTasksToChats(chosenFriends, shareList)
-                tasksToShare = null
-                selectedTaskIds = emptySet()
-            }
-        )
-    }
-
     if (showManageProjectsDialog) {
         ManageProjectsDialog(
             projects = projectsList.map { it.project },
             onSelectProject = { projId ->
                 onSelectProjectFilter(projId)
-                selectedSourceTab = TaskListSourceTab.CREATED
                 showManageProjectsDialog = false
             },
             onCreateProject = {
@@ -951,234 +730,6 @@ fun TasksScreen(
                 }
             }
         )
-    }
-}
-
-@Composable
-private fun ShareTasksToChatsDialog(
-    tasks: List<SyncedTask>,
-    friends: List<FriendRecord>,
-    presences: Map<String, UserPresence>,
-    onDismiss: () -> Unit,
-    onSend: (List<FriendRecord>) -> Unit
-) {
-    var selectedFriendUids by remember { mutableStateOf<Set<String>>(emptySet()) }
-
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = {
-            Text(
-                text = if (tasks.size == 1) "Share Task to Chats" else "Share ${tasks.size} Tasks to Chats"
-            )
-        },
-        text = {
-            Column(
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Text(
-                    text = if (tasks.size == 1) {
-                        "\"${tasks.first().task.title}\""
-                    } else {
-                        "${tasks.size} tasks selected to send"
-                    },
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.primary,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
-                )
-
-                if (friends.isEmpty()) {
-                    Text(
-                        text = "No chats yet. Add someone in the Chats tab to share tasks.",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                } else {
-                    Column(
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(max = 320.dp)
-                            .verticalScroll(rememberScrollState())
-                    ) {
-                        friends.forEach { friend ->
-                            val isSelected = friend.friendUid in selectedFriendUids
-                            val presence = presences[friend.friendUid]
-                            val displayName = friend.resolvedDisplayName(presence)
-                            Surface(
-                                shape = RoundedCornerShape(14.dp),
-                                color = if (isSelected) {
-                                    MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f)
-                                } else {
-                                    MaterialTheme.colorScheme.surfaceContainerLow
-                                },
-                                border = BorderStroke(
-                                    width = if (isSelected) 1.5.dp else 1.dp,
-                                    color = if (isSelected) {
-                                        MaterialTheme.colorScheme.primary
-                                    } else {
-                                        MaterialTheme.colorScheme.outlineVariant
-                                    }
-                                ),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(14.dp))
-                                    .clickable {
-                                        selectedFriendUids = if (isSelected) {
-                                            selectedFriendUids - friend.friendUid
-                                        } else {
-                                            selectedFriendUids + friend.friendUid
-                                        }
-                                    }
-                                    .testTag("share_task_chat_${friend.friendUid}")
-                            ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
-                                ) {
-                                    UserAvatar(
-                                        name = displayName,
-                                        avatarBase64 = presence?.avatarBase64,
-                                        size = 38.dp,
-                                        isOnline = presence?.isCurrentlyOnline() == true
-                                    )
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            text = displayName,
-                                            style = MaterialTheme.typography.titleSmall,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                        Text(
-                                            text = friend.friendHandle,
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            maxLines = 1
-                                        )
-                                    }
-                                    Icon(
-                                        imageVector = if (isSelected) Icons.Filled.CheckCircle else Icons.Filled.RadioButtonUnchecked,
-                                        contentDescription = if (isSelected) "Selected" else "Not selected",
-                                        tint = if (isSelected) {
-                                            MaterialTheme.colorScheme.primary
-                                        } else {
-                                            MaterialTheme.colorScheme.onSurfaceVariant
-                                        },
-                                        modifier = Modifier.size(22.dp)
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        },
-        confirmButton = {
-            Button(
-                onClick = {
-                    val chosen = friends.filter { it.friendUid in selectedFriendUids }
-                    if (chosen.isNotEmpty()) {
-                        onSend(chosen)
-                    }
-                },
-                enabled = selectedFriendUids.isNotEmpty(),
-                modifier = Modifier.testTag("share_task_confirm_send_button")
-            ) {
-                Text(
-                    if (selectedFriendUids.size <= 1) "Send" else "Send (${selectedFriendUids.size})"
-                )
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text("Cancel")
-            }
-        }
-    )
-}
-
-@Composable
-private fun TaskSourceToggle(
-    selectedTab: TaskListSourceTab,
-    createdCount: Int,
-    receivedCount: Int,
-    sentCount: Int,
-    onSelect: (TaskListSourceTab) -> Unit
-) {
-    Surface(
-        shape = RoundedCornerShape(16.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.75f)),
-        modifier = Modifier.fillMaxWidth()
-    ) {
-        Row(
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(4.dp)
-        ) {
-            TaskListSourceTab.entries.forEach { tab ->
-                val isSelected = selectedTab == tab
-                val badgeCount = when (tab) {
-                    TaskListSourceTab.CREATED -> createdCount
-                    TaskListSourceTab.RECEIVED -> receivedCount
-                    TaskListSourceTab.SENT -> sentCount
-                }
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = if (isSelected) MaterialTheme.colorScheme.primary else Color.Transparent,
-                    contentColor = if (isSelected) {
-                        MaterialTheme.colorScheme.onPrimary
-                    } else {
-                        MaterialTheme.colorScheme.onSurfaceVariant
-                    },
-                    modifier = Modifier
-                        .weight(1f)
-                        .clip(RoundedCornerShape(12.dp))
-                        .clickable { onSelect(tab) }
-                        .testTag(tab.tag)
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.Center,
-                        modifier = Modifier.padding(vertical = 10.dp, horizontal = 6.dp)
-                    ) {
-                        Text(
-                            text = tab.label,
-                            style = MaterialTheme.typography.labelLarge,
-                            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        if (badgeCount > 0) {
-                            Spacer(modifier = Modifier.width(5.dp))
-                            Surface(
-                                shape = RoundedCornerShape(8.dp),
-                                color = if (isSelected) {
-                                    MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.22f)
-                                } else {
-                                    MaterialTheme.colorScheme.primaryContainer
-                                }
-                            ) {
-                                Text(
-                                    text = "$badgeCount",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontWeight = FontWeight.Bold,
-                                    color = if (isSelected) {
-                                        MaterialTheme.colorScheme.onPrimary
-                                    } else {
-                                        MaterialTheme.colorScheme.onPrimaryContainer
-                                    },
-                                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-        }
     }
 }
 
@@ -1282,15 +833,14 @@ private fun ManageProjectsDialog(
 @Composable
 private fun TaskProgressHeroCard(
     activeCount: Int,
-    doneCount: Int,
-    pendingCount: Int,
-    isOffline: Boolean,
-    onOpenSyncCenter: () -> Unit
+    pendingSyncCount: Int,
+    doneCount: Int
 ) {
     val total = activeCount + doneCount
     val completedPct = if (total == 0) 0 else ((doneCount * 100f) / total).toInt().coerceIn(0, 100)
     val activePct = if (total == 0) 0 else (100 - completedPct).coerceIn(0, 100)
     val activeAccent = Color(0xFFFBBF24)
+    val pendingSyncAccent = Color(0xFF93C5FD)
 
     Surface(
         shape = RoundedCornerShape(22.dp),
@@ -1313,52 +863,19 @@ private fun TaskProgressHeroCard(
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = if (isOffline) "OFFLINE QUEUE ACTIVE" else "CLOUD SYNC ACTIVE",
+                        text = "TASKS & REMINDERS",
                         style = MaterialTheme.typography.labelSmall,
-                        color = if (isOffline) activeAccent else heroAccent
+                        color = heroAccent
                     )
                     Spacer(modifier = Modifier.height(4.dp))
                     Text(
-                        text = if (total == 0) {
-                            "Ready for your day"
-                        } else {
-                            "$completedPct% Completed • $activePct% Active"
-                        },
+                        text = "Ready for your day",
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold,
                         color = Color.White,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
-                }
-
-                if (pendingCount > 0) {
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Surface(
-                        color = activeAccent.copy(alpha = 0.2f),
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(12.dp))
-                            .clickable(onClick = onOpenSyncCenter)
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp),
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Filled.CloudUpload,
-                                contentDescription = "Pending sync queue",
-                                tint = activeAccent,
-                                modifier = Modifier.size(14.dp)
-                            )
-                            Text(
-                                text = "$pendingCount queued",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = Color(0xFFFDE68A)
-                            )
-                        }
-                    }
                 }
             }
 
@@ -1370,16 +887,16 @@ private fun TaskProgressHeroCard(
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Text(
-                    text = "Completed $completedPct%",
-                    style = MaterialTheme.typography.labelSmall,
-                    fontWeight = FontWeight.SemiBold,
-                    color = heroAccent
-                )
-                Text(
                     text = "Active $activePct%",
                     style = MaterialTheme.typography.labelSmall,
                     fontWeight = FontWeight.SemiBold,
                     color = activeAccent
+                )
+                Text(
+                    text = "Completed $completedPct%",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = heroAccent
                 )
             }
 
@@ -1394,15 +911,15 @@ private fun TaskProgressHeroCard(
             ) {
                 if (total > 0) {
                     Row(modifier = Modifier.fillMaxSize()) {
-                        if (doneCount > 0) {
+                        if (activeCount > 0) {
                             Box(
                                 modifier = Modifier
-                                    .weight(doneCount.toFloat())
+                                    .weight(activeCount.toFloat())
                                     .fillMaxHeight()
-                                    .background(heroAccent)
+                                    .background(activeAccent)
                             )
                         }
-                        if (doneCount > 0 && activeCount > 0) {
+                        if (activeCount > 0 && doneCount > 0) {
                             Box(
                                 modifier = Modifier
                                     .width(2.dp)
@@ -1410,12 +927,12 @@ private fun TaskProgressHeroCard(
                                     .background(BrandHeroNavyDeep)
                             )
                         }
-                        if (activeCount > 0) {
+                        if (doneCount > 0) {
                             Box(
                                 modifier = Modifier
-                                    .weight(activeCount.toFloat())
+                                    .weight(doneCount.toFloat())
                                     .fillMaxHeight()
-                                    .background(activeAccent)
+                                    .background(heroAccent)
                             )
                         }
                     }
@@ -1429,12 +946,8 @@ private fun TaskProgressHeroCard(
                 modifier = Modifier.fillMaxWidth()
             ) {
                 HeroMetric("ACTIVE", activeCount.toString(), activeAccent)
-                HeroMetric("DONE", doneCount.toString(), heroAccent)
-                HeroMetric(
-                    "PENDING SYNC",
-                    pendingCount.toString(),
-                    if (pendingCount > 0) activeAccent else Color(0xFF94A3B8)
-                )
+                HeroMetric("PENDING SYNC", pendingSyncCount.toString(), pendingSyncAccent)
+                HeroMetric("COMPLETED", doneCount.toString(), heroAccent)
             }
         }
     }
@@ -1496,7 +1009,6 @@ private fun TaskCard(
     isSelected: Boolean,
     isSelectionMode: Boolean,
     onToggleComplete: () -> Unit,
-    onShareClick: () -> Unit,
     onLongClick: () -> Unit,
     onClick: () -> Unit
 ) {
@@ -1642,22 +1154,6 @@ private fun TaskCard(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
-                            if (!isSelectionMode) {
-                                IconButton(
-                                    onClick = onShareClick,
-                                    modifier = Modifier
-                                        .size(34.dp)
-                                        .testTag("task_share_${task.id}")
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Filled.Share,
-                                        contentDescription = "Share task to chats",
-                                        tint = MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                }
-                            }
-
                             if (syncedTask.hasPendingWrites) {
                                 Surface(
                                     color = MaterialTheme.colorScheme.tertiaryContainer,
@@ -1757,15 +1253,15 @@ private fun TaskCard(
 
                         if (task.dueDateMillis != null) {
                             Surface(
-                                color = if (overdue) {
-                                    MaterialTheme.colorScheme.errorContainer
-                                } else {
-                                    MaterialTheme.colorScheme.surfaceVariant
+                                color = when {
+                                    overdue -> MaterialTheme.colorScheme.errorContainer
+                                    hasArmedAlarm -> MaterialTheme.colorScheme.primaryContainer
+                                    else -> MaterialTheme.colorScheme.surfaceVariant
                                 },
-                                contentColor = if (overdue) {
-                                    MaterialTheme.colorScheme.onErrorContainer
-                                } else {
-                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                contentColor = when {
+                                    overdue -> MaterialTheme.colorScheme.onErrorContainer
+                                    hasArmedAlarm -> MaterialTheme.colorScheme.onPrimaryContainer
+                                    else -> MaterialTheme.colorScheme.onSurfaceVariant
                                 },
                                 shape = RoundedCornerShape(8.dp)
                             ) {
@@ -1872,22 +1368,13 @@ private fun TasksEmptyState(
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
-            Spacer(modifier = Modifier.height(16.dp))
             if (hasAnyTasks) {
+                Spacer(modifier = Modifier.height(16.dp))
                 OutlinedButton(
                     onClick = onClearFilters,
                     modifier = Modifier.testTag("clear_filters_button")
                 ) {
                     Text(stringResource(R.string.tasks_clear_filters))
-                }
-            } else {
-                Button(
-                    onClick = onCreateTask,
-                    modifier = Modifier.testTag("empty_create_task_button")
-                ) {
-                    Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(stringResource(R.string.tasks_new_task))
                 }
             }
         }

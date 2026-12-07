@@ -14,6 +14,7 @@ import android.webkit.MimeTypeMap
 import androidx.core.content.FileProvider
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.FileInputStream
 import java.io.FileOutputStream
 import kotlin.math.max
 import kotlin.math.roundToInt
@@ -24,17 +25,28 @@ data class PreparedMediaPayload(
     val mimeType: String,
     val sizeBytes: Long,
     val durationSec: Int = 0,
-    val thumbnailBase64: String? = null
-)
+    val thumbnailBase64: String? = null,
+    val tempFile: File? = null
+) {
+    val isInlineEligible: Boolean
+        get() = tempFile == null && sizeBytes <= MediaAttachmentHelper.MAX_INLINE_RAW_BYTES
+
+    fun cleanupTempFile() {
+        runCatching { tempFile?.delete() }
+    }
+}
 
 /**
  * Handles zero-permission media reading (Photo Picker / SAF), compression, video thumbnail
- * extraction, chunking for Firestore transport, voice recording, and safe FileProvider viewing.
+ * extraction, memory-safe 50 MB chunking for Firestore transport, voice recording, and FileProvider viewing.
  */
 object MediaAttachmentHelper {
-    const val MAX_INLINE_RAW_BYTES = 420 * 1024 // ~560 KB Base64 -> fits comfortably inline in 1 MiB doc
-    const val CHUNK_RAW_BYTES = 380 * 1024      // ~507 KB Base64 per chunk -> safe under 750 KB rule cap
-    const val MAX_TOTAL_RAW_BYTES = 3_800_000   // Up to 10 chunks (~3.8 MB raw audio/video/docx)
+    const val MAX_INLINE_RAW_BYTES = 420 * 1024        // ~560 KB Base64 -> fits comfortably inline in 1 MiB doc
+    const val CHUNK_RAW_BYTES = 500 * 1024             // ~667 KB Base64 per chunk -> safe under 750 KB rule cap
+    const val MAX_TOTAL_RAW_BYTES = 50 * 1024 * 1024   // 50 MB limit for chat media/file sharing
+    const val MAX_STATUS_VIDEO_RAW_BYTES = 150 * 1024 * 1024 // 150 MB limit for status videos
+    const val MAX_CHUNK_COUNT = 120
+    const val MAX_STATUS_CHUNK_COUNT = 320
 
     fun compressAvatarToBase64(context: Context, uri: Uri): Result<String> = runCatching {
         val bitmap = decodeScaledBitmap(context, uri, maxDimension = 256)
@@ -68,7 +80,9 @@ object MediaAttachmentHelper {
         bitmap.compress(Bitmap.CompressFormat.JPEG, quality, out)
         bitmap.recycle()
         val bytes = out.toByteArray()
-        require(bytes.size <= MAX_TOTAL_RAW_BYTES) { "Image is too large to send." }
+        require(bytes.size <= MAX_TOTAL_RAW_BYTES) {
+            "Image exceeds the 50 MB limit for cloud sharing."
+        }
         PreparedMediaPayload(
             bytes = bytes,
             fileName = if (fileName.endsWith(".jpg", true) || fileName.endsWith(".jpeg", true)) fileName else "$fileName.jpg",
@@ -82,7 +96,8 @@ object MediaAttachmentHelper {
         uri: Uri,
         fallbackMimeType: String,
         extractVideoThumbnail: Boolean = false,
-        extractAudioOrVideoDuration: Boolean = false
+        extractAudioOrVideoDuration: Boolean = false,
+        maxTotalBytes: Long = MAX_TOTAL_RAW_BYTES.toLong()
     ): Result<PreparedMediaPayload> = runCatching {
         val resolver = context.contentResolver
         val fileName = queryDisplayName(context, uri) ?: "file_${System.currentTimeMillis()}"
@@ -90,23 +105,30 @@ object MediaAttachmentHelper {
             ?: guessMimeFromName(fileName)
             ?: fallbackMimeType
 
-        val bytes = resolver.openInputStream(uri)?.use { input ->
-            val baos = ByteArrayOutputStream()
-            val buf = ByteArray(16 * 1024)
-            var total = 0
-            while (true) {
-                val read = input.read(buf)
-                if (read == -1) break
-                total += read
-                require(total <= MAX_TOTAL_RAW_BYTES) {
-                    "File exceeds the 3.8 MB limit for encrypted cloud sharing. Choose a smaller clip or file."
+        val dir = File(context.cacheDir, "chat_media").apply { mkdirs() }
+        val stagedFile = File(dir, "upload_${System.currentTimeMillis()}_${System.nanoTime()}.tmp")
+        var total = 0L
+        try {
+            resolver.openInputStream(uri)?.use { input ->
+                FileOutputStream(stagedFile).use { out ->
+                    val buf = ByteArray(32 * 1024)
+                    while (true) {
+                        val read = input.read(buf)
+                        if (read == -1) break
+                        total += read
+                        require(total <= maxTotalBytes) {
+                            val mb = (maxTotalBytes / (1024L * 1024L)).coerceAtLeast(1L)
+                            "File exceeds the ${mb} MB limit. Choose a smaller file."
+                        }
+                        out.write(buf, 0, read)
+                    }
                 }
-                baos.write(buf, 0, read)
-            }
-            baos.toByteArray()
-        } ?: error("Could not read selected file.")
-
-        require(bytes.isNotEmpty()) { "Selected file is empty." }
+            } ?: error("Could not read selected file.")
+            require(total > 0L) { "Selected file is empty." }
+        } catch (t: Throwable) {
+            runCatching { stagedFile.delete() }
+            throw t
+        }
 
         var durationSec = 0
         var thumbB64: String? = null
@@ -116,7 +138,7 @@ object MediaAttachmentHelper {
                 try {
                     retriever.setDataSource(context, uri)
                     val durMs = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
-                    durationSec = (durMs / 1000L).toInt().coerceIn(0, 3600)
+                    durationSec = (durMs / 1000L).toInt().coerceAtLeast(0)
                     if (extractVideoThumbnail) {
                         val frame = retriever.getFrameAtTime(0, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
                         if (frame != null) {
@@ -137,14 +159,73 @@ object MediaAttachmentHelper {
             }
         }
 
-        PreparedMediaPayload(
-            bytes = bytes,
-            fileName = fileName.take(180),
-            mimeType = detectedMime.take(110),
-            sizeBytes = bytes.size.toLong(),
-            durationSec = durationSec,
-            thumbnailBase64 = thumbB64
-        )
+        if (total <= MAX_INLINE_RAW_BYTES) {
+            val inlineBytes = stagedFile.readBytes()
+            runCatching { stagedFile.delete() }
+            PreparedMediaPayload(
+                bytes = inlineBytes,
+                fileName = fileName.take(180),
+                mimeType = detectedMime.take(110),
+                sizeBytes = inlineBytes.size.toLong(),
+                durationSec = durationSec,
+                thumbnailBase64 = thumbB64,
+                tempFile = null
+            )
+        } else {
+            PreparedMediaPayload(
+                bytes = ByteArray(0),
+                fileName = fileName.take(180),
+                mimeType = detectedMime.take(110),
+                sizeBytes = total,
+                durationSec = durationSec,
+                thumbnailBase64 = thumbB64,
+                tempFile = stagedFile
+            )
+        }
+    }
+
+    fun calculateChunkCount(totalBytes: Long, chunkSize: Int = CHUNK_RAW_BYTES): Int {
+        if (totalBytes <= 0L) return 0
+        return ((totalBytes + chunkSize - 1L) / chunkSize.toLong()).toInt()
+    }
+
+    suspend fun forEachRawChunk(
+        payload: PreparedMediaPayload,
+        chunkSize: Int = CHUNK_RAW_BYTES,
+        onChunk: suspend (index: Int, totalChunks: Int, rawChunk: ByteArray) -> Unit
+    ) {
+        val file = payload.tempFile
+        if (file != null && file.exists()) {
+            val totalSize = file.length()
+            val totalChunks = calculateChunkCount(totalSize, chunkSize)
+            FileInputStream(file).use { input ->
+                val buffer = ByteArray(chunkSize)
+                var index = 0
+                while (true) {
+                    var filled = 0
+                    while (filled < chunkSize) {
+                        val read = input.read(buffer, filled, chunkSize - filled)
+                        if (read == -1) break
+                        filled += read
+                    }
+                    if (filled <= 0) break
+                    val chunkBytes = if (filled == chunkSize) buffer.copyOf() else buffer.copyOf(filled)
+                    onChunk(index, totalChunks, chunkBytes)
+                    index++
+                }
+            }
+        } else {
+            val raw = payload.bytes
+            val totalChunks = calculateChunkCount(raw.size.toLong(), chunkSize)
+            var offset = 0
+            var index = 0
+            while (offset < raw.size) {
+                val end = (offset + chunkSize).coerceAtMost(raw.size)
+                onChunk(index, totalChunks, raw.copyOfRange(offset, end))
+                offset = end
+                index++
+            }
+        }
     }
 
     fun splitRawIntoChunks(raw: ByteArray, chunkSize: Int = CHUNK_RAW_BYTES): List<ByteArray> {
@@ -159,6 +240,28 @@ object MediaAttachmentHelper {
         return result
     }
 
+    fun createTempMediaFileTarget(
+        context: Context,
+        id: String,
+        originalName: String,
+        mimeType: String
+    ): File {
+        val dir = File(context.cacheDir, "chat_media").apply { mkdirs() }
+        val safeName = sanitizeFileName(originalName, mimeType)
+        return File(dir, "${id.take(24)}_$safeName")
+    }
+
+    fun createPersistentMediaFileTarget(
+        context: Context,
+        id: String,
+        originalName: String,
+        mimeType: String
+    ): File {
+        val dir = File(context.filesDir, "chat_media_saved").apply { mkdirs() }
+        val safeName = sanitizeFileName(originalName, mimeType)
+        return File(dir, "${id.take(24)}_$safeName")
+    }
+
     fun writeTempMediaFile(
         context: Context,
         id: String,
@@ -166,9 +269,7 @@ object MediaAttachmentHelper {
         mimeType: String,
         bytes: ByteArray
     ): File {
-        val dir = File(context.cacheDir, "chat_media").apply { mkdirs() }
-        val safeName = sanitizeFileName(originalName, mimeType)
-        val file = File(dir, "${id.take(24)}_$safeName")
+        val file = createTempMediaFileTarget(context, id, originalName, mimeType)
         FileOutputStream(file).use { it.write(bytes) }
         return file
     }
@@ -304,18 +405,37 @@ class VoiceNoteRecorder(private val context: Context) {
         recorder = null
         outputFile = null
 
-        val bytes = file.readBytes()
-        file.delete()
-        require(bytes.isNotEmpty()) { "Recording was empty." }
-        require(bytes.size <= MediaAttachmentHelper.MAX_TOTAL_RAW_BYTES) { "Recording too long." }
+        val fileSize = file.length()
+        require(fileSize > 0L) {
+            runCatching { file.delete() }
+            "Recording was empty."
+        }
+        if (fileSize > MediaAttachmentHelper.MAX_TOTAL_RAW_BYTES) {
+            runCatching { file.delete() }
+            throw IllegalArgumentException("Recording exceeds the 50 MB limit for cloud sharing.")
+        }
 
-        PreparedMediaPayload(
-            bytes = bytes,
-            fileName = "voice_note_${System.currentTimeMillis()}.m4a",
-            mimeType = "audio/mp4",
-            sizeBytes = bytes.size.toLong(),
-            durationSec = durationSec
-        )
+        if (fileSize <= MediaAttachmentHelper.MAX_INLINE_RAW_BYTES) {
+            val bytes = file.readBytes()
+            runCatching { file.delete() }
+            PreparedMediaPayload(
+                bytes = bytes,
+                fileName = "voice_note_${System.currentTimeMillis()}.m4a",
+                mimeType = "audio/mp4",
+                sizeBytes = bytes.size.toLong(),
+                durationSec = durationSec,
+                tempFile = null
+            )
+        } else {
+            PreparedMediaPayload(
+                bytes = ByteArray(0),
+                fileName = "voice_note_${System.currentTimeMillis()}.m4a",
+                mimeType = "audio/mp4",
+                sizeBytes = fileSize,
+                durationSec = durationSec,
+                tempFile = file
+            )
+        }
     }
 
     fun stopAndDiscard() {

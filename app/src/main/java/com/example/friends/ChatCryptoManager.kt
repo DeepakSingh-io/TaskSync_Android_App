@@ -137,6 +137,19 @@ class ChatCryptoManager(
         }
     }
 
+    fun getCachedPeerPublicKey(peerUid: String): String? {
+        if (peerUid.isBlank()) return null
+        return prefs.getString("peer_pub_$peerUid", null)?.takeIf { it.isNotBlank() }
+    }
+
+    fun cachePeerPublicKey(peerUid: String, publicKeyB64: String?) {
+        val clean = publicKeyB64?.trim().orEmpty()
+        if (peerUid.isBlank() || clean.isEmpty()) return
+        if (prefs.getString("peer_pub_$peerUid", null) != clean) {
+            prefs.edit().putString("peer_pub_$peerUid", clean).apply()
+        }
+    }
+
     /**
      * Encrypts plaintext into Base64(IV[12] + AES-256-GCM ciphertext + 16B auth tag).
      * Returns Pair(ciphertextBase64, encryptionMode).
@@ -434,6 +447,10 @@ class ChatCryptoManager(
     companion object {
         const val MODE_ECDH = "ECDH_AES256_GCM"
         const val MODE_PASSPHRASE = "PASSPHRASE_AES256_GCM"
+
+        fun isDecryptionFailurePlaceholder(text: String): Boolean {
+            return text.startsWith("🔒 Encrypted")
+        }
 
         fun computeChatId(uidA: String, uidB: String): String =
             if (uidA < uidB) "${uidA}_${uidB}" else "${uidB}_${uidA}"

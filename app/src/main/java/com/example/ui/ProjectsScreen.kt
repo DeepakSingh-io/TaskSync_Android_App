@@ -66,12 +66,10 @@ import com.example.data.SyncedTask
 fun ProjectsScreen(
     projectsState: UiState<List<SyncedProject>>,
     tasksState: UiState<List<SyncedTask>>,
-    syncStatus: SyncStatusUi,
     onOpenProjectTasks: (String?) -> Unit,
     onCreateProject: (String, ProjectColor, ProjectIcon) -> Unit,
     onUpdateProject: (String, String, ProjectColor, ProjectIcon) -> Unit,
     onDeleteProject: (String, String) -> Unit,
-    onOpenSyncCenter: () -> Unit,
     onBack: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
@@ -116,10 +114,6 @@ fun ProjectsScreen(
                         style = MaterialTheme.typography.headlineMedium
                     )
                 }
-                SyncStatusPill(
-                    status = syncStatus,
-                    onClick = onOpenSyncCenter
-                )
             }
 
             when (projectsState) {

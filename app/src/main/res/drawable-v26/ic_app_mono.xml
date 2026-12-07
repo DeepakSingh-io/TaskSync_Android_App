@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+    <background android:drawable="@drawable/ic_launcher_bg_mono" />
+    <foreground>
+        <inset
+            android:drawable="@drawable/ic_tasksync_logo_1795477227479"
+            android:inset="26%" />
+    </foreground>
+</adaptive-icon>

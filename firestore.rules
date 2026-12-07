@@ -20,8 +20,19 @@ service cloud.firestore {
       return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
     }
 
-    function isValidHandle(handle) {
-      return handle is string && handle.size() == 9 && handle.matches('^ID-[A-Z0-9]{6}$');
+    function isValidNewHandle(handle) {
+      return handle is string && handle.size() == 8 && handle.matches('^[0-9]{8}$');
+    }
+
+    function isValidLegacyHandle(handle) {
+      return handle is string && (
+        (handle.size() == 9 && handle.matches('^ID-[A-Z0-9]{6}$')) ||
+        (handle.size() == 11 && handle.matches('^ID-[0-9]{8}$'))
+      );
+    }
+
+    function isValidAnyHandle(handle) {
+      return isValidNewHandle(handle) || isValidLegacyHandle(handle);
     }
 
     function incoming() {
@@ -39,22 +50,10 @@ service cloud.firestore {
              (data.chatPublicKey is string && data.chatPublicKey.size() <= 512);
     }
 
-    function isValidOptionalAvatar(data) {
-      return !('avatarBase64' in data) ||
-             data.avatarBase64 == null ||
-             (data.avatarBase64 is string && data.avatarBase64.size() <= 120000);
-    }
-
     function isValidOptionalShowOnline(data) {
       return !('showOnlineStatus' in data) ||
              data.showOnlineStatus == null ||
              data.showOnlineStatus is bool;
-    }
-
-    function isValidOptionalThemeAccent(data) {
-      return !('themeAccent' in data) ||
-             data.themeAccent == null ||
-             (data.themeAccent is string && data.themeAccent in ['TEAL', 'INDIGO', 'OCEAN', 'CORAL', 'AMBER', 'VIOLET']);
     }
 
     function isValidOptionalDeletionScheduledAt(data) {
@@ -66,19 +65,36 @@ service cloud.firestore {
     function isValidUserProfile(data) {
       return data.userId is string &&
              data.userId == request.auth.uid &&
-             isValidHandle(data.handle) &&
+             isValidAnyHandle(data.handle) &&
              data.displayName is string &&
              data.displayName.size() >= 1 &&
              data.displayName.size() <= 60 &&
              isValidOptionalChatKey(data) &&
-             isValidOptionalAvatar(data) &&
              isValidOptionalShowOnline(data) &&
-             isValidOptionalThemeAccent(data) &&
              isValidOptionalDeletionScheduledAt(data) &&
+             !('avatarBase64' in data) &&
+             !('themeAccent' in data) &&
              data.createdAt is timestamp &&
              data.createdAt <= request.time &&
              data.updatedAt is timestamp &&
              data.updatedAt <= request.time;
+    }
+
+    function isValidFriendRecord(data, friendUid) {
+      return data.friendUid is string &&
+             data.friendUid == friendUid &&
+             isValidId(data.friendUid) &&
+             data.friendUid != request.auth.uid &&
+             data.friendHandle is string &&
+             (data.friendHandle == '' || isValidAnyHandle(data.friendHandle)) &&
+             data.friendName is string &&
+             data.friendName.size() >= 1 &&
+             data.friendName.size() <= 60 &&
+             (!('customNickname' in data) || data.customNickname == null || (data.customNickname is string && data.customNickname.size() <= 60)) &&
+             !('avatarBase64' in data) &&
+             data.createdAt is timestamp &&
+             data.createdAt <= request.time &&
+             (!('updatedAt' in data) || data.updatedAt == null || (data.updatedAt is timestamp && data.updatedAt <= request.time));
     }
 
     function isValidBlockedUser(data, blockedUid) {
@@ -87,11 +103,11 @@ service cloud.firestore {
              isValidId(data.blockedUid) &&
              data.blockedUid != request.auth.uid &&
              data.blockedHandle is string &&
-             (data.blockedHandle == '' || isValidHandle(data.blockedHandle)) &&
+             (data.blockedHandle == '' || isValidAnyHandle(data.blockedHandle)) &&
              data.blockedName is string &&
              data.blockedName.size() >= 1 &&
              data.blockedName.size() <= 60 &&
-             isValidOptionalAvatar(data) &&
+             !('avatarBase64' in data) &&
              data.blockedAtMillis is int &&
              data.blockedAtMillis > 0 &&
              data.createdAt is timestamp &&
@@ -102,12 +118,12 @@ service cloud.firestore {
       return data.uid is string &&
              data.uid == request.auth.uid &&
              data.handle == handle &&
-             isValidHandle(data.handle) &&
+             isValidAnyHandle(data.handle) &&
              data.displayName is string &&
              data.displayName.size() >= 1 &&
              data.displayName.size() <= 60 &&
              isValidOptionalChatKey(data) &&
-             isValidOptionalAvatar(data) &&
+             !('avatarBase64' in data) &&
              data.createdAt is timestamp &&
              data.createdAt <= request.time &&
              data.updatedAt is timestamp &&
@@ -120,6 +136,13 @@ service cloud.firestore {
              (data.displayName is string && data.displayName.size() <= 60);
     }
 
+    function isValidOptionalPresenceHandle(data) {
+      return !('handle' in data) ||
+             data.handle == null ||
+             data.handle == '' ||
+             isValidAnyHandle(data.handle);
+    }
+
     function isValidUserPresence(data, userId) {
       return data.uid is string &&
              data.uid == userId &&
@@ -128,8 +151,10 @@ service cloud.firestore {
              data.showOnlineStatus is bool &&
              data.lastSeenMillis is int &&
              data.lastSeenMillis >= 0 &&
-             isValidOptionalAvatar(data) &&
+             !('avatarBase64' in data) &&
              isValidOptionalDisplayName(data) &&
+             isValidOptionalPresenceHandle(data) &&
+             isValidOptionalChatKey(data) &&
              data.viewerUids is list &&
              data.viewerUids.size() >= 1 &&
              data.viewerUids.size() <= 100 &&
@@ -166,6 +191,12 @@ service cloud.firestore {
              data.updatedAt <= request.time;
     }
 
+    function isValidOptionalChatReceiptMillis(data, field) {
+      return !(field in data) ||
+             data[field] == null ||
+             (data[field] is int && data[field] >= 0);
+    }
+
     function isValidChatThreadSummary(data, chatId) {
       return data.chatId is string &&
              data.chatId == chatId &&
@@ -186,6 +217,10 @@ service cloud.firestore {
              data.lastMessageAtMillis > 0 &&
              data.lastMessageType is string &&
              data.lastMessageType in ['TEXT', 'IMAGE', 'VIDEO', 'AUDIO', 'DOCUMENT', 'DELETED'] &&
+             isValidOptionalChatReceiptMillis(data, 'uid0DeliveredAtMillis') &&
+             isValidOptionalChatReceiptMillis(data, 'uid1DeliveredAtMillis') &&
+             isValidOptionalChatReceiptMillis(data, 'uid0ReadAtMillis') &&
+             isValidOptionalChatReceiptMillis(data, 'uid1ReadAtMillis') &&
              data.updatedAt is timestamp &&
              data.updatedAt <= request.time;
     }
@@ -193,14 +228,14 @@ service cloud.firestore {
     function isValidFriendRequest(data) {
       return data.fromUid is string &&
              isValidId(data.fromUid) &&
-             isValidHandle(data.fromHandle) &&
+             isValidAnyHandle(data.fromHandle) &&
              data.fromName is string &&
              data.fromName.size() >= 1 &&
              data.fromName.size() <= 60 &&
              data.toUid is string &&
              isValidId(data.toUid) &&
              data.fromUid != data.toUid &&
-             isValidHandle(data.toHandle) &&
+             isValidAnyHandle(data.toHandle) &&
              data.toName is string &&
              data.toName.size() >= 1 &&
              data.toName.size() <= 60 &&
@@ -212,60 +247,15 @@ service cloud.firestore {
              data.updatedAt <= request.time;
     }
 
-    function isValidFriendRecord(data, friendUid) {
-      return data.friendUid is string &&
-             data.friendUid == friendUid &&
-             isValidId(data.friendUid) &&
-             isValidHandle(data.friendHandle) &&
-             data.friendName is string &&
-             data.friendName.size() >= 1 &&
-             data.friendName.size() <= 60 &&
-             (!('customNickname' in data) || data.customNickname == null || (data.customNickname is string && data.customNickname.size() <= 60)) &&
-             data.createdAt is timestamp &&
-             data.createdAt <= request.time;
-    }
-
-    function isValidSharedItemOptionalFields(data) {
-      return (!('recipientName' in data) || data.recipientName == null || (data.recipientName is string && data.recipientName.size() <= 60)) &&
-             (!('recipientHandle' in data) || data.recipientHandle == null || (data.recipientHandle is string && (data.recipientHandle == '' || isValidHandle(data.recipientHandle)))) &&
-             (!('taskKind' in data) || data.taskKind == null || (data.taskKind is string && data.taskKind in ['NORMAL', 'ALARM'])) &&
-             (!('alarmTimeMillis' in data) || data.alarmTimeMillis == null || (data.alarmTimeMillis is int && data.alarmTimeMillis >= 0)) &&
-             (!('deletedForEveryone' in data) || data.deletedForEveryone is bool) &&
-             (!('deletedByUid' in data) || data.deletedByUid == null || (data.deletedByUid is string && data.deletedByUid.size() <= 128)) &&
-             (!('deletedByName' in data) || data.deletedByName == null || (data.deletedByName is string && data.deletedByName.size() <= 60)) &&
-             (!('deletedForUids' in data) || data.deletedForUids == null || (data.deletedForUids is list && data.deletedForUids.size() <= 2)) &&
-             (!('updatedAt' in data) || data.updatedAt == null || (data.updatedAt is timestamp && data.updatedAt <= request.time));
-    }
-
-    function isValidSharedItem(data) {
-      return data.senderUid is string &&
-             data.senderUid == request.auth.uid &&
-             data.senderName is string &&
-             data.senderName.size() >= 1 &&
-             data.senderName.size() <= 60 &&
-             isValidHandle(data.senderHandle) &&
-             data.recipientUid is string &&
-             isValidId(data.recipientUid) &&
-             data.recipientUid != request.auth.uid &&
-             data.title is string &&
-             data.title.size() >= 1 &&
-             data.title.size() <= 120 &&
-             data.notes is string &&
-             data.notes.size() <= 1000 &&
-             data.priority is string &&
-             data.priority in ['LOW', 'MEDIUM', 'HIGH', 'URGENT'] &&
-             isValidSharedItemOptionalFields(data) &&
-             data.createdAt is timestamp &&
-             data.createdAt <= request.time;
-    }
+    // shared_items writes are permanently disabled (legacy read/delete only).
 
     function isValidEncryptedMessageOptionalFields(data) {
       return (!('messageType' in data) || (data.messageType is string && data.messageType in ['TEXT', 'IMAGE', 'VIDEO', 'AUDIO', 'DOCUMENT'])) &&
              (!('attachmentName' in data) || data.attachmentName == null || (data.attachmentName is string && data.attachmentName.size() <= 200)) &&
              (!('attachmentMimeType' in data) || data.attachmentMimeType == null || (data.attachmentMimeType is string && data.attachmentMimeType.size() <= 120)) &&
-             (!('attachmentSizeBytes' in data) || data.attachmentSizeBytes == null || (data.attachmentSizeBytes is int && data.attachmentSizeBytes >= 0 && data.attachmentSizeBytes <= 10000000)) &&
-             (!('attachmentDurationSec' in data) || data.attachmentDurationSec == null || (data.attachmentDurationSec is int && data.attachmentDurationSec >= 0 && data.attachmentDurationSec <= 3600)) &&
-             (!('attachmentChunkCount' in data) || data.attachmentChunkCount == null || (data.attachmentChunkCount is int && data.attachmentChunkCount >= 0 && data.attachmentChunkCount <= 12)) &&
+             (!('attachmentSizeBytes' in data) || data.attachmentSizeBytes == null || (data.attachmentSizeBytes is int && data.attachmentSizeBytes >= 0 && data.attachmentSizeBytes <= 52428800)) &&
+             (!('attachmentDurationSec' in data) || data.attachmentDurationSec == null || (data.attachmentDurationSec is int && data.attachmentDurationSec >= 0)) &&
+             (!('attachmentChunkCount' in data) || data.attachmentChunkCount == null || (data.attachmentChunkCount is int && data.attachmentChunkCount >= 0 && data.attachmentChunkCount <= 120)) &&
              (!('inlineMediaCiphertext' in data) || data.inlineMediaCiphertext == null || (data.inlineMediaCiphertext is string && data.inlineMediaCiphertext.size() <= 750000)) &&
              (!('deletedForEveryone' in data) || data.deletedForEveryone is bool) &&
              (!('deletedByUid' in data) || data.deletedByUid == null || (data.deletedByUid is string && data.deletedByUid.size() <= 128)) &&
@@ -294,7 +284,7 @@ service cloud.firestore {
              data.recipientUid in data.participants &&
              data.ciphertext is string &&
              data.ciphertext.size() >= 16 &&
-             data.ciphertext.size() <= 4000 &&
+             data.ciphertext.size() <= 750000 &&
              data.encryptionMode is string &&
              data.encryptionMode in ['ECDH_AES256_GCM', 'PASSPHRASE_AES256_GCM'] &&
              (!('deletedForEveryone' in data) || data.deletedForEveryone == false) &&
@@ -306,7 +296,7 @@ service cloud.firestore {
     function isValidEncryptedMediaChunk(data) {
       return data.chunkIndex is int &&
              data.chunkIndex >= 0 &&
-             data.chunkIndex <= 11 &&
+             data.chunkIndex <= 119 &&
              data.senderUid is string &&
              data.senderUid == request.auth.uid &&
              data.participants is list &&
@@ -326,13 +316,13 @@ service cloud.firestore {
              data.authorName.size() >= 1 &&
              data.authorName.size() <= 60 &&
              data.authorHandle is string &&
-             isValidHandle(data.authorHandle) &&
+             isValidAnyHandle(data.authorHandle) &&
              data.viewerUids is list &&
              data.viewerUids.size() >= 1 &&
              data.viewerUids.size() <= 100 &&
              data.authorUid in data.viewerUids &&
              data.text is string &&
-             data.text.size() <= 300 &&
+             data.text.size() <= 5000 &&
              (
                (!('mediaType' in data) || data.mediaType == 'TEXT')
                  ? data.text.size() >= 1
@@ -341,12 +331,13 @@ service cloud.firestore {
              (!('mediaMimeType' in data) || data.mediaMimeType == null || (data.mediaMimeType is string && data.mediaMimeType.size() <= 120)) &&
              (!('mediaBase64' in data) || data.mediaBase64 == null || (data.mediaBase64 is string && data.mediaBase64.size() <= 750000)) &&
              (!('thumbnailBase64' in data) || data.thumbnailBase64 == null || (data.thumbnailBase64 is string && data.thumbnailBase64.size() <= 150000)) &&
-             (!('mediaDurationSec' in data) || data.mediaDurationSec == null || (data.mediaDurationSec is int && data.mediaDurationSec >= 0 && data.mediaDurationSec <= 300)) &&
-             (!('mediaChunkCount' in data) || data.mediaChunkCount == null || (data.mediaChunkCount is int && data.mediaChunkCount >= 0 && data.mediaChunkCount <= 12)) &&
+             (!('mediaDurationSec' in data) || data.mediaDurationSec == null || (data.mediaDurationSec is int && data.mediaDurationSec >= 0)) &&
+             (!('mediaSizeBytes' in data) || data.mediaSizeBytes == null || (data.mediaSizeBytes is int && data.mediaSizeBytes >= 0 && data.mediaSizeBytes <= 157286400)) &&
+             (!('mediaChunkCount' in data) || data.mediaChunkCount == null || (data.mediaChunkCount is int && data.mediaChunkCount >= 0 && data.mediaChunkCount <= 320)) &&
              data.bgColorKey is string &&
              data.bgColorKey in ['TEAL', 'NAVY', 'EMERALD', 'CORAL', 'INDIGO', 'AMBER'] &&
              data.moodEmoji is string &&
-             data.moodEmoji.size() <= 16 &&
+             data.moodEmoji.size() <= 64 &&
              data.expiresAtMillis is int &&
              data.expiresAtMillis > 0 &&
              data.createdAt is timestamp &&
@@ -356,7 +347,7 @@ service cloud.firestore {
     function isValidStatusMediaChunk(data) {
       return data.chunkIndex is int &&
              data.chunkIndex >= 0 &&
-             data.chunkIndex <= 11 &&
+             data.chunkIndex <= 319 &&
              data.authorUid is string &&
              data.authorUid == request.auth.uid &&
              data.viewerUids is list &&
@@ -383,7 +374,7 @@ service cloud.firestore {
              data.viewerName.size() >= 1 &&
              data.viewerName.size() <= 60 &&
              data.viewerHandle is string &&
-             (data.viewerHandle == '' || isValidHandle(data.viewerHandle)) &&
+             (data.viewerHandle == '' || isValidAnyHandle(data.viewerHandle)) &&
              data.liked is bool &&
              data.viewedAtMillis is int &&
              data.viewedAtMillis > 0 &&
@@ -400,7 +391,7 @@ service cloud.firestore {
              data.callerName.size() >= 1 &&
              data.callerName.size() <= 60 &&
              data.callerHandle is string &&
-             isValidHandle(data.callerHandle) &&
+             isValidAnyHandle(data.callerHandle) &&
              data.calleeUid is string &&
              isValidId(data.calleeUid) &&
              data.calleeUid != data.callerUid &&
@@ -408,7 +399,7 @@ service cloud.firestore {
              data.calleeName.size() >= 1 &&
              data.calleeName.size() <= 60 &&
              data.calleeHandle is string &&
-             isValidHandle(data.calleeHandle) &&
+             (data.calleeHandle == '' || isValidAnyHandle(data.calleeHandle)) &&
              data.participants is list &&
              data.participants.size() == 2 &&
              data.callerUid in data.participants &&
@@ -420,7 +411,7 @@ service cloud.firestore {
              (!('answered' in data) || data.answered is bool) &&
              (!('answeredAtMillis' in data) || (data.answeredAtMillis is int && data.answeredAtMillis >= 0)) &&
              (!('endedAtMillis' in data) || (data.endedAtMillis is int && data.endedAtMillis >= 0)) &&
-             (!('talkDurationSec' in data) || (data.talkDurationSec is int && data.talkDurationSec >= 0 && data.talkDurationSec <= 86400)) &&
+             (!('talkDurationSec' in data) || (data.talkDurationSec is int && data.talkDurationSec >= 0)) &&
              data.createdAt is timestamp &&
              data.createdAt <= request.time &&
              data.updatedAt is timestamp &&
@@ -461,50 +452,10 @@ service cloud.firestore {
              data.frameBase64 is string &&
              data.frameBase64.size() <= 90000 &&
              data.resolution is string &&
-             data.resolution in ['LOW', 'MEDIUM', 'HIGH'] &&
+             data.resolution in ['LOW', 'MEDIUM', 'HIGH', 'AUTO'] &&
              data.cameraEnabled is bool &&
              data.seq is int &&
              data.seq >= 0 &&
-             data.updatedAt is timestamp &&
-             data.updatedAt <= request.time;
-    }
-
-    function isValidTask(data) {
-      return data.title is string &&
-             data.title.size() >= 1 &&
-             data.title.size() <= 120 &&
-             data.description is string &&
-             data.description.size() <= 1000 &&
-             data.completed is bool &&
-             data.priority is string &&
-             data.priority in ['LOW', 'MEDIUM', 'HIGH', 'URGENT'] &&
-             data.projectId is string &&
-             data.projectId.size() <= 128 &&
-             (!('dueDateMillis' in data) || data.dueDateMillis == null || (data.dueDateMillis is int && data.dueDateMillis > 0)) &&
-             data.tags is list &&
-             data.tags.size() <= 8 &&
-             (data.tags.size() == 0 || data.tags[0] is string) &&
-             data.checklist is list &&
-             data.checklist.size() <= 20 &&
-             (data.checklist.size() == 0 || data.checklist[0] is string) &&
-             data.sortOrder is int &&
-             data.sortOrder >= 0 &&
-             data.createdAt is timestamp &&
-             data.createdAt <= request.time &&
-             data.updatedAt is timestamp &&
-             data.updatedAt <= request.time;
-    }
-
-    function isValidProject(data) {
-      return data.name is string &&
-             data.name.size() >= 1 &&
-             data.name.size() <= 50 &&
-             data.colorKey is string &&
-             data.colorKey in ['TEAL', 'CORAL', 'AMBER', 'INDIGO', 'EMERALD', 'SLATE'] &&
-             data.iconKey is string &&
-             data.iconKey in ['INBOX', 'WORK', 'HOME', 'BOLT', 'STAR', 'FOLDER'] &&
-             data.createdAt is timestamp &&
-             data.createdAt <= request.time &&
              data.updatedAt is timestamp &&
              data.updatedAt <= request.time;
     }
@@ -525,20 +476,53 @@ service cloud.firestore {
              data.updatedAt <= request.time;
     }
 
+    function isValidCallMediaSettings(data) {
+      return data.videoResolution in ['LOW', 'MEDIUM', 'HIGH', 'AUTO'] &&
+             data.noiseCancellationDefault is bool &&
+             data.startAudioOnSpeaker is bool &&
+             data.allowIncomingCalls is bool &&
+             data.vibrateOnIncomingCall is bool &&
+             data.silenceUnknownCallers is bool &&
+             data.mediaShareQuality in ['DATA_SAVER', 'STANDARD', 'HIGH'] &&
+             data.autoCompressVideos is bool &&
+             data.preserveOriginalFilenames is bool &&
+             data.callLowDataMode is bool &&
+             data.autoDownloadWifi in ['ALL', 'PHOTOS_ONLY', 'NEVER'] &&
+             data.autoDownloadMobile in ['ALL', 'PHOTOS_ONLY', 'NEVER'] &&
+             data.updatedAt is timestamp &&
+             data.updatedAt <= request.time;
+    }
+
+    function isValidAccountPreferences(data) {
+      return data.profileVisibility in ['EVERYONE', 'MUTUAL_FRIENDS', 'SELECTED_FRIENDS'] &&
+             data.readReceiptsEnabled is bool &&
+             data.vaultAutoLockTimeout in ['THIRTY_SEC', 'ONE_MIN', 'TWO_MIN', 'FIVE_MIN'] &&
+             data.updatedAt is timestamp &&
+             data.updatedAt <= request.time;
+    }
+
     // --- PII-FREE EXACT-ID USER DIRECTORY (NO LIST / SCRAPING) ---
     match /user_directory/{handle} {
-      allow get: if isSignedIn() && isValidHandle(handle);
+      allow get: if isSignedIn() && isValidAnyHandle(handle);
       allow list: if false;
 
       allow create: if isSignedIn() &&
-                       isValidHandle(handle) &&
+                       isValidNewHandle(handle) &&
                        incoming().keys().hasAll(['uid', 'handle', 'displayName', 'createdAt', 'updatedAt']) &&
-                       incoming().keys().hasOnly(['uid', 'handle', 'displayName', 'chatPublicKey', 'avatarBase64', 'createdAt', 'updatedAt']) &&
-                       isValidDirectoryEntry(incoming(), handle);
+                       incoming().keys().hasOnly(['uid', 'handle', 'displayName', 'chatPublicKey', 'createdAt', 'updatedAt']) &&
+                       isValidDirectoryEntry(incoming(), handle) &&
+                       (
+                         handle != '00000000' ||
+                         (
+                           exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+                           get(/databases/$(database)/documents/users/$(request.auth.uid)).data.handle in ['ID-E6DP7X', 'ID-00000000', '00000000']
+                         )
+                       );
 
       allow update: if isSignedIn() &&
-                       isValidHandle(handle) &&
+                       isValidAnyHandle(handle) &&
                        existing().uid == request.auth.uid &&
+                       incoming().keys().hasOnly(['uid', 'handle', 'displayName', 'chatPublicKey', 'createdAt', 'updatedAt']) &&
                        isValidDirectoryEntry(incoming(), handle) &&
                        incoming().uid == existing().uid &&
                        incoming().handle == existing().handle &&
@@ -546,11 +530,11 @@ service cloud.firestore {
                        incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'chatPublicKey', 'avatarBase64', 'updatedAt']);
 
       allow delete: if isSignedIn() &&
-                       isValidHandle(handle) &&
+                       isValidAnyHandle(handle) &&
                        existing().uid == request.auth.uid;
     }
 
-    // --- REAL-TIME USER PRESENCE & AVATARS (SCOPED TO VIEWER UIDS) ---
+    // --- REAL-TIME USER PRESENCE (SCOPED TO VIEWER UIDS; NO AVATARS ON SERVER) ---
     match /user_presence/{userId} {
       allow get: if isSignedIn() &&
                     isValidId(userId) &&
@@ -562,13 +546,13 @@ service cloud.firestore {
       allow create: if isOwner(userId) &&
                        isValidId(userId) &&
                        incoming().keys().hasAll(['uid', 'online', 'showOnlineStatus', 'lastSeenMillis', 'viewerUids', 'updatedAt']) &&
-                       incoming().keys().hasOnly(['uid', 'online', 'showOnlineStatus', 'lastSeenMillis', 'avatarBase64', 'displayName', 'viewerUids', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['uid', 'online', 'showOnlineStatus', 'lastSeenMillis', 'displayName', 'handle', 'chatPublicKey', 'viewerUids', 'updatedAt']) &&
                        isValidUserPresence(incoming(), userId);
 
       allow update: if isOwner(userId) &&
                        isValidId(userId) &&
                        incoming().keys().hasAll(['uid', 'online', 'showOnlineStatus', 'lastSeenMillis', 'viewerUids', 'updatedAt']) &&
-                       incoming().keys().hasOnly(['uid', 'online', 'showOnlineStatus', 'lastSeenMillis', 'avatarBase64', 'displayName', 'viewerUids', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['uid', 'online', 'showOnlineStatus', 'lastSeenMillis', 'displayName', 'handle', 'chatPublicKey', 'viewerUids', 'updatedAt']) &&
                        isValidUserPresence(incoming(), userId);
 
       allow delete: if isOwner(userId) && isValidId(userId);
@@ -622,6 +606,7 @@ service cloud.firestore {
                          ) ||
                          (
                            existing().fromUid == request.auth.uid &&
+                           existing().status != 'PENDING' &&
                            incoming().keys().hasAll([
                              'fromUid', 'fromHandle', 'fromName',
                              'toUid', 'toHandle', 'toName',
@@ -632,10 +617,13 @@ service cloud.firestore {
                              'toUid', 'toHandle', 'toName',
                              'status', 'createdAt', 'updatedAt'
                            ]) &&
-                           incoming().fromHandle == existing().fromHandle &&
-                           incoming().toHandle == existing().toHandle &&
+                           incoming().createdAt == existing().createdAt &&
                            incoming().status == 'PENDING' &&
-                           !exists(/databases/$(database)/documents/users/$(request.auth.uid)/friends/$(existing().toUid)) &&
+                           incoming().diff(existing()).affectedKeys().hasOnly([
+                             'fromHandle', 'fromName', 'toHandle', 'toName', 'status', 'updatedAt'
+                           ]) &&
+                           exists(/databases/$(database)/documents/user_directory/$(incoming().toHandle)) &&
+                           get(/databases/$(database)/documents/user_directory/$(incoming().toHandle)).data.uid == existing().toUid &&
                            !exists(/databases/$(database)/documents/users/$(request.auth.uid)/blocked_users/$(existing().toUid)) &&
                            !exists(/databases/$(database)/documents/users/$(existing().toUid)/blocked_users/$(request.auth.uid))
                          )
@@ -646,7 +634,7 @@ service cloud.firestore {
                        (existing().fromUid == request.auth.uid || existing().toUid == request.auth.uid);
     }
 
-    // --- SHARED ITEMS BETWEEN MUTUALLY ACCEPTED FRIENDS ---
+    // --- SHARED TASKS FEATURE REMOVED (NO NEW CREATES/UPDATES; LEGACY READ/DELETE ONLY) ---
     match /shared_items/{shareId} {
       allow get: if isSignedIn() &&
                     isValidId(shareId) &&
@@ -655,60 +643,7 @@ service cloud.firestore {
       allow list: if isSignedIn() &&
                      (resource.data.senderUid == request.auth.uid || resource.data.recipientUid == request.auth.uid);
 
-      allow create: if isSignedIn() &&
-                       isValidId(shareId) &&
-                       incoming().keys().hasAll([
-                         'senderUid', 'senderName', 'senderHandle',
-                         'recipientUid', 'title', 'notes', 'priority', 'createdAt'
-                       ]) &&
-                       incoming().keys().hasOnly([
-                         'senderUid', 'senderName', 'senderHandle',
-                         'recipientUid', 'recipientName', 'recipientHandle',
-                         'title', 'notes', 'priority',
-                         'taskKind', 'alarmTimeMillis',
-                         'deletedForEveryone', 'deletedByUid', 'deletedByName',
-                         'deletedForUids', 'createdAt', 'updatedAt'
-                       ]) &&
-                       isValidSharedItem(incoming()) &&
-                       exists(/databases/$(database)/documents/users/$(request.auth.uid)/friends/$(incoming().recipientUid)) &&
-                       exists(/databases/$(database)/documents/users/$(incoming().recipientUid)/friends/$(request.auth.uid));
-
-      // Supports:
-      // 1) Delete for Everyone (sender or recipient tombstones the assigned task for both users)
-      // 2) Delete for Me (sender or recipient appends their own UID to deletedForUids)
-      allow update: if isSignedIn() &&
-                       isValidId(shareId) &&
-                       (existing().senderUid == request.auth.uid || existing().recipientUid == request.auth.uid) &&
-                       incoming().senderUid == existing().senderUid &&
-                       incoming().senderName == existing().senderName &&
-                       incoming().senderHandle == existing().senderHandle &&
-                       incoming().recipientUid == existing().recipientUid &&
-                       incoming().createdAt == existing().createdAt &&
-                       isValidSharedItemOptionalFields(incoming()) &&
-                       incoming().updatedAt is timestamp &&
-                       incoming().updatedAt <= request.time &&
-                       (
-                         (
-                           incoming().deletedForEveryone == true &&
-                           incoming().deletedByUid == request.auth.uid &&
-                           incoming().deletedByName is string &&
-                           incoming().deletedByName.size() >= 1 &&
-                           incoming().deletedByName.size() <= 60 &&
-                           incoming().title == 'Deleted task' &&
-                           incoming().notes == '' &&
-                           incoming().diff(existing()).affectedKeys().hasOnly([
-                             'title', 'notes', 'alarmTimeMillis',
-                             'deletedForEveryone', 'deletedByUid', 'deletedByName', 'updatedAt'
-                           ])
-                         ) ||
-                         (
-                           incoming().diff(existing()).affectedKeys().hasOnly(['deletedForUids', 'updatedAt']) &&
-                           incoming().deletedForUids is list &&
-                           incoming().deletedForUids.size() >= 1 &&
-                           incoming().deletedForUids.size() <= 2 &&
-                           request.auth.uid in incoming().deletedForUids
-                         )
-                       );
+      allow create, update: if false;
 
       allow delete: if isSignedIn() &&
                        isValidId(shareId) &&
@@ -734,12 +669,14 @@ service cloud.firestore {
                                incoming().keys().hasOnly([
                                  'chatId', 'participants', 'lastMessageSenderUid',
                                  'lastMessageSenderName', 'lastMessageAtMillis',
-                                 'lastMessageType', 'updatedAt'
+                                 'lastMessageType', 'uid0DeliveredAtMillis',
+                                 'uid1DeliveredAtMillis', 'uid0ReadAtMillis',
+                                 'uid1ReadAtMillis', 'updatedAt'
                                ]) &&
                                isValidChatThreadSummary(incoming(), chatId) &&
                                request.auth.uid in incoming().participants &&
-                               exists(/databases/$(database)/documents/users/$(incoming().participants[0])/friends/$(incoming().participants[1])) &&
-                               exists(/databases/$(database)/documents/users/$(incoming().participants[1])/friends/$(incoming().participants[0]));
+                               !exists(/databases/$(database)/documents/users/$(incoming().participants[0])/blocked_users/$(incoming().participants[1])) &&
+                               !exists(/databases/$(database)/documents/users/$(incoming().participants[1])/blocked_users/$(incoming().participants[0]));
 
       allow delete: if false;
 
@@ -772,8 +709,8 @@ service cloud.firestore {
                            'deletedForUids', 'createdAt', 'updatedAt'
                          ]) &&
                          isValidEncryptedMessageCreate(incoming(), chatId) &&
-                         exists(/databases/$(database)/documents/users/$(request.auth.uid)/friends/$(incoming().recipientUid)) &&
-                         exists(/databases/$(database)/documents/users/$(incoming().recipientUid)/friends/$(request.auth.uid));
+                         !exists(/databases/$(database)/documents/users/$(request.auth.uid)/blocked_users/$(incoming().recipientUid)) &&
+                         !exists(/databases/$(database)/documents/users/$(incoming().recipientUid)/blocked_users/$(request.auth.uid));
 
         // Supports:
         // 1) Delete for Everyone (sender replaces body with deleted tombstone visible to both users)
@@ -817,10 +754,11 @@ service cloud.firestore {
                            )
                          );
 
+        // Either participant can delete delivered text messages, downloaded media, or 5h-expired relays
         allow delete: if isSignedIn() &&
                          isValidId(chatId) &&
                          isValidId(messageId) &&
-                         existing().senderUid == request.auth.uid;
+                         request.auth.uid in existing().participants;
 
         match /chunks/{chunkId} {
           allow get: if isSignedIn() &&
@@ -848,7 +786,7 @@ service cloud.firestore {
                            isValidId(chatId) &&
                            isValidId(messageId) &&
                            isValidId(chunkId) &&
-                           existing().senderUid == request.auth.uid;
+                           request.auth.uid in existing().participants;
         }
       }
     }
@@ -871,13 +809,20 @@ service cloud.firestore {
                        incoming().keys().hasOnly([
                          'authorUid', 'authorName', 'authorHandle', 'viewerUids',
                          'text', 'bgColorKey', 'moodEmoji', 'mediaType', 'mediaMimeType',
-                         'mediaBase64', 'thumbnailBase64', 'mediaDurationSec', 'mediaChunkCount',
-                         'expiresAtMillis', 'createdAt'
+                         'mediaBase64', 'thumbnailBase64', 'mediaDurationSec', 'mediaSizeBytes',
+                         'mediaChunkCount', 'expiresAtMillis', 'createdAt'
                        ]) &&
                        isValidFriendStatus(incoming()) &&
                        incoming().authorUid == request.auth.uid;
 
-      allow update: if false;
+      allow update: if isSignedIn() &&
+                       isValidId(statusId) &&
+                       existing().authorUid == request.auth.uid &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['viewerUids']) &&
+                       incoming().viewerUids is list &&
+                       incoming().viewerUids.size() >= 1 &&
+                       incoming().viewerUids.size() <= 100 &&
+                       existing().authorUid in incoming().viewerUids;
 
       allow delete: if isSignedIn() &&
                        isValidId(statusId) &&
@@ -900,7 +845,15 @@ service cloud.firestore {
                          incoming().keys().hasOnly(['chunkIndex', 'authorUid', 'viewerUids', 'dataBase64', 'createdAt']) &&
                          isValidStatusMediaChunk(incoming());
 
-        allow update: if false;
+        allow update: if isSignedIn() &&
+                         isValidId(statusId) &&
+                         isValidId(chunkId) &&
+                         existing().authorUid == request.auth.uid &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['viewerUids']) &&
+                         incoming().viewerUids is list &&
+                         incoming().viewerUids.size() >= 1 &&
+                         incoming().viewerUids.size() <= 100 &&
+                         existing().authorUid in incoming().viewerUids;
 
         allow delete: if isSignedIn() &&
                          isValidId(statusId) &&
@@ -975,8 +928,8 @@ service cloud.firestore {
                        isValidCallSession(incoming()) &&
                        incoming().callerUid == request.auth.uid &&
                        incoming().status == 'RINGING' &&
-                       exists(/databases/$(database)/documents/users/$(request.auth.uid)/friends/$(incoming().calleeUid)) &&
-                       exists(/databases/$(database)/documents/users/$(incoming().calleeUid)/friends/$(request.auth.uid));
+                       !exists(/databases/$(database)/documents/users/$(request.auth.uid)/blocked_users/$(incoming().calleeUid)) &&
+                       !exists(/databases/$(database)/documents/users/$(incoming().calleeUid)/blocked_users/$(request.auth.uid));
 
       allow update: if isSignedIn() &&
                        isValidId(callId) &&
@@ -1095,23 +1048,50 @@ service cloud.firestore {
                        incoming().keys().hasAll(['userId', 'handle', 'displayName', 'createdAt', 'updatedAt']) &&
                        incoming().keys().hasOnly([
                          'userId', 'handle', 'displayName', 'chatPublicKey',
-                         'avatarBase64', 'showOnlineStatus', 'themeAccent',
-                         'deletionScheduledAtMillis', 'createdAt', 'updatedAt'
+                         'showOnlineStatus', 'deletionScheduledAtMillis', 'createdAt', 'updatedAt'
                        ]) &&
                        isValidUserProfile(incoming()) &&
-                       existsAfter(/databases/$(database)/documents/user_directory/$(incoming().handle));
+                       isValidNewHandle(incoming().handle) &&
+                       existsAfter(/databases/$(database)/documents/user_directory/$(incoming().handle)) &&
+                       getAfter(/databases/$(database)/documents/user_directory/$(incoming().handle)).data.uid == request.auth.uid;
 
       allow update: if isOwner(userId) &&
                        isValidId(userId) &&
+                       incoming().keys().hasOnly([
+                         'userId', 'handle', 'displayName', 'chatPublicKey',
+                         'showOnlineStatus', 'deletionScheduledAtMillis', 'createdAt', 'updatedAt'
+                       ]) &&
                        isValidUserProfile(incoming()) &&
                        incoming().userId == existing().userId &&
-                       incoming().handle == existing().handle &&
                        incoming().createdAt == existing().createdAt &&
-                       incoming().diff(existing()).affectedKeys().hasOnly([
-                         'displayName', 'chatPublicKey', 'avatarBase64',
-                         'showOnlineStatus', 'themeAccent',
-                         'deletionScheduledAtMillis', 'updatedAt'
-                       ]);
+                       (
+                         (
+                           incoming().handle == existing().handle &&
+                           incoming().diff(existing()).affectedKeys().hasOnly([
+                             'displayName', 'chatPublicKey', 'avatarBase64',
+                             'showOnlineStatus', 'themeAccent',
+                             'deletionScheduledAtMillis', 'updatedAt'
+                           ])
+                         ) ||
+                         (
+                           isValidNewHandle(incoming().handle) &&
+                           (
+                             !('handle' in existing()) ||
+                             !isValidNewHandle(existing().handle) ||
+                             (
+                               exists(/databases/$(database)/documents/user_directory/$(existing().handle)) &&
+                               get(/databases/$(database)/documents/user_directory/$(existing().handle)).data.uid != request.auth.uid
+                             )
+                           ) &&
+                           existsAfter(/databases/$(database)/documents/user_directory/$(incoming().handle)) &&
+                           getAfter(/databases/$(database)/documents/user_directory/$(incoming().handle)).data.uid == request.auth.uid &&
+                           incoming().diff(existing()).affectedKeys().hasOnly([
+                             'handle', 'displayName', 'chatPublicKey', 'avatarBase64',
+                             'showOnlineStatus', 'themeAccent',
+                             'deletionScheduledAtMillis', 'updatedAt'
+                           ])
+                         )
+                       );
 
       allow delete: if isOwner(userId) && isValidId(userId);
 
@@ -1186,46 +1166,79 @@ service cloud.firestore {
         allow delete: if isOwner(userId) && isValidId(chatId);
       }
 
-      // Mutually accepted friends subcollection (created atomically on request acceptance)
+      // Server-persisted Call & Media preferences (owner-only CRUD; synced across devices, never stored on Google Drive)
+      match /call_media_settings/{configId} {
+        allow get: if isOwner(userId) && configId == 'primary';
+        allow list: if isOwner(userId);
+
+        allow create, update: if isOwner(userId) &&
+                                 configId == 'primary' &&
+                                 incoming().keys().hasAll([
+                                   'videoResolution', 'noiseCancellationDefault', 'startAudioOnSpeaker',
+                                   'allowIncomingCalls', 'vibrateOnIncomingCall', 'silenceUnknownCallers',
+                                   'mediaShareQuality', 'autoCompressVideos', 'preserveOriginalFilenames',
+                                   'callLowDataMode', 'autoDownloadWifi', 'autoDownloadMobile', 'updatedAt'
+                                 ]) &&
+                                 incoming().keys().hasOnly([
+                                   'videoResolution', 'noiseCancellationDefault', 'startAudioOnSpeaker',
+                                   'allowIncomingCalls', 'vibrateOnIncomingCall', 'silenceUnknownCallers',
+                                   'mediaShareQuality', 'autoCompressVideos', 'preserveOriginalFilenames',
+                                   'callLowDataMode', 'autoDownloadWifi', 'autoDownloadMobile', 'updatedAt'
+                                 ]) &&
+                                 isValidCallMediaSettings(incoming());
+
+        allow delete: if isOwner(userId) && configId == 'primary';
+      }
+
+      // Server-persisted Account Privacy & Security preferences (owner-only CRUD; synced across devices, never stored on Google Drive)
+      match /account_preferences/{configId} {
+        allow get: if isOwner(userId) && configId == 'primary';
+        allow list: if isOwner(userId);
+
+        allow create, update: if isOwner(userId) &&
+                                 configId == 'primary' &&
+                                 incoming().keys().hasAll([
+                                   'profileVisibility', 'readReceiptsEnabled', 'vaultAutoLockTimeout', 'updatedAt'
+                                 ]) &&
+                                 incoming().keys().hasOnly([
+                                   'profileVisibility', 'readReceiptsEnabled', 'vaultAutoLockTimeout', 'updatedAt'
+                                 ]) &&
+                                 isValidAccountPreferences(incoming());
+
+        allow delete: if isOwner(userId) && configId == 'primary';
+      }
+
+      // Server-persisted user contacts (owner-only CRUD; synced across devices, never stored on Google Drive)
       match /friends/{friendUid} {
         allow get: if isOwner(userId) && isValidId(friendUid);
         allow list: if isOwner(userId);
 
-        allow create: if isSignedIn() &&
-                         isValidId(userId) &&
+        allow create: if isOwner(userId) &&
                          isValidId(friendUid) &&
-                         userId != friendUid &&
                          incoming().keys().hasAll(['friendUid', 'friendHandle', 'friendName', 'createdAt']) &&
-                         incoming().keys().hasOnly(['friendUid', 'friendHandle', 'friendName', 'createdAt']) &&
-                         isValidFriendRecord(incoming(), friendUid) &&
-                         (
-                           (
-                             request.auth.uid == userId &&
-                             existsAfter(/databases/$(database)/documents/friend_requests/$(friendUid + '_' + userId)) &&
-                             getAfter(/databases/$(database)/documents/friend_requests/$(friendUid + '_' + userId)).data.status == 'ACCEPTED'
-                           ) ||
-                           (
-                             request.auth.uid == friendUid &&
-                             existsAfter(/databases/$(database)/documents/friend_requests/$(userId + '_' + friendUid)) &&
-                             getAfter(/databases/$(database)/documents/friend_requests/$(userId + '_' + friendUid)).data.status == 'ACCEPTED' &&
-                             getAfter(/databases/$(database)/documents/friend_requests/$(userId + '_' + friendUid)).data.toUid == request.auth.uid
-                           )
-                         );
+                         incoming().keys().hasOnly([
+                           'friendUid', 'friendHandle', 'friendName',
+                           'customNickname', 'createdAt', 'updatedAt'
+                         ]) &&
+                         isValidFriendRecord(incoming(), friendUid);
 
         allow update: if isOwner(userId) &&
                          isValidId(friendUid) &&
+                         incoming().keys().hasOnly([
+                           'friendUid', 'friendHandle', 'friendName',
+                           'customNickname', 'createdAt', 'updatedAt'
+                         ]) &&
                          isValidFriendRecord(incoming(), friendUid) &&
                          incoming().friendUid == existing().friendUid &&
-                         incoming().friendHandle == existing().friendHandle &&
                          incoming().createdAt == existing().createdAt &&
-                         incoming().diff(existing()).affectedKeys().hasOnly(['friendName', 'customNickname']);
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'friendHandle', 'friendName', 'customNickname', 'updatedAt'
+                         ]);
 
-        allow delete: if isSignedIn() &&
-                         isValidId(friendUid) &&
-                         (request.auth.uid == userId || request.auth.uid == friendUid);
+        allow delete: if isOwner(userId) && isValidId(friendUid);
       }
 
-      // Owner-only blocked users subcollection (blocks chat requests until unblocked)
+      // Owner-only blocked users subcollection (blocks chat requests until unblocked; no avatarBase64 stored on server)
       match /blocked_users/{blockedUid} {
         allow get: if isOwner(userId) && isValidId(blockedUid);
         allow list: if isOwner(userId);
@@ -1238,73 +1251,26 @@ service cloud.firestore {
                                  ]) &&
                                  incoming().keys().hasOnly([
                                    'blockedUid', 'blockedHandle', 'blockedName',
-                                   'avatarBase64', 'blockedAtMillis', 'createdAt'
+                                   'blockedAtMillis', 'createdAt'
                                  ]) &&
                                  isValidBlockedUser(incoming(), blockedUid);
 
         allow delete: if isOwner(userId) && isValidId(blockedUid);
       }
 
-      // User-owned tasks subcollection
+      // Tasks are stored strictly locally & in user Google Drive (server writes blocked; owner read/delete permitted only for legacy purge)
       match /tasks/{taskId} {
         allow get: if isOwner(userId) && isValidId(taskId);
         allow list: if isOwner(userId);
-
-        allow create: if isOwner(userId) &&
-                         isValidId(taskId) &&
-                         incoming().keys().hasAll([
-                           'title', 'description', 'completed', 'priority',
-                           'projectId', 'tags', 'checklist', 'sortOrder',
-                           'createdAt', 'updatedAt'
-                         ]) &&
-                         incoming().keys().hasOnly([
-                           'title', 'description', 'completed', 'priority',
-                           'projectId', 'dueDateMillis', 'tags', 'checklist',
-                           'sortOrder', 'createdAt', 'updatedAt'
-                         ]) &&
-                         isValidTask(incoming());
-
-        allow update: if isOwner(userId) &&
-                         isValidId(taskId) &&
-                         isValidTask(incoming()) &&
-                         incoming().createdAt == existing().createdAt &&
-                         (
-                           incoming().diff(existing()).affectedKeys().hasOnly(['completed', 'updatedAt']) ||
-                           incoming().diff(existing()).affectedKeys().hasOnly(['checklist', 'updatedAt']) ||
-                           incoming().diff(existing()).affectedKeys().hasOnly(['projectId', 'updatedAt']) ||
-                           incoming().diff(existing()).affectedKeys().hasOnly([
-                             'title', 'description', 'completed', 'priority',
-                             'projectId', 'dueDateMillis', 'tags', 'checklist',
-                             'sortOrder', 'updatedAt'
-                           ])
-                         );
-
+        allow create, update: if false;
         allow delete: if isOwner(userId) && isValidId(taskId);
       }
 
-      // User-owned projects subcollection
+      // Projects are stored strictly locally & in user Google Drive (server writes blocked; owner read/delete permitted only for legacy purge)
       match /projects/{projectId} {
         allow get: if isOwner(userId) && isValidId(projectId);
         allow list: if isOwner(userId);
-
-        allow create: if isOwner(userId) &&
-                         isValidId(projectId) &&
-                         incoming().keys().hasAll([
-                           'name', 'colorKey', 'iconKey', 'createdAt', 'updatedAt'
-                         ]) &&
-                         incoming().keys().hasOnly([
-                           'name', 'colorKey', 'iconKey', 'createdAt', 'updatedAt'
-                         ]) &&
-                         isValidProject(incoming());
-
-        allow update: if isOwner(userId) &&
-                         isValidId(projectId) &&
-                         isValidProject(incoming()) &&
-                         incoming().createdAt == existing().createdAt &&
-                         incoming().diff(existing()).affectedKeys().hasOnly([
-                           'name', 'colorKey', 'iconKey', 'updatedAt'
-                         ]);
-
+        allow create, update: if false;
         allow delete: if isOwner(userId) && isValidId(projectId);
       }
     }

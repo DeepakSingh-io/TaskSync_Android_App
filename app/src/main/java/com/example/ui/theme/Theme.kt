@@ -11,6 +11,7 @@ import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.dp
@@ -198,6 +199,60 @@ private fun buildDarkColorScheme(accent: AppThemeAccent): ColorScheme = darkColo
     outlineVariant = DarkOutlineVariant
 )
 
+private fun buildHighContrastLightColorScheme(accent: AppThemeAccent): ColorScheme = lightColorScheme(
+    primary = accent.lightPrimary,
+    onPrimary = Color.White,
+    primaryContainer = accent.lightPrimaryContainer,
+    onPrimaryContainer = Color.Black,
+    secondary = Color(0xFF000000),
+    onSecondary = Color.White,
+    secondaryContainer = Color(0xFFE2E8F0),
+    onSecondaryContainer = Color.Black,
+    tertiary = LightTertiary,
+    onTertiary = Color.White,
+    tertiaryContainer = LightTertiaryContainer,
+    onTertiaryContainer = Color.Black,
+    error = Color(0xFFB91C1C),
+    onError = Color.White,
+    errorContainer = Color(0xFFFEE2E2),
+    onErrorContainer = Color.Black,
+    background = Color.White,
+    onBackground = Color.Black,
+    surface = Color.White,
+    onSurface = Color.Black,
+    surfaceVariant = Color(0xFFF1F5F9),
+    onSurfaceVariant = Color(0xFF0F172A),
+    outline = Color(0xFF0F172A),
+    outlineVariant = Color(0xFF475569)
+)
+
+private fun buildHighContrastDarkColorScheme(accent: AppThemeAccent): ColorScheme = darkColorScheme(
+    primary = accent.darkPrimary,
+    onPrimary = Color.Black,
+    primaryContainer = accent.darkPrimaryContainer,
+    onPrimaryContainer = Color.White,
+    secondary = Color.White,
+    onSecondary = Color.Black,
+    secondaryContainer = Color(0xFF1E293B),
+    onSecondaryContainer = Color.White,
+    tertiary = DarkTertiary,
+    onTertiary = Color.Black,
+    tertiaryContainer = DarkTertiaryContainer,
+    onTertiaryContainer = Color.White,
+    error = Color(0xFFFCA5A5),
+    onError = Color.Black,
+    errorContainer = Color(0xFF7F1D1D),
+    onErrorContainer = Color.White,
+    background = Color.Black,
+    onBackground = Color.White,
+    surface = Color(0xFF090D16),
+    onSurface = Color.White,
+    surfaceVariant = Color(0xFF1E293B),
+    onSurfaceVariant = Color(0xFFF8FAFC),
+    outline = Color(0xFFE2E8F0),
+    outlineVariant = Color(0xFF94A3B8)
+)
+
 val TaskSyncShapes = Shapes(
     extraSmall = RoundedCornerShape(6.dp),
     small = RoundedCornerShape(10.dp),
@@ -212,6 +267,7 @@ val LocalAppThemeAccent = androidx.compose.runtime.staticCompositionLocalOf { Ap
 fun TaskSyncTheme(
     themeMode: AppThemeMode = AppThemeMode.SYSTEM,
     accent: AppThemeAccent = AppThemeAccent.TEAL,
+    appSettings: com.example.settings.AppSettings = com.example.settings.AppSettings(),
     content: @Composable () -> Unit
 ) {
     val darkTheme = when (themeMode) {
@@ -219,7 +275,12 @@ fun TaskSyncTheme(
         AppThemeMode.LIGHT -> false
         AppThemeMode.DARK -> true
     }
-    val colorScheme = if (darkTheme) buildDarkColorScheme(accent) else buildLightColorScheme(accent)
+    val colorScheme = when {
+        appSettings.highContrastMode && darkTheme -> buildHighContrastDarkColorScheme(accent)
+        appSettings.highContrastMode && !darkTheme -> buildHighContrastLightColorScheme(accent)
+        darkTheme -> buildDarkColorScheme(accent)
+        else -> buildLightColorScheme(accent)
+    }
     val view = LocalView.current
     if (!view.isInEditMode) {
         SideEffect {
@@ -230,10 +291,69 @@ fun TaskSyncTheme(
         }
     }
 
-    androidx.compose.runtime.CompositionLocalProvider(LocalAppThemeAccent provides accent) {
+    val baseDensity = androidx.compose.ui.platform.LocalDensity.current
+    val targetFontScale = (baseDensity.fontScale * appSettings.effectiveFontScaleMultiplier).coerceIn(0.75f, 2.0f)
+    val animatedFontScale by androidx.compose.animation.core.animateFloatAsState(
+        targetValue = targetFontScale,
+        animationSpec = if (appSettings.reducedAnimations) {
+            androidx.compose.animation.core.snap()
+        } else {
+            androidx.compose.animation.core.tween(durationMillis = 150)
+        },
+        label = "smooth_font_scale"
+    )
+    val scaledDensity = androidx.compose.ui.unit.Density(
+        density = baseDensity.density,
+        fontScale = animatedFontScale
+    )
+
+    val activeTypography = androidx.compose.runtime.remember(appSettings.customFontPath) {
+        val path = appSettings.customFontPath
+        if (path.isBlank()) {
+            TaskSyncTypography
+        } else {
+            val fontFile = java.io.File(path)
+            val customFamily = if (fontFile.exists()) {
+                runCatching {
+                    androidx.compose.ui.text.font.FontFamily(
+                        android.graphics.Typeface.createFromFile(fontFile)
+                    )
+                }.getOrNull()
+            } else {
+                null
+            }
+            if (customFamily == null) {
+                TaskSyncTypography
+            } else {
+                TaskSyncTypography.copy(
+                    displayLarge = TaskSyncTypography.displayLarge.copy(fontFamily = customFamily),
+                    displayMedium = TaskSyncTypography.displayMedium.copy(fontFamily = customFamily),
+                    displaySmall = TaskSyncTypography.displaySmall.copy(fontFamily = customFamily),
+                    headlineLarge = TaskSyncTypography.headlineLarge.copy(fontFamily = customFamily),
+                    headlineMedium = TaskSyncTypography.headlineMedium.copy(fontFamily = customFamily),
+                    headlineSmall = TaskSyncTypography.headlineSmall.copy(fontFamily = customFamily),
+                    titleLarge = TaskSyncTypography.titleLarge.copy(fontFamily = customFamily),
+                    titleMedium = TaskSyncTypography.titleMedium.copy(fontFamily = customFamily),
+                    titleSmall = TaskSyncTypography.titleSmall.copy(fontFamily = customFamily),
+                    bodyLarge = TaskSyncTypography.bodyLarge.copy(fontFamily = customFamily),
+                    bodyMedium = TaskSyncTypography.bodyMedium.copy(fontFamily = customFamily),
+                    bodySmall = TaskSyncTypography.bodySmall.copy(fontFamily = customFamily),
+                    labelLarge = TaskSyncTypography.labelLarge.copy(fontFamily = customFamily),
+                    labelMedium = TaskSyncTypography.labelMedium.copy(fontFamily = customFamily),
+                    labelSmall = TaskSyncTypography.labelSmall.copy(fontFamily = customFamily)
+                )
+            }
+        }
+    }
+
+    androidx.compose.runtime.CompositionLocalProvider(
+        LocalAppThemeAccent provides accent,
+        com.example.settings.LocalAppSettings provides appSettings,
+        androidx.compose.ui.platform.LocalDensity provides scaledDensity
+    ) {
         MaterialTheme(
             colorScheme = colorScheme,
-            typography = TaskSyncTypography,
+            typography = activeTypography,
             shapes = TaskSyncShapes,
             content = content
         )

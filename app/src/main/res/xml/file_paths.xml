@@ -10,4 +10,10 @@
     <files-path
         name="call_recordings"
         path="call_recordings/" />
+    <cache-path
+        name="media_docs"
+        path="media_docs/" />
+    <files-path
+        name="app_updates"
+        path="app_updates/" />
 </paths>

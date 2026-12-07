@@ -126,30 +126,10 @@ data class ChecklistEntry(
     }
 }
 
-enum class WriteOutcome {
-    SYNCED,
-    QUEUED_OFFLINE
-}
-
-enum class SyncLogKind {
-    QUEUED,
-    SYNCED,
-    NETWORK,
-    ERROR
-}
-
-data class SyncLogEntry(
-    val id: Long,
-    val timestampMillis: Long,
-    val message: String,
-    val kind: SyncLogKind
-)
-
 enum class TaskFilter {
     ALL,
     ACTIVE,
     TODAY,
     HIGH_PRIORITY,
-    PENDING_SYNC,
     COMPLETED
 }

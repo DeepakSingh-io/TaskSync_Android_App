@@ -61,6 +61,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -86,6 +87,7 @@ import com.example.friends.CallType
 import com.example.friends.LiveCallUiState
 import com.example.friends.WebRtcCallManager
 import com.example.friends.WebRtcConnectionStatus
+import com.example.friends.WebRtcVideoTextureView
 import com.example.security.SecurityHardeningHelper
 import android.os.Handler
 import android.os.Looper
@@ -168,6 +170,7 @@ fun CallScreen(
                 if (isVideoCall && !liveState.hasCameraPermission) add(Manifest.permission.CAMERA)
             }
             if (needed.isNotEmpty()) {
+                AppLockGuard.beginExternalFlow()
                 permissionLauncher.launch(needed.toTypedArray())
             }
         }
@@ -235,6 +238,9 @@ fun CallScreen(
             }
     ) {
         // FULL-SCREEN PRIMARY VIDEO SURFACE (either Remote Peer WebRTC / Cloud Video OR Local Self when swapped)
+        // Uses native SurfaceViewRenderer (dedicated Hardware Composer plane) so full-screen frames
+        // stream continuously at 24-30 FPS without Compose RenderNode/TextureView invalidation stalls,
+        // while the rounded PiP overlay above uses TextureView cleanly on top.
         if (primaryShowsRemote) {
             if (webRtcManager != null && liveState.webRtcStarted) {
                 key("primary_remote_${call.id}") {
@@ -249,7 +255,7 @@ fun CallScreen(
                     )
                 }
             }
-            if (!remoteFirstFrameRendered && remoteCloudBitmap != null && liveState.isPeerCloudCameraOn) {
+            if (!remoteFirstFrameRendered && !liveState.hasRemoteVideoFrames && remoteCloudBitmap != null && liveState.isPeerCloudCameraOn) {
                 Image(
                     bitmap = remoteCloudBitmap.asImageBitmap(),
                     contentDescription = "$peerName live cloud video",
@@ -307,10 +313,9 @@ fun CallScreen(
             ) {
                 if (pipShowsLocal && webRtcManager != null) {
                     key("pip_local_${call.id}") {
-                        WebRtcSurfaceView(
+                        WebRtcPipTextureView(
                             eglContext = webRtcManager.eglBase.eglBaseContext,
                             mirror = liveState.isFrontCamera,
-                            isPip = true,
                             onAttach = { sink -> webRtcManager.attachLocalSink(sink) },
                             onDetach = { sink -> webRtcManager.detachLocalSink(sink) },
                             modifier = Modifier.fillMaxSize()
@@ -319,10 +324,9 @@ fun CallScreen(
                 } else if (pipShowsRemote) {
                     if (webRtcManager != null && liveState.webRtcStarted) {
                         key("pip_remote_${call.id}") {
-                            WebRtcSurfaceView(
+                            WebRtcPipTextureView(
                                 eglContext = webRtcManager.eglBase.eglBaseContext,
                                 mirror = false,
-                                isPip = true,
                                 onAttach = { sink -> webRtcManager.attachRemoteSink(sink) },
                                 onDetach = { sink -> webRtcManager.detachRemoteSink(sink) },
                                 onFirstFrame = { remoteFirstFrameRendered = true },
@@ -330,7 +334,7 @@ fun CallScreen(
                             )
                         }
                     }
-                    if (!remoteFirstFrameRendered && remoteCloudBitmap != null && liveState.isPeerCloudCameraOn) {
+                    if (!remoteFirstFrameRendered && !liveState.hasRemoteVideoFrames && remoteCloudBitmap != null && liveState.isPeerCloudCameraOn) {
                         Image(
                             bitmap = remoteCloudBitmap.asImageBitmap(),
                             contentDescription = "$peerName cloud video preview",
@@ -519,39 +523,13 @@ fun CallScreen(
                     }
                 }
 
-                // Active status chips: Noise Cancellation + Live Recording Indicator
-                if (isActive) {
+                // Active status chips: Video Quality + Audio Recording Indicator
+                if (isActive && (isVideoCall || liveState.isRecording)) {
                     Spacer(modifier = Modifier.height(10.dp))
                     Row(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        if (liveState.isNoiseCancellationOn) {
-                            Surface(
-                                color = Color(0xFF065F46).copy(alpha = 0.72f),
-                                shape = RoundedCornerShape(16.dp),
-                                border = BorderStroke(1.dp, Color(0xFF34D399).copy(alpha = 0.55f))
-                            ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Filled.GraphicEq,
-                                        contentDescription = null,
-                                        tint = Color(0xFF6EE7B7),
-                                        modifier = Modifier.size(13.dp)
-                                    )
-                                    Text(
-                                        text = "Noise Cancel ON",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = Color.White
-                                    )
-                                }
-                            }
-                        }
-
                         if (isVideoCall) {
                             val qualityText = if (hasRemoteCloudVideo && !remoteFirstFrameRendered) {
                                 "Cloud Video • ${liveState.peerCloudResolutionLabel ?: liveState.videoResolution.shortLabel}"
@@ -584,7 +562,7 @@ fun CallScreen(
                             }
                         }
 
-                        if (liveState.isRecording) {
+                        if (!isVideoCall && liveState.isRecording) {
                             Surface(
                                 color = Color(0xFF991B1B).copy(alpha = 0.88f),
                                 shape = RoundedCornerShape(16.dp),
@@ -712,6 +690,7 @@ fun CallScreen(
                                         if (missingAudio) add(Manifest.permission.RECORD_AUDIO)
                                         if (missingCamera) add(Manifest.permission.CAMERA)
                                     }
+                                    AppLockGuard.beginExternalFlow()
                                     permissionLauncher.launch(req.toTypedArray())
                                 }
                             ) {
@@ -765,7 +744,7 @@ fun CallScreen(
                                 .fillMaxWidth()
                                 .padding(vertical = 14.dp, horizontal = 10.dp)
                         ) {
-                            // Row 1: Primary audio/video controls
+                            // Row 1: Primary audio/video controls (Noise Fix managed in Call Settings; Recording audio-only)
                             Row(
                                 horizontalArrangement = Arrangement.SpaceEvenly,
                                 verticalAlignment = Alignment.CenterVertically,
@@ -802,13 +781,6 @@ fun CallScreen(
                                     )
                                 } else {
                                     CallToggleCircle(
-                                        icon = Icons.Filled.GraphicEq,
-                                        label = "Noise Fix",
-                                        active = liveState.isNoiseCancellationOn,
-                                        testTag = "call_noise_cancel_button",
-                                        onClick = onToggleNoiseCancellation
-                                    )
-                                    CallToggleCircle(
                                         icon = if (liveState.isRecording) Icons.Filled.Stop else Icons.Filled.FiberManualRecord,
                                         label = if (liveState.isRecording) "Stop Rec" else "Record",
                                         active = liveState.isRecording,
@@ -820,29 +792,20 @@ fun CallScreen(
                                 }
                             }
 
-                            // Row 2: Cut button + Video Swap / Noise Cancel / Audio Record
+                            // Row 2: Cut button (+ Switch view when both video streams are active)
                             Row(
                                 horizontalArrangement = Arrangement.SpaceEvenly,
                                 verticalAlignment = Alignment.CenterVertically,
                                 modifier = Modifier.fillMaxWidth()
                             ) {
-                                if (isVideoCall) {
+                                if (isVideoCall && canShowLocalVideo && canShowRemoteVideo) {
                                     CallToggleCircle(
-                                        icon = Icons.Filled.GraphicEq,
-                                        label = "Noise Fix",
-                                        active = liveState.isNoiseCancellationOn,
-                                        testTag = "call_noise_cancel_button",
-                                        onClick = onToggleNoiseCancellation
+                                        icon = Icons.Filled.SwapHoriz,
+                                        label = "Switch",
+                                        active = isLocalVideoPrimary,
+                                        testTag = "call_swap_video_button",
+                                        onClick = { isLocalVideoPrimary = !isLocalVideoPrimary }
                                     )
-                                    if (canShowLocalVideo && canShowRemoteVideo) {
-                                        CallToggleCircle(
-                                            icon = Icons.Filled.SwapHoriz,
-                                            label = "Switch",
-                                            active = isLocalVideoPrimary,
-                                            testTag = "call_swap_video_button",
-                                            onClick = { isLocalVideoPrimary = !isLocalVideoPrimary }
-                                        )
-                                    }
                                 }
                                 CallActionCircle(
                                     icon = Icons.Filled.CallEnd,
@@ -852,17 +815,6 @@ fun CallScreen(
                                     testTag = "call_end_button",
                                     onClick = { onEnd(call.id) }
                                 )
-                                if (isVideoCall) {
-                                    CallToggleCircle(
-                                        icon = if (liveState.isRecording) Icons.Filled.Stop else Icons.Filled.FiberManualRecord,
-                                        label = if (liveState.isRecording) "Stop Rec" else "Record",
-                                        active = liveState.isRecording,
-                                        activeBgColor = Color(0xFFDC2626),
-                                        activeFgColor = Color.White,
-                                        testTag = "call_record_button",
-                                        onClick = onToggleRecording
-                                    )
-                                }
                             }
                         }
                     }
@@ -1003,17 +955,21 @@ private fun WebRtcSurfaceView(
 ) {
     val context = LocalContext.current
     val mainHandler = remember { Handler(Looper.getMainLooper()) }
+    val latestAttach by rememberUpdatedState(onAttach)
+    val latestDetach by rememberUpdatedState(onDetach)
+    val latestFirstFrame by rememberUpdatedState(onFirstFrame)
+
     val renderer = remember(context, eglContext, isPip) {
         SurfaceViewRenderer(context).apply {
             setZOrderMediaOverlay(isPip)
             setScalingType(RendererCommon.ScalingType.SCALE_ASPECT_FILL)
-            setEnableHardwareScaler(true)
+            setEnableHardwareScaler(false)
             setMirror(mirror)
             init(
                 eglContext,
                 object : RendererCommon.RendererEvents {
                     override fun onFirstFrameRendered() {
-                        onFirstFrame?.let { cb -> mainHandler.post { cb() } }
+                        latestFirstFrame?.let { cb -> mainHandler.post { cb() } }
                     }
 
                     override fun onFrameResolutionChanged(
@@ -1031,9 +987,58 @@ private fun WebRtcSurfaceView(
     }
 
     DisposableEffect(renderer) {
-        onAttach(renderer)
+        latestAttach(renderer)
         onDispose {
-            onDetach(renderer)
+            latestDetach(renderer)
+            runCatching { renderer.release() }
+        }
+    }
+
+    AndroidView(
+        factory = { renderer },
+        modifier = modifier
+    )
+}
+
+/**
+ * Hardware-composited TextureView renderer for rounded PiP cards — completely eliminates
+ * SurfaceView z-order fighting and clipping stutters over the full-screen primary video.
+ */
+@Composable
+private fun WebRtcPipTextureView(
+    eglContext: EglBase.Context,
+    mirror: Boolean,
+    onAttach: (VideoSink) -> Unit,
+    onDetach: (VideoSink) -> Unit,
+    onFirstFrame: (() -> Unit)? = null,
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    val mainHandler = remember { Handler(Looper.getMainLooper()) }
+    val latestAttach by rememberUpdatedState(onAttach)
+    val latestDetach by rememberUpdatedState(onDetach)
+    val latestFirstFrame by rememberUpdatedState(onFirstFrame)
+
+    val renderer = remember(context, eglContext) {
+        WebRtcVideoTextureView(context).apply {
+            init(
+                sharedContext = eglContext,
+                mirror = mirror,
+                onFirstFrame = {
+                    latestFirstFrame?.let { cb -> mainHandler.post { cb() } }
+                }
+            )
+        }
+    }
+
+    LaunchedEffect(renderer, mirror) {
+        renderer.setMirror(mirror)
+    }
+
+    DisposableEffect(renderer) {
+        latestAttach(renderer)
+        onDispose {
+            latestDetach(renderer)
             runCatching { renderer.release() }
         }
     }

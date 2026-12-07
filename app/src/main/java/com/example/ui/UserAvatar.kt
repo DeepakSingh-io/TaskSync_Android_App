@@ -14,7 +14,9 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.CameraAlt
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -27,8 +29,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
@@ -113,13 +115,16 @@ fun UserAvatar(
 }
 
 /**
- * Full-screen viewer for inspecting a user's profile picture up close.
+ * Clean full-screen viewer for inspecting a user's profile picture.
+ * Shows only a back arrow (and optional update/remove photo icons for own profile).
  */
 @Composable
 fun FullScreenAvatarViewerDialog(
     name: String,
     subtitle: String? = null,
     avatarBase64: String?,
+    onUpdateAvatar: (() -> Unit)? = null,
+    onRemoveAvatar: (() -> Unit)? = null,
     onDismiss: () -> Unit
 ) {
     val bitmap = remember(avatarBase64) {
@@ -144,60 +149,71 @@ fun FullScreenAvatarViewerDialog(
                         .align(Alignment.Center)
                 )
             } else {
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                UserAvatar(
+                    name = name,
+                    avatarBase64 = null,
+                    size = 160.dp,
+                    containerColor = MaterialTheme.colorScheme.primaryContainer,
+                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
                     modifier = Modifier.align(Alignment.Center)
-                ) {
-                    UserAvatar(
-                        name = name,
-                        avatarBase64 = null,
-                        size = 148.dp,
-                        containerColor = MaterialTheme.colorScheme.primaryContainer,
-                        contentColor = MaterialTheme.colorScheme.onPrimaryContainer
-                    )
-                    Text(
-                        text = "No profile picture set yet",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = Color.White.copy(alpha = 0.72f)
-                    )
-                }
+                )
             }
 
             Row(
                 verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(Color.Black.copy(alpha = 0.62f))
+                    .background(Color.Black.copy(alpha = 0.45f))
                     .statusBarsPadding()
-                    .padding(horizontal = 16.dp, vertical = 12.dp)
+                    .padding(horizontal = 8.dp, vertical = 8.dp)
                     .align(Alignment.TopCenter)
             ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = name,
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        color = Color.White,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    if (!subtitle.isNullOrBlank()) {
-                        Text(
-                            text = subtitle,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = Color.White.copy(alpha = 0.75f),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                }
-                IconButton(onClick = onDismiss) {
+                IconButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.testTag("avatar_viewer_back_button")
+                ) {
                     Icon(
-                        imageVector = Icons.Filled.Close,
-                        contentDescription = "Close photo viewer",
+                        imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                        contentDescription = "Back",
                         tint = Color.White
                     )
+                }
+
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    if (onUpdateAvatar != null) {
+                        IconButton(
+                            onClick = {
+                                onDismiss()
+                                onUpdateAvatar()
+                            },
+                            modifier = Modifier.testTag("avatar_viewer_update_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.CameraAlt,
+                                contentDescription = "Update profile photo",
+                                tint = Color.White
+                            )
+                        }
+                    }
+                    if (onRemoveAvatar != null && !avatarBase64.isNullOrBlank()) {
+                        IconButton(
+                            onClick = {
+                                onRemoveAvatar()
+                                onDismiss()
+                            },
+                            modifier = Modifier.testTag("avatar_viewer_remove_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Delete,
+                                contentDescription = "Remove profile photo",
+                                tint = Color(0xFFFCA5A5)
+                            )
+                        }
+                    }
                 }
             }
         }

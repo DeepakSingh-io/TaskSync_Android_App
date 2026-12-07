@@ -10,6 +10,8 @@ import androidx.lifecycle.ProcessLifecycleOwner
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.TaskPriority
+import com.example.drive.LocalUserDataStore
+import com.example.friends.AppCallRuntime
 import com.example.friends.AssignedTaskKind
 import com.example.friends.BlockedUserRecord
 import com.example.friends.CallAudioRecorder
@@ -22,31 +24,46 @@ import com.example.friends.CallType
 import com.example.friends.CallVideoFrame
 import com.example.friends.CallVideoResolution
 import com.example.friends.ChatCryptoManager
+import com.example.friends.ChatMessageEnvelope
 import com.example.friends.ChatMessageType
+import com.example.friends.ChatReactionPreview
 import com.example.friends.ChatThreadSummary
+import com.example.friends.CommunicationPreferences
 import com.example.friends.DecryptedChatMessage
+import com.example.friends.DeviceMediaStorageSaver
 import com.example.friends.FriendRecord
 import com.example.friends.FriendRepository
 import com.example.friends.FriendRequest
 import com.example.friends.FriendStatus
 import com.example.friends.LiveCallController
 import com.example.friends.LiveCallUiState
+import com.example.friends.LocalChatHistoryStore
 import com.example.friends.MediaAttachmentHelper
+import com.example.friends.MediaShareQuality
+import com.example.friends.MessageDeliveryStatus
 import com.example.friends.OngoingCallService
+import com.example.friends.PendingChatMediaCounts
 import com.example.friends.PreparedMediaPayload
-import com.example.friends.SharedTaskItem
+import com.example.friends.ServerStorageQuotaManager
 import com.example.friends.StatusBgColor
 import com.example.friends.StatusInteraction
 import com.example.friends.StatusMediaType
+import com.example.friends.StorageLimitAlert
 import com.example.friends.UserDirectoryEntry
 import com.example.friends.UserPresence
 import com.example.friends.UserProfile
 import com.example.friends.WebRtcCallManager
+import com.example.notifications.NotificationSettingsStore
 import com.example.notifications.SocialNotificationHelper
+import com.example.settings.AppSettingsStore
+import com.example.settings.MediaDownloadPolicy
+import com.example.settings.ProfileVisibility
+import com.example.settings.VaultAutoLockTimeout
 import com.example.sync.SyncAlarmScheduler
 import com.example.ui.theme.AppThemeAccent
 import com.example.ui.theme.ThemePreferenceStore
 import com.google.firebase.Firebase
+import com.google.firebase.Timestamp
 import com.google.firebase.auth.auth
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
@@ -61,6 +78,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.retryWhen
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
@@ -73,6 +91,8 @@ import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.FileOutputStream
+import java.util.Date
 
 data class FriendsActionState(
     val profile: UserProfile? = null,
@@ -113,20 +133,33 @@ class FriendsViewModel(
     private val _chatState = MutableStateFlow(EncryptedChatUiState())
     val chatState: StateFlow<EncryptedChatUiState> = _chatState.asStateFlow()
 
+    private val _storageLimitPopup = MutableStateFlow<StorageLimitAlert?>(null)
+    val storageLimitPopup: StateFlow<StorageLimitAlert?> = _storageLimitPopup.asStateFlow()
+
+    fun dismissStorageLimitPopup() {
+        _storageLimitPopup.value = null
+    }
+
     private var chatCollectJob: Job? = null
     private var presenceHeartbeatJob: Job? = null
     @Volatile
     private var isAppInForeground: Boolean = true
 
-    // Notification deduplication trackers
+    // Notification deduplication trackers (seeded from persistent SharedPreferences)
     private var initializedChatSummaries = false
-    private val lastNotifiedSummaryTimestamp = mutableMapOf<String, Long>()
+    private val lastNotifiedSummaryTimestamp = NotificationSettingsStore
+        .loadLastNotifiedChatTimestamps(appContext, currentUserId)
     private var lastNotifiedCallId: String? = null
 
     private val _accountExpiredDeleted = MutableStateFlow(false)
     val accountExpiredDeleted: StateFlow<Boolean> = _accountExpiredDeleted.asStateFlow()
 
     val friends: StateFlow<List<FriendRecord>> = repository.observeFriends(currentUserId)
+        .retryWhen { err, attempt ->
+            handleStreamError(err, "friends")
+            delay(((attempt.coerceAtMost(4) + 1) * 2_000L))
+            true
+        }
         .catch { err -> handleStreamError(err, "friends"); emit(emptyList()) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
 
@@ -135,6 +168,11 @@ class FriendsViewModel(
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
 
     val presences: StateFlow<Map<String, UserPresence>> = repository.observePresences(currentUserId)
+        .retryWhen { err, attempt ->
+            handleStreamError(err, "presences")
+            delay(((attempt.coerceAtMost(4) + 1) * 2_000L))
+            true
+        }
         .catch { err -> handleStreamError(err, "presences"); emit(emptyMap()) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyMap())
 
@@ -143,25 +181,67 @@ class FriendsViewModel(
         .catch { err -> handleStreamError(err, "chatSummaries"); emit(emptyMap()) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyMap())
 
-    val chatReadMarkers: StateFlow<Map<String, Long>> = repository.observeChatReadMarkers(currentUserId)
+    private val chatReadPrefs = appContext.getSharedPreferences("chat_read_markers_prefs", Context.MODE_PRIVATE)
+    private val _localChatReadMarkers = MutableStateFlow<Map<String, Long>>(loadLocalChatReadMarkers())
+
+    private fun loadLocalChatReadMarkers(): Map<String, Long> {
+        val prefix = "read_${currentUserId}_"
+        return chatReadPrefs.all.mapNotNull { (k, v) ->
+            if (k.startsWith(prefix) && v is Long) {
+                k.removePrefix(prefix) to v
+            } else {
+                null
+            }
+        }.toMap()
+    }
+
+    private fun recordLocalChatRead(chatId: String, timestampMillis: Long) {
+        val prev = _localChatReadMarkers.value[chatId] ?: 0L
+        if (timestampMillis <= prev) return
+        chatReadPrefs.edit().putLong("read_${currentUserId}_$chatId", timestampMillis).apply()
+        _localChatReadMarkers.update { it + (chatId to timestampMillis) }
+    }
+
+    private val serverChatReadMarkers: StateFlow<Map<String, Long>?> = repository.observeChatReadMarkers(currentUserId)
+        .map<Map<String, Long>, Map<String, Long>?> { markers ->
+            markers.forEach { (chatId, ts) -> recordLocalChatRead(chatId, ts) }
+            markers
+        }
+        .retryWhen { err, attempt ->
+            handleStreamError(err, "chatReadMarkers")
+            delay(((attempt.coerceAtMost(4) + 1) * 2_000L))
+            true
+        }
         .catch { err -> handleStreamError(err, "chatReadMarkers"); emit(emptyMap()) }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyMap())
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), null)
+
+    private val _lastMessagePreviews = MutableStateFlow<Map<String, String>>(emptyMap())
+    val lastMessagePreviews: StateFlow<Map<String, String>> = _lastMessagePreviews.asStateFlow()
+    private val _lastReactionPreviews = MutableStateFlow<Map<String, ChatReactionPreview>>(emptyMap())
+    val lastReactionPreviews: StateFlow<Map<String, ChatReactionPreview>> = _lastReactionPreviews.asStateFlow()
+    private val lastPreviewTimestampCache = mutableMapOf<String, Long>()
+    private val peerPublicKeyCache = mutableMapOf<String, String>()
+    private val _myPublicKeyReady = MutableStateFlow<String?>(null)
 
     /**
      * Distinct friend UIDs that currently have unread messages addressed to this user.
+     * Waits for initial read-marker hydration and merges persisted local markers so
+     * already-read chats never briefly flash as unread on app open.
      */
     val unreadFriendUids: StateFlow<Set<String>> = combine(
         friends,
         chatSummaries,
-        chatReadMarkers,
+        serverChatReadMarkers,
+        _localChatReadMarkers,
         _chatState
-    ) { friendList, summaries, readMarkers, activeChat ->
+    ) { friendList, summaries, serverMarkers, localMarkers, activeChat ->
+        if (serverMarkers == null) return@combine emptySet()
         val openFriendUid = activeChat.friend?.friendUid
         friendList.mapNotNull { friend ->
             if (friend.friendUid == openFriendUid) return@mapNotNull null
             val chatId = ChatCryptoManager.computeChatId(currentUserId, friend.friendUid)
             val summary = summaries[chatId] ?: return@mapNotNull null
-            val lastRead = readMarkers[chatId] ?: 0L
+            val lastRead = maxOf(serverMarkers[chatId] ?: 0L, localMarkers[chatId] ?: 0L)
             val isUnread = summary.lastMessageSenderUid.isNotBlank() &&
                 summary.lastMessageSenderUid != currentUserId &&
                 summary.lastMessageAtMillis > lastRead
@@ -181,15 +261,12 @@ class FriendsViewModel(
         .catch { err -> handleStreamError(err, "outgoingRequests"); emit(emptyList()) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
 
-    val sharedItems: StateFlow<List<SharedTaskItem>> = repository.observeIncomingSharedItems(currentUserId)
-        .catch { err -> handleStreamError(err, "sharedItems"); emit(emptyList()) }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
-
-    val outgoingSharedItems: StateFlow<List<SharedTaskItem>> = repository.observeOutgoingSharedItems(currentUserId)
-        .catch { err -> handleStreamError(err, "outgoingSharedItems"); emit(emptyList()) }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
-
     val statuses: StateFlow<List<FriendStatus>> = repository.observeStatuses(currentUserId)
+        .retryWhen { err, attempt ->
+            handleStreamError(err, "statuses")
+            delay(((attempt.coerceAtMost(4) + 1) * 2_000L))
+            true
+        }
         .catch { err -> handleStreamError(err, "statuses"); emit(emptyList()) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
 
@@ -257,83 +334,214 @@ class FriendsViewModel(
         result.toSet()
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptySet())
 
-    // Optimistically tracks call IDs cut/declined by the user so the Call UI closes immediately
-    private val dismissedCallIds = MutableStateFlow<Set<String>>(emptySet())
-
     private val _callRecordings = MutableStateFlow<List<CallRecordingItem>>(emptyList())
     val callRecordings: StateFlow<List<CallRecordingItem>> = _callRecordings.asStateFlow()
-
-    val calls: StateFlow<List<CallSession>> = repository.observeCalls(currentUserId)
-        .catch { err -> handleStreamError(err, "calls"); emit(emptyList()) }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
-
-    val activeOrIncomingCall: StateFlow<CallSession?> = combine(calls, dismissedCallIds) { list, dismissed ->
-        val cutoffMillis = System.currentTimeMillis() - 10L * 60L * 1000L
-        list.firstOrNull { session ->
-            session.isLive &&
-                session.id !in dismissed &&
-                (session.createdAt == null || session.createdAtMillis >= cutoffMillis)
-        }
-    }.stateIn(viewModelScope, SharingStarted.Eagerly, null)
 
     private val _callVideoResolution = MutableStateFlow(CallSettingsStore.loadVideoResolution(appContext))
     val callVideoResolution: StateFlow<CallVideoResolution> = _callVideoResolution.asStateFlow()
 
-    private val callController = LiveCallController(
-        appContext = appContext,
-        scope = viewModelScope,
-        currentUserId = currentUserId,
-        getPreferredVideoResolution = { _callVideoResolution.value },
-        observeSignals = ::observeCallSignals,
-        sendOffer = ::sendCallOffer,
-        sendAnswer = ::sendCallAnswer,
-        sendIceCandidate = ::sendCallIceCandidate,
-        observeVideoFrames = ::observeCallVideoFrames,
-        publishVideoFrame = { callId, peerUid, frameB64, resolution, cameraEnabled, seq ->
-            repository.publishCallVideoFrame(
-                callId = callId,
-                peerUid = peerUid,
-                frameBase64 = frameB64,
-                resolution = resolution,
-                cameraEnabled = cameraEnabled,
-                seq = seq
-            )
-        },
-        clearVideoFrame = { callId ->
-            repository.clearCallVideoFrame(callId)
-        },
-        onRecordingSaved = { refreshCallRecordings() },
-        onFeedback = { msg -> _actionState.update { it.copy(message = msg, error = null) } }
+    private val _communicationPreferences = MutableStateFlow(
+        CallSettingsStore.loadCommunicationPreferences(appContext)
     )
+    val communicationPreferences: StateFlow<CommunicationPreferences> =
+        _communicationPreferences.asStateFlow()
 
-    val liveCallState: StateFlow<LiveCallUiState> = callController.uiState
-    val activeWebRtcManager: StateFlow<WebRtcCallManager?> = callController.webRtcManager
+    val calls: StateFlow<List<CallSession>> = AppCallRuntime.calls
+    val activeOrIncomingCall: StateFlow<CallSession?> = AppCallRuntime.activeOrIncomingCall
+    val liveCallState: StateFlow<LiveCallUiState> = AppCallRuntime.liveCallState
+    val activeWebRtcManager: StateFlow<WebRtcCallManager?> = AppCallRuntime.activeWebRtcManager
 
     init {
         SocialNotificationHelper.ensureChannels(appContext)
+        AppCallRuntime.ensureBound(
+            context = appContext,
+            userId = currentUserId,
+            getPreferredVideoResolution = { _callVideoResolution.value },
+            onRecordingSaved = { refreshCallRecordings() },
+            onFeedback = { msg -> _actionState.update { it.copy(message = msg, error = null) } }
+        )
         ProcessLifecycleOwner.get().lifecycle.addObserver(this)
         ensureProfile()
+        startCallMediaSettingsObserver()
+        startAccountPreferencesObserver()
+        startAcceptedOutgoingRequestsObserver()
         startPresenceEngine()
         startNotificationObservers()
+        startLastMessagePreviewObserver()
         refreshCallRecordings()
+    }
 
-        // Drive persistent WebRTC call engine from active call state so calls survive
-        // tab switches, minimization, and backgrounding.
+    private fun startCallMediaSettingsObserver() {
         viewModelScope.launch {
-            activeOrIncomingCall.collect { liveCall ->
-                callController.syncCallSession(liveCall)
-            }
+            var migratedLocalOnce = false
+            repository.observeCallMediaSettings(currentUserId)
+                .retryWhen { err, attempt ->
+                    handleStreamError(err, "callMediaSettings")
+                    delay(((attempt.coerceAtMost(4) + 1) * 2_000L))
+                    true
+                }
+                .catch { err -> handleStreamError(err, "callMediaSettings") }
+                .collect { remote ->
+                    if (remote == null) {
+                        if (!migratedLocalOnce) {
+                            migratedLocalOnce = true
+                            val curApp = AppSettingsStore.settingsFlow.value
+                            persistCallMediaSettingsToServer(
+                                videoResolution = _callVideoResolution.value,
+                                communicationPreferences = _communicationPreferences.value,
+                                callLowDataMode = curApp.callLowDataMode,
+                                autoDownloadWifi = curApp.autoDownloadWifi,
+                                autoDownloadMobile = curApp.autoDownloadMobile
+                            )
+                        }
+                        return@collect
+                    }
+                    migratedLocalOnce = true
+                    val remoteRes = CallVideoResolution.fromRaw(remote.videoResolution)
+                    val remoteComm = CommunicationPreferences(
+                        noiseCancellationDefault = remote.noiseCancellationDefault,
+                        startAudioOnSpeaker = remote.startAudioOnSpeaker,
+                        allowIncomingCalls = remote.allowIncomingCalls,
+                        vibrateOnIncomingCall = remote.vibrateOnIncomingCall,
+                        silenceUnknownCallers = remote.silenceUnknownCallers,
+                        mediaShareQuality = MediaShareQuality.fromRaw(remote.mediaShareQuality),
+                        autoCompressVideos = remote.autoCompressVideos,
+                        preserveOriginalFilenames = remote.preserveOriginalFilenames
+                    )
+                    if (_callVideoResolution.value != remoteRes) {
+                        _callVideoResolution.value = remoteRes
+                        CallSettingsStore.saveVideoResolution(appContext, remoteRes)
+                        AppCallRuntime.updateVideoResolution(remoteRes)
+                    }
+                    if (_communicationPreferences.value != remoteComm) {
+                        _communicationPreferences.value = remoteComm
+                        CallSettingsStore.saveCommunicationPreferences(appContext, remoteComm)
+                    }
+                    val remoteWifi = MediaDownloadPolicy.fromRaw(remote.autoDownloadWifi)
+                    val remoteMobile = MediaDownloadPolicy.fromRaw(remote.autoDownloadMobile)
+                    val curApp = AppSettingsStore.settingsFlow.value
+                    if (
+                        curApp.callLowDataMode != remote.callLowDataMode ||
+                        curApp.autoDownloadWifi != remoteWifi ||
+                        curApp.autoDownloadMobile != remoteMobile
+                    ) {
+                        AppSettingsStore.update(appContext) { cur ->
+                            cur.copy(
+                                callLowDataMode = remote.callLowDataMode,
+                                autoDownloadWifi = remoteWifi,
+                                autoDownloadMobile = remoteMobile
+                            )
+                        }
+                    }
+                }
         }
+    }
 
-        // Wire notification "Cut Call" action directly into instant call teardown
-        OngoingCallService.onEndCallRequested = { requestedCallId ->
-            val targetId = requestedCallId?.takeIf { it.isNotBlank() }
-                ?: activeOrIncomingCall.value?.id
-            if (!targetId.isNullOrBlank()) {
-                endCall(targetId)
-            } else {
-                callController.tearDownImmediately()
-            }
+    private fun persistCallMediaSettingsToServer(
+        videoResolution: CallVideoResolution,
+        communicationPreferences: CommunicationPreferences,
+        callLowDataMode: Boolean,
+        autoDownloadWifi: MediaDownloadPolicy,
+        autoDownloadMobile: MediaDownloadPolicy
+    ) {
+        viewModelScope.launch {
+            repository.saveCallMediaSettings(
+                videoResolution = videoResolution,
+                communicationPreferences = communicationPreferences,
+                callLowDataMode = callLowDataMode,
+                autoDownloadWifi = autoDownloadWifi.name,
+                autoDownloadMobile = autoDownloadMobile.name
+            )
+        }
+    }
+
+    private fun startAccountPreferencesObserver() {
+        viewModelScope.launch {
+            var migratedLocalOnce = false
+            repository.observeAccountPreferences(currentUserId)
+                .retryWhen { err, attempt ->
+                    handleStreamError(err, "accountPreferences")
+                    delay(((attempt.coerceAtMost(4) + 1) * 2_000L))
+                    true
+                }
+                .catch { err -> handleStreamError(err, "accountPreferences") }
+                .collect { remote ->
+                    if (remote == null) {
+                        if (!migratedLocalOnce) {
+                            migratedLocalOnce = true
+                            val curApp = AppSettingsStore.settingsFlow.value
+                            syncAccountPreferencesToServer(
+                                profileVisibility = curApp.profileVisibility,
+                                readReceiptsEnabled = curApp.readReceiptsEnabled,
+                                vaultAutoLockTimeout = curApp.vaultAutoLockTimeout
+                            )
+                        }
+                        return@collect
+                    }
+                    migratedLocalOnce = true
+                    val remoteVis = ProfileVisibility.fromRaw(remote.profileVisibility)
+                    val remoteVault = VaultAutoLockTimeout.fromRaw(remote.vaultAutoLockTimeout)
+                    val curApp = AppSettingsStore.settingsFlow.value
+                    if (
+                        curApp.profileVisibility != remoteVis ||
+                        curApp.readReceiptsEnabled != remote.readReceiptsEnabled ||
+                        curApp.vaultAutoLockTimeout != remoteVault
+                    ) {
+                        AppSettingsStore.update(appContext) { cur ->
+                            cur.copy(
+                                profileVisibility = remoteVis,
+                                readReceiptsEnabled = remote.readReceiptsEnabled,
+                                vaultAutoLockTimeout = remoteVault
+                            )
+                        }
+                    }
+                }
+        }
+    }
+
+    fun syncAccountPreferencesToServer(
+        profileVisibility: ProfileVisibility,
+        readReceiptsEnabled: Boolean,
+        vaultAutoLockTimeout: VaultAutoLockTimeout
+    ) {
+        viewModelScope.launch {
+            repository.saveAccountPreferences(
+                profileVisibility = profileVisibility.name,
+                readReceiptsEnabled = readReceiptsEnabled,
+                vaultAutoLockTimeout = vaultAutoLockTimeout.name
+            )
+        }
+    }
+
+    private fun startAcceptedOutgoingRequestsObserver() {
+        viewModelScope.launch {
+            repository.observeAcceptedOutgoingRequests(currentUserId)
+                .retryWhen { err, attempt ->
+                    handleStreamError(err, "acceptedOutgoingRequests")
+                    delay(((attempt.coerceAtMost(4) + 1) * 2_000L))
+                    true
+                }
+                .catch { err -> handleStreamError(err, "acceptedOutgoingRequests") }
+                .collect { acceptedList ->
+                    acceptedList.forEach { req ->
+                        launch {
+                            var saved = true
+                            if (req.toUid.isNotBlank() && req.toUid != currentUserId) {
+                                saved = repository.upsertFriend(
+                                    FriendRecord(
+                                        id = req.toUid,
+                                        friendUid = req.toUid,
+                                        friendHandle = req.toHandle,
+                                        friendName = req.toName.ifBlank { "Chat" }
+                                    )
+                                ).isSuccess
+                            }
+                            if (saved && req.id.isNotBlank()) {
+                                repository.cancelOrDeleteFriendRequest(req.id)
+                            }
+                        }
+                    }
+                }
         }
     }
 
@@ -356,8 +564,9 @@ class FriendsViewModel(
                 repository.publishPresence(
                     online = false,
                     showOnlineStatus = profile?.showOnlineStatus ?: true,
-                    avatarBase64 = profile?.avatarBase64,
                     displayName = profile?.displayName,
+                    handle = profile?.handle,
+                    chatPublicKey = profile?.chatPublicKey?.takeIf { it.isNotBlank() } ?: _myPublicKeyReady.value,
                     friendUids = friendUids
                 )
             }
@@ -379,6 +588,40 @@ class FriendsViewModel(
                 if (_actionState.value.profile != null) {
                     publishCurrentPresence(online = isAppInForeground)
                 }
+                // Keep all active 24-hour statuses visible to every friend (including newly added friends)
+                launch {
+                    repository.syncActiveStatusViewers(
+                        authorUid = currentUserId,
+                        friendUids = latestFriends.map { it.friendUid }
+                    )
+                }
+            }
+        }
+        // Keep peer public keys & migrated 8-digit handles automatically synced from real-time presence
+        viewModelScope.launch {
+            presences.collect { presenceMap ->
+                val currentFriends = friends.value
+                presenceMap.forEach { (uid, presence) ->
+                    if (uid == currentUserId) return@forEach
+                    val liveKey = presence.chatPublicKey?.takeIf { it.isNotBlank() }
+                    if (liveKey != null) {
+                        peerPublicKeyCache[uid] = liveKey
+                        chatCrypto.cachePeerPublicKey(uid, liveKey)
+                        val activeChat = _chatState.value
+                        if (activeChat.friend?.friendUid == uid && activeChat.peerPublicKeyB64 != liveKey) {
+                            _chatState.update { it.copy(peerPublicKeyB64 = liveKey, isLoadingKey = false) }
+                        }
+                    }
+                    val liveHandle = presence.handle?.trim()?.takeIf { it.isNotBlank() }
+                    if (liveHandle != null) {
+                        val existingFriend = currentFriends.firstOrNull { it.friendUid == uid }
+                        if (existingFriend != null && existingFriend.friendHandle != liveHandle) {
+                            launch {
+                                repository.updateFriendHandle(uid, liveHandle)
+                            }
+                        }
+                    }
+                }
             }
         }
         // Heartbeat every 30 seconds while app is in foreground so online window stays fresh
@@ -393,16 +636,248 @@ class FriendsViewModel(
         }
     }
 
+    private suspend fun resolvePeerPublicKey(friend: FriendRecord): String? {
+        val uid = friend.friendUid
+        if (uid.isBlank()) return null
+
+        // 1. Live in-memory presence (keyed by immutable UID — always current even after handle migration!)
+        presences.value[uid]?.chatPublicKey?.takeIf { it.isNotBlank() }?.let { liveKey ->
+            peerPublicKeyCache[uid] = liveKey
+            chatCrypto.cachePeerPublicKey(uid, liveKey)
+            return liveKey
+        }
+
+        // 2. In-memory session cache
+        peerPublicKeyCache[uid]?.takeIf { it.isNotBlank() }?.let { return it }
+
+        // 3. Direct UID lookup on user_presence/{friendUid} (never breaks when handle migrates!)
+        val directPresence = repository.fetchUserPresence(uid)
+        directPresence?.handle?.trim()?.takeIf { it.isNotBlank() && it != friend.friendHandle }?.let { newHandle ->
+            repository.updateFriendHandle(uid, newHandle)
+        }
+        directPresence?.chatPublicKey?.takeIf { it.isNotBlank() }?.let { key ->
+            peerPublicKeyCache[uid] = key
+            chatCrypto.cachePeerPublicKey(uid, key)
+            return key
+        }
+
+        // 4. Lookup in user_directory by handle (including ID- stripped/prefixed fallback)
+        if (friend.friendHandle.isNotBlank()) {
+            val dirEntry = repository.lookupUserByHandle(friend.friendHandle).getOrNull()
+            dirEntry?.chatPublicKey?.takeIf { it.isNotBlank() }?.let { key ->
+                peerPublicKeyCache[uid] = key
+                chatCrypto.cachePeerPublicKey(uid, key)
+                return key
+            }
+        }
+
+        // 5. Persistent on-device cache from previous sessions
+        return chatCrypto.getCachedPeerPublicKey(uid)?.also { cached ->
+            peerPublicKeyCache[uid] = cached
+        }
+    }
+
     private suspend fun publishCurrentPresence(online: Boolean) {
         val profile = _actionState.value.profile ?: return
         val friendUids = friends.value.map { it.friendUid }
+        val resolvedKey = profile.chatPublicKey?.takeIf { it.isNotBlank() }
+            ?: _myPublicKeyReady.value
         repository.publishPresence(
             online = online,
             showOnlineStatus = profile.showOnlineStatus,
-            avatarBase64 = profile.avatarBase64,
             displayName = profile.displayName,
+            handle = profile.handle,
+            chatPublicKey = resolvedKey,
             friendUids = friendUids
         )
+    }
+
+    private fun startLastMessagePreviewObserver() {
+        viewModelScope.launch {
+            combine(friends, chatSummaries) { friendList, summaries ->
+                friendList to summaries
+            }.collect { (friendList, summaries) ->
+                friendList.forEach { friend ->
+                    val chatId = ChatCryptoManager.computeChatId(currentUserId, friend.friendUid)
+
+                    // Seed preview and latest reaction activity from persistent local chat backup if not yet populated
+                    if (!_lastMessagePreviews.value.containsKey(chatId)) {
+                        val localPreview = withContext(Dispatchers.IO) {
+                            LocalChatHistoryStore.getLastMessagePreview(appContext, currentUserId, chatId)
+                        }
+                        if (!localPreview.isNullOrBlank()) {
+                            _lastMessagePreviews.update { it + (chatId to localPreview) }
+                        }
+                    }
+                    if (!_lastReactionPreviews.value.containsKey(chatId)) {
+                        val savedReaction = withContext(Dispatchers.IO) {
+                            LocalChatHistoryStore.getReactionPreview(appContext, currentUserId, chatId)
+                        }
+                        if (savedReaction != null) {
+                            _lastReactionPreviews.update { it + (chatId to savedReaction) }
+                        }
+                    }
+
+                    val summary = summaries[chatId] ?: return@forEach
+                    if (summary.lastMessageAtMillis <= 0L) return@forEach
+
+                    // Keep local delivery statuses synced with peer receipts for outside chat ticks
+                    val peerDelivered = summary.peerDeliveredAtMillis(currentUserId)
+                    val peerRead = summary.peerReadAtMillis(currentUserId)
+                    if (peerDelivered > 0L || peerRead > 0L) {
+                        launch(Dispatchers.IO) {
+                            LocalChatHistoryStore.updateDeliveryStatusesFromReceipts(
+                                context = appContext,
+                                userId = currentUserId,
+                                chatId = chatId,
+                                peerDeliveredAtMillis = peerDelivered,
+                                peerReadAtMillis = peerRead,
+                                stillPendingServerIds = emptySet()
+                            )
+                        }
+                    }
+
+                    if (lastPreviewTimestampCache[chatId] == summary.lastMessageAtMillis) {
+                        return@forEach
+                    }
+                    lastPreviewTimestampCache[chatId] = summary.lastMessageAtMillis
+
+                    // Background relay delivery: pull any pending incoming text/emoji/symbol messages
+                    // into persistent local backup, update delivered receipt, and delete them from server.
+                    launch {
+                        val pending = repository.fetchPendingMessagesForChat(chatId, currentUserId)
+                        val now = System.currentTimeMillis()
+                        val peerKey = resolvePeerPublicKey(friend)
+
+                        var maxDeliveredIncomingTs = 0L
+                        var latestTextPreview: String? = null
+
+                        for (msg in pending.sortedBy { it.createdAt?.seconds ?: 0L }) {
+                            val msgTs = (msg.createdAt?.seconds ?: (now / 1000L)) * 1000L
+                            val isDeleted = msg.deletedForEveryone ||
+                                msg.ciphertext == FriendRepository.DELETED_FOR_EVERYONE_SENTINEL
+                            val msgType = if (isDeleted) ChatMessageType.TEXT else ChatMessageType.fromRaw(msg.messageType)
+
+                            // Auto-expire undownloaded media older than 5 hours
+                            if (msgType != ChatMessageType.TEXT &&
+                                (now - msgTs) >= ServerStorageQuotaManager.CHAT_PENDING_EXPIRY_MILLIS
+                            ) {
+                                repository.deleteMessageAndChunks(chatId, msg.id, currentUserId)
+                                continue
+                            }
+
+                            if (msg.senderUid != currentUserId && !isDeleted) {
+                                // Wait for keys to finish syncing before pulling/deleting encrypted messages
+                                if (msg.encryptionMode != ChatCryptoManager.MODE_PASSPHRASE && peerKey.isNullOrBlank()) {
+                                    continue
+                                }
+                                val plain = chatCrypto.decryptMessage(
+                                    chatId = chatId,
+                                    peerPublicKeyB64 = peerKey,
+                                    ciphertextB64 = msg.ciphertext,
+                                    encryptionMode = msg.encryptionMode
+                                )
+                                val decryptedOk = !ChatCryptoManager.isDecryptionFailurePlaceholder(plain)
+                                if (!decryptedOk && msgType == ChatMessageType.TEXT) {
+                                    // NEVER delete a server message or cache an error placeholder when decryption failed!
+                                    continue
+                                }
+                                val decodedEnv = ChatMessageEnvelope.decode(plain)
+                                if (decodedEnv is ChatMessageEnvelope.Decoded.Reaction) {
+                                    val updatedReaction = withContext(Dispatchers.IO) {
+                                        LocalChatHistoryStore.updateMessageReaction(
+                                            context = appContext,
+                                            userId = currentUserId,
+                                            chatId = chatId,
+                                            targetMessageId = decodedEnv.targetMessageId,
+                                            reactorUid = msg.senderUid,
+                                            emoji = decodedEnv.emoji,
+                                            reactionTimestampMillis = maxOf(msgTs, summary.lastMessageAtMillis)
+                                        )
+                                    }
+                                    _lastReactionPreviews.update { map ->
+                                        if (updatedReaction != null) map + (chatId to updatedReaction) else map - chatId
+                                    }
+                                    repository.deleteMessageAndChunks(chatId, msg.id, currentUserId)
+                                    continue
+                                }
+                                val envMsg = decodedEnv as ChatMessageEnvelope.Decoded.Message
+                                val decMsg = DecryptedChatMessage(
+                                    id = msg.id,
+                                    chatId = chatId,
+                                    senderUid = msg.senderUid,
+                                    senderName = msg.senderName,
+                                    plaintext = envMsg.text,
+                                    encryptionMode = msg.encryptionMode,
+                                    messageType = msgType,
+                                    attachmentName = msg.attachmentName,
+                                    attachmentMimeType = msg.attachmentMimeType,
+                                    attachmentSizeBytes = msg.attachmentSizeBytes,
+                                    attachmentDurationSec = msg.attachmentDurationSec,
+                                    attachmentChunkCount = msg.attachmentChunkCount,
+                                    inlineMediaCiphertext = msg.inlineMediaCiphertext,
+                                    deletedForEveryone = false,
+                                    timestampMillis = msgTs,
+                                    isMine = false,
+                                    deliveryStatus = MessageDeliveryStatus.DELIVERED,
+                                    isForwarded = envMsg.isForwarded,
+                                    replyToId = envMsg.replyToId,
+                                    replyToSender = envMsg.replyToSender,
+                                    replyToPreview = envMsg.replyToPreview
+                                )
+                                withContext(Dispatchers.IO) {
+                                    LocalChatHistoryStore.upsertMessage(appContext, currentUserId, decMsg)
+                                }
+                                if (msgType == ChatMessageType.TEXT && decryptedOk) {
+                                    val cleaned = envMsg.text.replace(Regex("\\s+"), " ").trim()
+                                    if (cleaned.isNotEmpty()) {
+                                        latestTextPreview = cleaned
+                                    }
+                                    if (msgTs > maxDeliveredIncomingTs) maxDeliveredIncomingTs = msgTs
+                                    // Text/emoji/symbols: delete from server immediately upon verified receipt!
+                                    repository.deleteMessageAndChunks(chatId, msg.id, currentUserId)
+                                }
+                            } else if (msgType == ChatMessageType.TEXT && !isDeleted && !peerKey.isNullOrBlank()) {
+                                val plain = chatCrypto.decryptMessage(
+                                    chatId = chatId,
+                                    peerPublicKeyB64 = peerKey,
+                                    ciphertextB64 = msg.ciphertext,
+                                    encryptionMode = msg.encryptionMode
+                                )
+                                val decodedEnv = ChatMessageEnvelope.decode(plain)
+                                if (decodedEnv is ChatMessageEnvelope.Decoded.Message) {
+                                    val cleaned = decodedEnv.text.replace(Regex("\\s+"), " ").trim()
+                                    if (cleaned.isNotEmpty() && !ChatCryptoManager.isDecryptionFailurePlaceholder(cleaned)) {
+                                        latestTextPreview = cleaned
+                                    }
+                                }
+                            }
+                        }
+
+                        if (maxDeliveredIncomingTs > 0L) {
+                            repository.updateChatDeliveryAndReadReceipts(
+                                chatId = chatId,
+                                peerUid = friend.friendUid,
+                                deliveredAtMillis = maxDeliveredIncomingTs
+                            )
+                        }
+
+                        val resolvedPreview = latestTextPreview ?: withContext(Dispatchers.IO) {
+                            LocalChatHistoryStore.getLastMessagePreview(appContext, currentUserId, chatId)
+                        }
+                        if (!resolvedPreview.isNullOrBlank()) {
+                            _lastMessagePreviews.update { it + (chatId to resolvedPreview) }
+                        }
+                        val refreshedReaction = withContext(Dispatchers.IO) {
+                            LocalChatHistoryStore.getReactionPreview(appContext, currentUserId, chatId)
+                        }
+                        _lastReactionPreviews.update { map ->
+                            if (refreshedReaction != null) map + (chatId to refreshedReaction) else map - chatId
+                        }
+                    }
+                }
+            }
+        }
     }
 
     private fun startNotificationObservers() {
@@ -428,37 +903,65 @@ class FriendsViewModel(
             }
         }
 
-        // Incoming chat message notifications
+        // Incoming chat message notifications:
+        // Collect directly from Firestore (not the StateFlow with an initial emptyMap) and persist
+        // last-notified timestamps per chatId so reopening the app NEVER re-notifies old messages.
         viewModelScope.launch {
-            chatSummaries.collect { summaryMap ->
-                if (!initializedChatSummaries) {
-                    initializedChatSummaries = true
-                    summaryMap.forEach { (chatId, summary) ->
-                        lastNotifiedSummaryTimestamp[chatId] = summary.lastMessageAtMillis
-                    }
-                    return@collect
-                }
-                val openChatId = _chatState.value.chatId
-                val readMarkers = chatReadMarkers.value
-                summaryMap.forEach { (chatId, summary) ->
-                    val prevSeen = lastNotifiedSummaryTimestamp[chatId] ?: 0L
-                    if (summary.lastMessageAtMillis > prevSeen) {
-                        lastNotifiedSummaryTimestamp[chatId] = summary.lastMessageAtMillis
-                        val lastRead = readMarkers[chatId] ?: 0L
-                        val fromOther = summary.lastMessageSenderUid.isNotBlank() &&
-                            summary.lastMessageSenderUid != currentUserId
-                        val isOpenNow = chatId == openChatId && isAppInForeground
-                        if (fromOther && !isOpenNow && summary.lastMessageAtMillis > lastRead) {
-                            SocialNotificationHelper.showChatMessageNotification(
-                                context = appContext,
-                                friendUid = summary.lastMessageSenderUid,
-                                senderName = summary.lastMessageSenderName.ifBlank { "Chat" },
-                                messageType = summary.lastMessageType
+            repository.observeChatSummaries(currentUserId)
+                .catch { err -> handleStreamError(err, "chatSummaryNotifications") }
+                .collect { summaryList ->
+                    val summaryMap = summaryList.associateBy { it.chatId.ifBlank { it.id } }
+                    if (!initializedChatSummaries) {
+                        initializedChatSummaries = true
+                        var changed = false
+                        summaryMap.forEach { (chatId, summary) ->
+                            val existing = lastNotifiedSummaryTimestamp[chatId] ?: 0L
+                            if (summary.lastMessageAtMillis > existing) {
+                                lastNotifiedSummaryTimestamp[chatId] = summary.lastMessageAtMillis
+                                changed = true
+                            }
+                        }
+                        if (changed) {
+                            NotificationSettingsStore.saveLastNotifiedChatTimestamps(
+                                appContext,
+                                currentUserId,
+                                lastNotifiedSummaryTimestamp
                             )
                         }
+                        return@collect
+                    }
+                    val openChatId = _chatState.value.chatId
+                    val serverMarkers = serverChatReadMarkers.value.orEmpty()
+                    val localMarkers = _localChatReadMarkers.value
+                    var persistedUpdates: MutableMap<String, Long>? = null
+                    summaryMap.forEach { (chatId, summary) ->
+                        val prevSeen = lastNotifiedSummaryTimestamp[chatId] ?: 0L
+                        if (summary.lastMessageAtMillis > prevSeen) {
+                            lastNotifiedSummaryTimestamp[chatId] = summary.lastMessageAtMillis
+                            (persistedUpdates ?: mutableMapOf<String, Long>().also { persistedUpdates = it })[chatId] =
+                                summary.lastMessageAtMillis
+                            val lastRead = maxOf(serverMarkers[chatId] ?: 0L, localMarkers[chatId] ?: 0L)
+                            val fromOther = summary.lastMessageSenderUid.isNotBlank() &&
+                                summary.lastMessageSenderUid != currentUserId
+                            val isOpenNow = chatId == openChatId && isAppInForeground
+                            if (fromOther && !isOpenNow && summary.lastMessageAtMillis > lastRead) {
+                                SocialNotificationHelper.showChatMessageNotification(
+                                    context = appContext,
+                                    friendUid = summary.lastMessageSenderUid,
+                                    senderName = summary.lastMessageSenderName.ifBlank { "Chat" },
+                                    messageType = summary.lastMessageType
+                                )
+                            }
+                        }
+                    }
+                    persistedUpdates?.let { updates ->
+                        NotificationSettingsStore.saveLastNotifiedChatTimestamps(
+                            appContext,
+                            currentUserId,
+                            updates
+                        )
                     }
                 }
-            }
         }
     }
 
@@ -486,14 +989,18 @@ class FriendsViewModel(
                     }
                 }
             }
+            if (!myPublicKey.isNullOrBlank()) {
+                _myPublicKeyReady.value = myPublicKey
+            }
             repository.ensureUserProfile(displayNameHint, myPublicKey)
-                .onSuccess { profile ->
-                    val scheduledDeleteAt = profile.deletionScheduledAtMillis ?: 0L
+                .onSuccess { rawProfile ->
+                    val scheduledDeleteAt = rawProfile.deletionScheduledAtMillis ?: 0L
                     if (scheduledDeleteAt > 0L) {
                         val now = System.currentTimeMillis()
                         if (now >= scheduledDeleteAt) {
                             withContext(NonCancellable) {
-                                repository.permanentlyDeleteAccountData(profile.handle)
+                                LocalUserDataStore.clearAllLocalUserData(appContext, currentUserId)
+                                repository.permanentlyDeleteAccountData(rawProfile.handle)
                                 runCatching { Firebase.auth.currentUser?.delete()?.await() }
                             }
                             _actionState.update { it.copy(isLoadingProfile = false) }
@@ -501,26 +1008,69 @@ class FriendsViewModel(
                             return@onSuccess
                         } else {
                             repository.cancelScheduledAccountDeletion()
-                            profile.themeAccent?.let { accentKey ->
-                                ThemePreferenceStore.saveAccent(appContext, AppThemeAccent.fromKey(accentKey))
-                            }
-                            _actionState.update {
-                                it.copy(
-                                    profile = profile.copy(deletionScheduledAtMillis = 0L),
-                                    isLoadingProfile = false,
-                                    message = "Welcome back! Your scheduled account deletion has been cancelled."
-                                )
-                            }
-                            publishCurrentPresence(online = isAppInForeground)
-                            return@onSuccess
                         }
                     }
 
-                    profile.themeAccent?.let { accentKey ->
+                    // Attach local-only profile avatar (never stored on Firebase server)
+                    val localAvatar = withContext(Dispatchers.IO) {
+                        val existingLocal = LocalUserDataStore.loadAvatar(appContext, currentUserId)
+                        if (existingLocal != null) {
+                            existingLocal
+                        } else {
+                            val legacyServerAvatar = rawProfile.avatarBase64?.takeIf { it.isNotBlank() }
+                            if (legacyServerAvatar != null) {
+                                LocalUserDataStore.saveAvatar(appContext, currentUserId, legacyServerAvatar)
+                            }
+                            legacyServerAvatar
+                        }
+                    }
+                    // Preserve any legacy theme accent locally before purging it from server
+                    rawProfile.themeAccent?.takeIf { it.isNotBlank() }?.let { accentKey ->
                         ThemePreferenceStore.saveAccent(appContext, AppThemeAccent.fromKey(accentKey))
                     }
-                    _actionState.update { it.copy(profile = profile, isLoadingProfile = false) }
+
+                    val profile = rawProfile.copy(
+                        avatarBase64 = localAvatar,
+                        themeAccent = ThemePreferenceStore.loadAccent(appContext).name,
+                        deletionScheduledAtMillis = 0L
+                    )
+                    _actionState.update {
+                        it.copy(
+                            profile = profile,
+                            isLoadingProfile = false,
+                            message = if (scheduledDeleteAt > 0L) {
+                                "Welcome back! Your scheduled account deletion has been cancelled."
+                            } else {
+                                it.message
+                            }
+                        )
+                    }
                     publishCurrentPresence(online = isAppInForeground)
+
+                    // Seamlessly upload any legacy device-local contacts to the Firestore server
+                    // and strip legacy Drive-only fields (avatarBase64, themeAccent) from server docs.
+                    launch(Dispatchers.IO) {
+                        val legacyLocalFriends = LocalUserDataStore.getFriends(appContext, currentUserId)
+                        if (legacyLocalFriends.isNotEmpty()) {
+                            repository.upsertFriendsBatch(legacyLocalFriends)
+                                .onSuccess {
+                                    LocalUserDataStore.clearLocalFriends(appContext, currentUserId)
+                                }
+                        }
+                        repository.migrateAndPurgeDriveBackedDataFromServer(
+                            userId = currentUserId,
+                            handle = profile.handle,
+                            onLegacyAvatarFound = { legacyB64 ->
+                                if (LocalUserDataStore.loadAvatar(appContext, currentUserId).isNullOrBlank()) {
+                                    LocalUserDataStore.saveAvatar(appContext, currentUserId, legacyB64)
+                                    _actionState.update { st ->
+                                        st.copy(profile = st.profile?.copy(avatarBase64 = legacyB64))
+                                    }
+                                }
+                            }
+                        )
+                        LocalUserDataStore.markServerPurgeCompleted(appContext, currentUserId)
+                    }
                 }
                 .onFailure { err ->
                     _actionState.update {
@@ -579,7 +1129,7 @@ class FriendsViewModel(
                 }
                 .onFailure { err ->
                     _actionState.update {
-                        it.copy(error = err.localizedMessage ?: "Couldn't rename chat username")
+                        it.copy(error = err.localizedMessage ?: "Couldn't update chat nickname")
                     }
                 }
         }
@@ -587,7 +1137,7 @@ class FriendsViewModel(
 
     fun clearFriendNickname(friendUid: String) {
         viewModelScope.launch {
-            repository.clearFriendNickname(friendUid)
+            repository.renameFriend(friendUid, "")
                 .onSuccess {
                     _chatState.update { state ->
                         if (state.friend?.friendUid == friendUid) {
@@ -602,7 +1152,7 @@ class FriendsViewModel(
                 }
                 .onFailure { err ->
                     _actionState.update {
-                        it.copy(error = err.localizedMessage ?: "Couldn't reset nickname")
+                        it.copy(error = err.localizedMessage ?: "Couldn't reset chat nickname")
                     }
                 }
         }
@@ -622,26 +1172,17 @@ class FriendsViewModel(
             encodedResult
                 .onSuccess { b64 ->
                     val normalized = b64.ifBlank { null }
-                    repository.updateProfileAvatar(currentProfile.handle, normalized)
-                        .onSuccess {
-                            val updated = currentProfile.copy(avatarBase64 = normalized)
-                            _actionState.update {
-                                it.copy(
-                                    profile = updated,
-                                    isUpdatingProfile = false,
-                                    message = if (normalized == null) "Profile photo removed" else "Profile photo updated"
-                                )
-                            }
-                            publishCurrentPresence(online = isAppInForeground)
-                        }
-                        .onFailure { err ->
-                            _actionState.update {
-                                it.copy(
-                                    isUpdatingProfile = false,
-                                    error = err.localizedMessage ?: "Couldn't update profile photo"
-                                )
-                            }
-                        }
+                    withContext(Dispatchers.IO) {
+                        LocalUserDataStore.saveAvatar(appContext, currentUserId, normalized)
+                    }
+                    val updated = currentProfile.copy(avatarBase64 = normalized)
+                    _actionState.update {
+                        it.copy(
+                            profile = updated,
+                            isUpdatingProfile = false,
+                            message = if (normalized == null) "Profile photo removed" else "Profile photo updated"
+                        )
+                    }
                 }
                 .onFailure { err ->
                     _actionState.update {
@@ -674,9 +1215,6 @@ class FriendsViewModel(
         val currentProfile = _actionState.value.profile
         if (currentProfile != null) {
             _actionState.update { it.copy(profile = currentProfile.copy(themeAccent = accent.name)) }
-        }
-        viewModelScope.launch {
-            repository.updateThemeAccent(accent)
         }
     }
 
@@ -716,6 +1254,14 @@ class FriendsViewModel(
 
     fun sendRequest(target: UserDirectoryEntry) {
         val myProfile = _actionState.value.profile ?: return
+        if (friends.value.any { it.friendUid == target.uid }) {
+            _actionState.update {
+                it.copy(
+                    error = "${target.displayName.ifBlank { target.handle }} is already in your Chats."
+                )
+            }
+            return
+        }
         viewModelScope.launch {
             repository.sendFriendRequest(myProfile, target)
                 .onSuccess {
@@ -734,11 +1280,14 @@ class FriendsViewModel(
     }
 
     fun acceptRequest(request: FriendRequest) {
-        val myProfile = _actionState.value.profile ?: return
         viewModelScope.launch {
-            repository.acceptFriendRequest(request, myProfile)
+            repository.acceptFriendRequest(request)
                 .onSuccess {
                     _actionState.update { it.copy(message = "Added ${request.fromName} to Chats") }
+                    launch {
+                        val updatedUids = (friends.value.map { it.friendUid } + request.fromUid).distinct()
+                        repository.syncActiveStatusViewers(currentUserId, updatedUids)
+                    }
                 }
                 .onFailure { err ->
                     _actionState.update { it.copy(error = err.localizedMessage ?: "Couldn't accept request") }
@@ -777,6 +1326,7 @@ class FriendsViewModel(
     fun removeFriends(targets: List<FriendRecord>) {
         if (targets.isEmpty()) return
         val uids = targets.map { it.friendUid }.distinct()
+        val currentPresences = presences.value
         viewModelScope.launch {
             if (_chatState.value.friend?.friendUid in uids) {
                 closeEncryptedChat()
@@ -784,36 +1334,36 @@ class FriendsViewModel(
             repository.removeFriends(uids)
                 .onSuccess {
                     val label = if (targets.size == 1) {
-                        targets.first().resolvedDisplayName(presences.value[targets.first().friendUid])
+                        targets.first().resolvedDisplayName(currentPresences[targets.first().friendUid])
                     } else {
                         "${targets.size} chats"
                     }
                     _actionState.update { it.copy(message = "Deleted $label", error = null) }
                 }
                 .onFailure { err ->
-                    _actionState.update { it.copy(error = err.localizedMessage ?: "Couldn't delete selected chats") }
+                    _actionState.update {
+                        it.copy(error = err.localizedMessage ?: "Couldn't delete selected chats")
+                    }
                 }
         }
     }
 
     fun blockFriends(targets: List<FriendRecord>) {
         if (targets.isEmpty()) return
-        val uids = targets.map { it.friendUid }.toSet()
+        val distinctTargets = targets.distinctBy { it.friendUid }
+        val uids = distinctTargets.map { it.friendUid }.toSet()
         val currentPresences = presences.value
-        val blockPayloads = targets.distinctBy { it.friendUid }.map { friend ->
-            friend to currentPresences[friend.friendUid]?.avatarBase64
-        }
         viewModelScope.launch {
             if (_chatState.value.friend?.friendUid in uids) {
                 closeEncryptedChat()
             }
-            repository.blockUsers(blockPayloads)
+            repository.blockUsers(distinctTargets)
                 .onSuccess {
-                    val label = if (blockPayloads.size == 1) {
-                        val first = blockPayloads.first().first
+                    val label = if (distinctTargets.size == 1) {
+                        val first = distinctTargets.first()
                         first.resolvedDisplayName(currentPresences[first.friendUid])
                     } else {
-                        "${blockPayloads.size} users"
+                        "${distinctTargets.size} users"
                     }
                     _actionState.update {
                         it.copy(
@@ -848,88 +1398,6 @@ class FriendsViewModel(
         }
     }
 
-    fun shareTaskWithFriend(friend: FriendRecord, title: String, notes: String, priority: TaskPriority) {
-        assignTaskToFriend(
-            friend = friend,
-            title = title,
-            notes = notes,
-            priority = priority,
-            taskKind = AssignedTaskKind.NORMAL,
-            alarmTimeMillis = null
-        )
-    }
-
-    fun assignTaskToFriend(
-        friend: FriendRecord,
-        title: String,
-        notes: String,
-        priority: TaskPriority,
-        taskKind: AssignedTaskKind,
-        alarmTimeMillis: Long?
-    ) {
-        val myProfile = _actionState.value.profile ?: return
-        val friendLabel = friend.resolvedDisplayName(presences.value[friend.friendUid])
-        viewModelScope.launch {
-            repository.shareTaskWithFriend(
-                myProfile = myProfile,
-                friend = friend,
-                title = title,
-                notes = notes,
-                priority = priority,
-                taskKind = taskKind,
-                alarmTimeMillis = alarmTimeMillis
-            )
-                .onSuccess {
-                    val kindLabel = if (taskKind == AssignedTaskKind.ALARM) "alarm task" else "task"
-                    _actionState.update {
-                        it.copy(message = "Assigned $kindLabel \"$title\" to $friendLabel", error = null)
-                    }
-                }
-                .onFailure { err ->
-                    _actionState.update {
-                        it.copy(error = err.localizedMessage ?: "Couldn't assign task")
-                    }
-                }
-        }
-    }
-
-    fun deleteAssignedTaskForMe(item: SharedTaskItem) {
-        SyncAlarmScheduler.cancelTaskAlarm(appContext, assignedAlarmKey(item.id))
-        viewModelScope.launch {
-            repository.deleteSharedItemForMe(item.id)
-                .onSuccess {
-                    _actionState.update { it.copy(message = "Deleted for you", error = null) }
-                }
-                .onFailure { err ->
-                    _actionState.update {
-                        it.copy(error = err.localizedMessage ?: "Couldn't delete task")
-                    }
-                }
-        }
-    }
-
-    fun deleteAssignedTaskForEveryone(item: SharedTaskItem) {
-        SyncAlarmScheduler.cancelTaskAlarm(appContext, assignedAlarmKey(item.id))
-        val deleterName = _actionState.value.profile?.displayName?.takeIf { it.isNotBlank() }
-            ?: displayNameHint?.takeIf { it.isNotBlank() }
-            ?: "TaskSync User"
-        viewModelScope.launch {
-            repository.deleteSharedItemForEveryone(item.id, deleterName)
-                .onSuccess {
-                    _actionState.update { it.copy(message = "Deleted for everyone", error = null) }
-                }
-                .onFailure { err ->
-                    _actionState.update {
-                        it.copy(error = err.localizedMessage ?: "Couldn't delete task for everyone")
-                    }
-                }
-        }
-    }
-
-    fun dismissSharedItem(item: SharedTaskItem) {
-        deleteAssignedTaskForMe(item)
-    }
-
     // --- END-TO-END ENCRYPTED CHAT (TEXT + AUDIO/VIDEO/IMAGE/DOCX + FORWARD + DUAL DELETE) ---
 
     fun openEncryptedChatByUid(friendUid: String) {
@@ -942,79 +1410,306 @@ class FriendsViewModel(
     fun openEncryptedChat(friend: FriendRecord) {
         val chatId = ChatCryptoManager.computeChatId(currentUserId, friend.friendUid)
         SocialNotificationHelper.cancelChatNotification(appContext, friend.friendUid)
+        val openedAt = maxOf(
+            System.currentTimeMillis(),
+            chatSummaries.value[chatId]?.lastMessageAtMillis ?: 0L
+        )
+        val prevNotified = lastNotifiedSummaryTimestamp[chatId] ?: 0L
+        if (openedAt > prevNotified) {
+            lastNotifiedSummaryTimestamp[chatId] = openedAt
+            NotificationSettingsStore.markChatNotifiedUpTo(appContext, currentUserId, chatId, openedAt)
+        }
+        recordLocalChatRead(chatId, openedAt)
         chatCollectJob?.cancel()
+
+        // Immediately resolve best locally-known peer key & local chat backup so chat opens instantaneously (never stuck on loading!)
+        val immediateKey = presences.value[friend.friendUid]?.chatPublicKey?.takeIf { it.isNotBlank() }
+            ?: peerPublicKeyCache[friend.friendUid]?.takeIf { it.isNotBlank() }
+            ?: chatCrypto.getCachedPeerPublicKey(friend.friendUid)
+        val cachedMessages = LocalChatHistoryStore.observeChat(appContext, currentUserId, chatId).value
+
         _chatState.value = EncryptedChatUiState(
             friend = friend,
             chatId = chatId,
+            peerPublicKeyB64 = immediateKey,
             hasCustomPassphrase = chatCrypto.getCustomPassphrase(chatId).isNotEmpty(),
-            isLoadingKey = true
+            messages = cachedMessages,
+            isLoadingKey = false
         )
 
+        // Start observing live messages + local history IMMEDIATELY
+        startObservingChat(chatId, immediateKey)
+
+        // Fire-and-forget read marker + background peer key refresh (NEVER blocks chat UI!)
+        viewModelScope.launch(Dispatchers.IO) {
+            repository.markChatRead(chatId, openedAt)
+        }
         viewModelScope.launch {
-            repository.markChatRead(chatId)
-            val peerEntry = repository.lookupUserByHandle(friend.friendHandle).getOrNull()
-            val peerKey = peerEntry?.chatPublicKey?.takeIf { it.isNotBlank() }
-            _chatState.update { it.copy(peerPublicKeyB64 = peerKey, isLoadingKey = false) }
-            startObservingChat(chatId, peerKey)
+            val freshKey = resolvePeerPublicKey(friend)
+            if (!freshKey.isNullOrBlank() && _chatState.value.chatId == chatId && freshKey != _chatState.value.peerPublicKeyB64) {
+                _chatState.update { it.copy(peerPublicKeyB64 = freshKey, isLoadingKey = false) }
+                startObservingChat(chatId, freshKey)
+            }
         }
     }
 
-    private fun startObservingChat(chatId: String, peerKey: String?) {
+    private fun startObservingChat(chatId: String, initialPeerKey: String?) {
         chatCollectJob?.cancel()
+        val peerUid = _chatState.value.friend?.friendUid.orEmpty()
         chatCollectJob = viewModelScope.launch {
-            repository.observeEncryptedMessages(chatId, currentUserId)
-                .catch { err ->
-                    handleStreamError(err, "encryptedChat")
-                    _chatState.update { it.copy(error = err.localizedMessage ?: "Could not load chat") }
+            combine(
+                repository.observeEncryptedMessages(chatId, currentUserId)
+                    .catch { err ->
+                        handleStreamError(err, "encryptedChat")
+                        _chatState.update { it.copy(error = err.localizedMessage ?: "Could not load chat") }
+                        emit(emptyList())
+                    },
+                LocalChatHistoryStore.observeChat(appContext, currentUserId, chatId),
+                chatSummaries.map { it[chatId] },
+                presences.map { it[peerUid]?.chatPublicKey?.takeIf { k -> k.isNotBlank() } },
+                _myPublicKeyReady
+            ) { serverEncryptedList, localHistory, summary, livePresenceKey, _ ->
+                val resolvedPeerKey = livePresenceKey
+                    ?: _chatState.value.peerPublicKeyB64?.takeIf { it.isNotBlank() }
+                    ?: initialPeerKey?.takeIf { it.isNotBlank() }
+                    ?: peerPublicKeyCache[peerUid]?.takeIf { it.isNotBlank() }
+                    ?: chatCrypto.getCachedPeerPublicKey(peerUid)
+                if (!resolvedPeerKey.isNullOrBlank() && _chatState.value.peerPublicKeyB64 != resolvedPeerKey) {
+                    _chatState.update { it.copy(peerPublicKeyB64 = resolvedPeerKey) }
                 }
-                .collect { encryptedList ->
-                    val decrypted = encryptedList.map { msg ->
-                        val isDeleted = msg.deletedForEveryone ||
-                            msg.ciphertext == FriendRepository.DELETED_FOR_EVERYONE_SENTINEL
-                        val plaintext = if (isDeleted) {
-                            ""
-                        } else {
-                            chatCrypto.decryptMessage(
+                Triple(Triple(serverEncryptedList, localHistory, summary), resolvedPeerKey, Unit)
+            }.collect { (triple, peerKey, _) ->
+                val (encryptedList, localHistory, summary) = triple
+                val now = System.currentTimeMillis()
+                val serverIds = HashSet<String>()
+                val liveDecrypted = mutableListOf<DecryptedChatMessage>()
+                val toPersistLocally = mutableListOf<DecryptedChatMessage>()
+                val incomingTextIdsToDelete = mutableListOf<String>()
+                val expiredMediaIdsToDelete = mutableListOf<String>()
+                var latestIncomingTs = 0L
+
+                for (msg in encryptedList) {
+                    val msgTs = (msg.createdAt?.seconds ?: (now / 1000L)) * 1000L
+                    val isDeleted = msg.deletedForEveryone ||
+                        msg.ciphertext == FriendRepository.DELETED_FOR_EVERYONE_SENTINEL
+                    val msgType = if (isDeleted) ChatMessageType.TEXT else ChatMessageType.fromRaw(msg.messageType)
+
+                    // Delete undownloaded media automatically once 5 hours have elapsed
+                    if (!isDeleted && msgType != ChatMessageType.TEXT &&
+                        (now - msgTs) >= ServerStorageQuotaManager.CHAT_PENDING_EXPIRY_MILLIS
+                    ) {
+                        expiredMediaIdsToDelete.add(msg.id)
+                        continue
+                    }
+
+                    serverIds.add(msg.id)
+                    val existingLocal = localHistory.firstOrNull { it.id == msg.id }
+                    val rawPlaintext = if (isDeleted) {
+                        ""
+                    } else {
+                        chatCrypto.decryptMessage(
+                            chatId = chatId,
+                            peerPublicKeyB64 = peerKey,
+                            ciphertextB64 = msg.ciphertext,
+                            encryptionMode = msg.encryptionMode
+                        )
+                    }
+                    val decryptedFailed = !isDeleted && ChatCryptoManager.isDecryptionFailurePlaceholder(rawPlaintext)
+                    val existingHasValidPlaintext = existingLocal != null &&
+                        existingLocal.plaintext.isNotBlank() &&
+                        !ChatCryptoManager.isDecryptionFailurePlaceholder(existingLocal.plaintext)
+
+                    if (!isDeleted && !decryptedFailed) {
+                        val decodedEnv = ChatMessageEnvelope.decode(rawPlaintext)
+                        if (decodedEnv is ChatMessageEnvelope.Decoded.Reaction) {
+                            val updatedReaction = withContext(Dispatchers.IO) {
+                                LocalChatHistoryStore.updateMessageReaction(
+                                    context = appContext,
+                                    userId = currentUserId,
+                                    chatId = chatId,
+                                    targetMessageId = decodedEnv.targetMessageId,
+                                    reactorUid = msg.senderUid,
+                                    emoji = decodedEnv.emoji,
+                                    reactionTimestampMillis = maxOf(msgTs, System.currentTimeMillis())
+                                )
+                            }
+                            _lastReactionPreviews.update { map ->
+                                if (updatedReaction != null) map + (chatId to updatedReaction) else map - chatId
+                            }
+                            if (msg.senderUid != currentUserId) {
+                                incomingTextIdsToDelete.add(msg.id)
+                            }
+                            continue
+                        }
+                    }
+
+                    val decodedMsg = if (!isDeleted && !decryptedFailed) {
+                        ChatMessageEnvelope.decode(rawPlaintext) as? ChatMessageEnvelope.Decoded.Message
+                    } else {
+                        null
+                    }
+                    val plaintext = if (decryptedFailed && existingHasValidPlaintext) {
+                        existingLocal!!.plaintext
+                    } else {
+                        decodedMsg?.text ?: rawPlaintext
+                    }
+
+                    val dec = DecryptedChatMessage(
+                        id = msg.id,
+                        chatId = chatId,
+                        senderUid = msg.senderUid,
+                        senderName = msg.senderName,
+                        plaintext = plaintext,
+                        encryptionMode = msg.encryptionMode,
+                        messageType = msgType,
+                        attachmentName = msg.attachmentName,
+                        attachmentMimeType = msg.attachmentMimeType,
+                        attachmentSizeBytes = msg.attachmentSizeBytes,
+                        attachmentDurationSec = msg.attachmentDurationSec,
+                        attachmentChunkCount = msg.attachmentChunkCount,
+                        inlineMediaCiphertext = msg.inlineMediaCiphertext,
+                        deletedForEveryone = isDeleted,
+                        deletedByUid = msg.deletedByUid,
+                        deletedByName = msg.deletedByName,
+                        timestampMillis = existingLocal?.timestampMillis?.takeIf { it > 0L } ?: msgTs,
+                        isMine = msg.senderUid == currentUserId,
+                        deliveryStatus = existingLocal?.deliveryStatus ?: MessageDeliveryStatus.SENT,
+                        localFilePath = existingLocal?.localFilePath,
+                        savedToDeviceUri = existingLocal?.savedToDeviceUri,
+                        reactions = existingLocal?.reactions ?: emptyMap(),
+                        isForwarded = decodedMsg?.isForwarded ?: existingLocal?.isForwarded ?: false,
+                        replyToId = decodedMsg?.replyToId ?: existingLocal?.replyToId,
+                        replyToSender = decodedMsg?.replyToSender ?: existingLocal?.replyToSender,
+                        replyToPreview = decodedMsg?.replyToPreview ?: existingLocal?.replyToPreview
+                    )
+                    liveDecrypted.add(dec)
+                    if (!decryptedFailed || existingHasValidPlaintext) {
+                        toPersistLocally.add(dec)
+                    }
+
+                    if (!dec.isMine) {
+                        if (dec.timestampMillis > latestIncomingTs) latestIncomingTs = dec.timestampMillis
+                        // Immediately delete received text/emoji/symbol messages from server relay ONLY after successful decryption
+                        if (!isDeleted && msgType == ChatMessageType.TEXT && !decryptedFailed) {
+                            incomingTextIdsToDelete.add(msg.id)
+                        }
+                    }
+                }
+
+                if (toPersistLocally.isNotEmpty()) {
+                    withContext(Dispatchers.IO) {
+                        LocalChatHistoryStore.upsertMessages(appContext, currentUserId, chatId, toPersistLocally)
+                    }
+                }
+
+                // Merge persistent local backup with any live server relay messages (preserving live attachment refs)
+                val peerDeliveredAt = summary?.peerDeliveredAtMillis(currentUserId) ?: 0L
+                val peerReadAt = summary?.peerReadAtMillis(currentUserId) ?: 0L
+
+                val mergedMap = LinkedHashMap<String, DecryptedChatMessage>()
+                localHistory.forEach { mergedMap[it.id] = it }
+                liveDecrypted.forEach { live ->
+                    val prev = mergedMap[live.id]
+                    mergedMap[live.id] = if (prev != null) {
+                        live.copy(
+                            localFilePath = live.localFilePath ?: prev.localFilePath,
+                            savedToDeviceUri = live.savedToDeviceUri ?: prev.savedToDeviceUri,
+                            deliveryStatus = if (prev.deliveryStatus.ordinal >= live.deliveryStatus.ordinal) {
+                                prev.deliveryStatus
+                            } else {
+                                live.deliveryStatus
+                            }
+                        )
+                    } else {
+                        live
+                    }
+                }
+
+                val finalMessages = mergedMap.values.map { msg ->
+                    if (!msg.isMine) {
+                        msg
+                    } else {
+                        val computed = when {
+                            peerReadAt >= msg.timestampMillis && peerReadAt > 0L ->
+                                MessageDeliveryStatus.READ
+                            peerDeliveredAt >= msg.timestampMillis && peerDeliveredAt > 0L ->
+                                MessageDeliveryStatus.DELIVERED
+                            msg.id !in serverIds && msg.deliveryStatus == MessageDeliveryStatus.SENT ->
+                                MessageDeliveryStatus.DELIVERED
+                            else -> msg.deliveryStatus
+                        }
+                        val best = if (computed.ordinal >= msg.deliveryStatus.ordinal) computed else msg.deliveryStatus
+                        msg.copy(deliveryStatus = best)
+                    }
+                }.sortedBy { it.timestampMillis }
+
+                _chatState.update { it.copy(messages = finalMessages, error = null) }
+
+                // Persist upgraded ticks locally
+                withContext(Dispatchers.IO) {
+                    LocalChatHistoryStore.updateDeliveryStatusesFromReceipts(
+                        context = appContext,
+                        userId = currentUserId,
+                        chatId = chatId,
+                        peerDeliveredAtMillis = peerDeliveredAt,
+                        peerReadAtMillis = peerReadAt,
+                        stillPendingServerIds = serverIds
+                    )
+                }
+
+                // Purge received text messages & expired 5h media from Firestore in background
+                if (incomingTextIdsToDelete.isNotEmpty() || expiredMediaIdsToDelete.isNotEmpty()) {
+                    launch(Dispatchers.IO) {
+                        (incomingTextIdsToDelete + expiredMediaIdsToDelete).distinct().forEach { delId ->
+                            repository.deleteMessageAndChunks(chatId, delId, currentUserId)
+                        }
+                    }
+                }
+
+                val newest = finalMessages.lastOrNull()
+                if (newest != null && !newest.deletedForEveryone && newest.messageType == ChatMessageType.TEXT) {
+                    val cleaned = newest.plaintext.replace(Regex("\\s+"), " ").trim()
+                    if (cleaned.isNotEmpty() && !cleaned.startsWith("🔒 Encrypted")) {
+                        _lastMessagePreviews.update { it + (chatId to cleaned) }
+                    }
+                }
+                val activeReaction = withContext(Dispatchers.IO) {
+                    LocalChatHistoryStore.getReactionPreview(appContext, currentUserId, chatId)
+                }
+                _lastReactionPreviews.update { map ->
+                    if (activeReaction != null) map + (chatId to activeReaction) else map - chatId
+                }
+
+                if (finalMessages.isNotEmpty() && _chatState.value.chatId == chatId) {
+                    val latestTs = maxOf(
+                        System.currentTimeMillis(),
+                        finalMessages.maxOf { it.timestampMillis },
+                        summary?.lastMessageAtMillis ?: 0L
+                    )
+                    val prevNotified = lastNotifiedSummaryTimestamp[chatId] ?: 0L
+                    if (latestTs > prevNotified) {
+                        lastNotifiedSummaryTimestamp[chatId] = latestTs
+                        NotificationSettingsStore.markChatNotifiedUpTo(appContext, currentUserId, chatId, latestTs)
+                    }
+                    recordLocalChatRead(chatId, latestTs)
+                    launch(Dispatchers.IO) {
+                        repository.markChatRead(chatId, latestTs)
+                        if (peerUid.isNotBlank() && (latestIncomingTs > 0L || (summary?.lastMessageSenderUid != currentUserId && (summary?.lastMessageAtMillis ?: 0L) > 0L))) {
+                            val ackTs = maxOf(latestIncomingTs, summary?.lastMessageAtMillis ?: 0L)
+                            repository.updateChatDeliveryAndReadReceipts(
                                 chatId = chatId,
-                                peerPublicKeyB64 = peerKey,
-                                ciphertextB64 = msg.ciphertext,
-                                encryptionMode = msg.encryptionMode
+                                peerUid = peerUid,
+                                deliveredAtMillis = ackTs,
+                                readAtMillis = ackTs
                             )
                         }
-                        DecryptedChatMessage(
-                            id = msg.id,
-                            chatId = chatId,
-                            senderUid = msg.senderUid,
-                            senderName = msg.senderName,
-                            plaintext = plaintext,
-                            encryptionMode = msg.encryptionMode,
-                            messageType = if (isDeleted) ChatMessageType.TEXT else ChatMessageType.fromRaw(msg.messageType),
-                            attachmentName = msg.attachmentName,
-                            attachmentMimeType = msg.attachmentMimeType,
-                            attachmentSizeBytes = msg.attachmentSizeBytes,
-                            attachmentDurationSec = msg.attachmentDurationSec,
-                            attachmentChunkCount = msg.attachmentChunkCount,
-                            inlineMediaCiphertext = msg.inlineMediaCiphertext,
-                            deletedForEveryone = isDeleted,
-                            deletedByUid = msg.deletedByUid,
-                            deletedByName = msg.deletedByName,
-                            timestampMillis = (msg.createdAt?.seconds ?: (System.currentTimeMillis() / 1000L)) * 1000L,
-                            isMine = msg.senderUid == currentUserId
-                        )
-                    }
-                    _chatState.update { it.copy(messages = decrypted, error = null) }
-                    if (decrypted.isNotEmpty() && _chatState.value.chatId == chatId) {
-                        val latestTs = maxOf(
-                            System.currentTimeMillis(),
-                            decrypted.maxOf { it.timestampMillis }
-                        )
-                        repository.markChatRead(chatId, latestTs)
                     }
                 }
+            }
         }
     }
 
-    fun sendEncryptedMessage(plainText: String) {
+    fun sendEncryptedMessage(plainText: String, replyTo: DecryptedChatMessage? = null) {
         val clean = plainText.trim()
         if (clean.isEmpty()) return
         val myProfile = _actionState.value.profile ?: return
@@ -1023,39 +1718,378 @@ class FriendsViewModel(
 
         viewModelScope.launch {
             _chatState.update { it.copy(isSending = true, sendingProgressText = null, error = null) }
-            val encryptedResult = chatCrypto.encryptMessage(
-                chatId = state.chatId,
-                peerPublicKeyB64 = state.peerPublicKeyB64,
-                plaintext = clean
+            val segments = splitTextForFirestoreSegments(clean, maxUtf8BytesPerSegment = 450_000)
+            var failureMessage: String? = null
+            segments.forEachIndexed { idx, segment ->
+                val activeReply = if (idx == 0) replyTo else null
+                val replySenderName = activeReply?.let {
+                    if (it.isMine) myProfile.displayName.ifBlank { "You" } else it.senderName.ifBlank { friend.friendName }
+                }
+                val replyPreviewText = activeReply?.replySummaryText()
+                val encodedPlaintext = ChatMessageEnvelope.encodeMessage(
+                    text = segment,
+                    isForwarded = false,
+                    replyToId = activeReply?.id,
+                    replyToSender = replySenderName,
+                    replyToPreview = replyPreviewText
+                )
+                val encryptedResult = withContext(Dispatchers.Default) {
+                    chatCrypto.encryptMessage(
+                        chatId = state.chatId,
+                        peerPublicKeyB64 = state.peerPublicKeyB64,
+                        plaintext = encodedPlaintext
+                    )
+                }
+                if (encryptedResult.isFailure) {
+                    failureMessage = encryptedResult.exceptionOrNull()?.localizedMessage ?: "Encryption failed"
+                    return@forEachIndexed
+                }
+                val (ciphertextB64, mode) = encryptedResult.getOrThrow()
+                val sendRes = repository.sendEncryptedMessage(
+                    myProfile = myProfile,
+                    friend = friend,
+                    ciphertextB64 = ciphertextB64,
+                    encryptionMode = mode,
+                    messageType = ChatMessageType.TEXT
+                )
+                if (sendRes.isFailure) {
+                    failureMessage = sendRes.exceptionOrNull()?.localizedMessage ?: "Failed to send message"
+                    return@forEachIndexed
+                }
+                val sentMsgId = sendRes.getOrThrow()
+                val localSent = DecryptedChatMessage(
+                    id = sentMsgId,
+                    chatId = state.chatId,
+                    senderUid = currentUserId,
+                    senderName = myProfile.displayName.ifBlank { "Me" },
+                    plaintext = segment,
+                    encryptionMode = mode,
+                    messageType = ChatMessageType.TEXT,
+                    timestampMillis = System.currentTimeMillis(),
+                    isMine = true,
+                    deliveryStatus = MessageDeliveryStatus.SENT,
+                    replyToId = activeReply?.id,
+                    replyToSender = replySenderName,
+                    replyToPreview = replyPreviewText
+                )
+                withContext(Dispatchers.IO) {
+                    LocalChatHistoryStore.upsertMessage(appContext, currentUserId, localSent)
+                }
+            }
+            if (failureMessage == null) {
+                val singleLine = clean.take(160).replace(Regex("\\s+"), " ").trim()
+                if (singleLine.isNotEmpty()) {
+                    _lastMessagePreviews.update { it + (state.chatId to singleLine) }
+                }
+                _lastReactionPreviews.update { it - state.chatId }
+                _chatState.update { it.copy(isSending = false) }
+            } else {
+                _chatState.update {
+                    it.copy(
+                        isSending = false,
+                        error = failureMessage
+                    )
+                }
+            }
+        }
+    }
+
+    fun reactToMessage(messageId: String, emoji: String) {
+        val myProfile = _actionState.value.profile ?: return
+        val state = _chatState.value
+        val friend = state.friend ?: return
+        val chatId = state.chatId
+        if (chatId.isBlank() || messageId.isBlank()) return
+
+        val target = state.messages.firstOrNull { it.id == messageId } ?: return
+        if (target.deletedForEveryone) return
+        val existingEmoji = target.reactions[currentUserId]
+        val nextEmoji = if (existingEmoji == emoji) "" else emoji
+
+        // Optimistic immediate UI & local history update
+        _chatState.update { cur ->
+            cur.copy(
+                messages = cur.messages.map { m ->
+                    if (m.id == messageId) {
+                        val updatedMap = m.reactions.toMutableMap()
+                        if (nextEmoji.isEmpty()) updatedMap.remove(currentUserId) else updatedMap[currentUserId] = nextEmoji
+                        m.copy(reactions = updatedMap)
+                    } else m
+                }
             )
-            encryptedResult
-                .onSuccess { (ciphertextB64, mode) ->
+        }
+
+        viewModelScope.launch(Dispatchers.IO) {
+            val reactionTs = System.currentTimeMillis()
+            val updatedReaction = LocalChatHistoryStore.updateMessageReaction(
+                context = appContext,
+                userId = currentUserId,
+                chatId = chatId,
+                targetMessageId = messageId,
+                reactorUid = currentUserId,
+                emoji = nextEmoji,
+                reactionTimestampMillis = reactionTs
+            )
+            _lastReactionPreviews.update { map ->
+                if (updatedReaction != null) map + (chatId to updatedReaction) else map - chatId
+            }
+            val encoded = ChatMessageEnvelope.encodeReaction(messageId, nextEmoji)
+            val encResult = chatCrypto.encryptMessage(
+                chatId = chatId,
+                peerPublicKeyB64 = state.peerPublicKeyB64,
+                plaintext = encoded
+            )
+            if (encResult.isSuccess) {
+                val (cipher, mode) = encResult.getOrThrow()
+                runCatching {
                     repository.sendEncryptedMessage(
                         myProfile = myProfile,
                         friend = friend,
-                        ciphertextB64 = ciphertextB64,
+                        ciphertextB64 = cipher,
                         encryptionMode = mode,
-                        messageType = ChatMessageType.TEXT
+                        messageType = ChatMessageType.TEXT,
+                        updateChatSummary = nextEmoji.isNotEmpty()
                     )
-                        .onSuccess { _chatState.update { it.copy(isSending = false) } }
-                        .onFailure { err ->
-                            _chatState.update {
-                                it.copy(
-                                    isSending = false,
-                                    error = err.localizedMessage ?: "Failed to send message"
+                }
+            }
+        }
+    }
+
+    fun forwardMessages(
+        messages: List<DecryptedChatMessage>,
+        targetFriends: List<FriendRecord>,
+        onComplete: (String) -> Unit = {}
+    ) {
+        val myProfile = _actionState.value.profile ?: return
+        val forwardable = messages.filter { !it.deletedForEveryone }.sortedBy { it.timestampMillis }
+        if (forwardable.isEmpty() || targetFriends.isEmpty()) return
+
+        viewModelScope.launch {
+            var sentCount = 0
+            for (targetFriend in targetFriends) {
+                val targetChatId = ChatCryptoManager.computeChatId(currentUserId, targetFriend.friendUid)
+                val targetPeerKey = presences.value[targetFriend.friendUid]?.chatPublicKey
+                    ?.takeIf { it.isNotBlank() }
+                    ?: peerPublicKeyCache[targetFriend.friendUid]?.takeIf { it.isNotBlank() }
+                    ?: chatCrypto.getCachedPeerPublicKey(targetFriend.friendUid)
+                    ?: runCatching { repository.lookupUserByHandle(targetFriend.friendHandle).getOrNull()?.chatPublicKey }.getOrNull()
+
+                for (msg in forwardable) {
+                    if (msg.messageType == ChatMessageType.TEXT) {
+                        val encoded = ChatMessageEnvelope.encodeMessage(
+                            text = msg.plaintext,
+                            isForwarded = true
+                        )
+                        val encRes = withContext(Dispatchers.Default) {
+                            chatCrypto.encryptMessage(
+                                chatId = targetChatId,
+                                peerPublicKeyB64 = targetPeerKey,
+                                plaintext = encoded
+                            )
+                        }
+                        if (encRes.isSuccess) {
+                            val (cipher, mode) = encRes.getOrThrow()
+                            val sendRes = repository.sendEncryptedMessage(
+                                myProfile = myProfile,
+                                friend = targetFriend,
+                                ciphertextB64 = cipher,
+                                encryptionMode = mode,
+                                messageType = ChatMessageType.TEXT
+                            )
+                            if (sendRes.isSuccess) {
+                                val sentId = sendRes.getOrThrow()
+                                val localSent = DecryptedChatMessage(
+                                    id = sentId,
+                                    chatId = targetChatId,
+                                    senderUid = currentUserId,
+                                    senderName = myProfile.displayName.ifBlank { "Me" },
+                                    plaintext = msg.plaintext,
+                                    encryptionMode = mode,
+                                    messageType = ChatMessageType.TEXT,
+                                    timestampMillis = System.currentTimeMillis(),
+                                    isMine = true,
+                                    deliveryStatus = MessageDeliveryStatus.SENT,
+                                    isForwarded = true
                                 )
+                                withContext(Dispatchers.IO) {
+                                    LocalChatHistoryStore.upsertMessage(appContext, currentUserId, localSent)
+                                }
+                                val preview = msg.plaintext.take(160).replace(Regex("\\s+"), " ").trim()
+                                if (preview.isNotEmpty()) {
+                                    _lastMessagePreviews.update { it + (targetChatId to preview) }
+                                }
+                                _lastReactionPreviews.update { it - targetChatId }
+                                sentCount++
                             }
                         }
-                }
-                .onFailure { err ->
-                    _chatState.update {
-                        it.copy(
-                            isSending = false,
-                            error = err.localizedMessage ?: "Encryption failed"
-                        )
+                    } else {
+                        // Forward media message by resolving its decrypted local file
+                        val sourceFile = msg.localFilePath?.let(::File)?.takeIf { it.exists() }
+                            ?: decryptAttachmentToFile(msg).getOrNull()
+                        if (sourceFile != null && sourceFile.exists()) {
+                            val sourceUri = Uri.fromFile(sourceFile)
+                            val prep = withContext(Dispatchers.IO) {
+                                when (msg.messageType) {
+                                    ChatMessageType.IMAGE -> MediaAttachmentHelper.prepareImagePayload(appContext, sourceUri)
+                                    ChatMessageType.VIDEO -> MediaAttachmentHelper.prepareBinaryPayload(
+                                        context = appContext,
+                                        uri = sourceUri,
+                                        fallbackMimeType = msg.attachmentMimeType ?: "video/mp4",
+                                        extractVideoThumbnail = false,
+                                        extractAudioOrVideoDuration = true
+                                    )
+                                    ChatMessageType.AUDIO -> MediaAttachmentHelper.prepareBinaryPayload(
+                                        context = appContext,
+                                        uri = sourceUri,
+                                        fallbackMimeType = msg.attachmentMimeType ?: "audio/mp4",
+                                        extractVideoThumbnail = false,
+                                        extractAudioOrVideoDuration = true
+                                    )
+                                    else -> MediaAttachmentHelper.prepareBinaryPayload(
+                                        context = appContext,
+                                        uri = sourceUri,
+                                        fallbackMimeType = msg.attachmentMimeType ?: "application/octet-stream"
+                                    )
+                                }
+                            }
+                            if (prep.isSuccess) {
+                                val payload = prep.getOrThrow()
+                                val encodedCaption = ChatMessageEnvelope.encodeMessage(
+                                    text = msg.plaintext.ifBlank { payload.fileName },
+                                    isForwarded = true
+                                )
+                                val encText = chatCrypto.encryptMessage(targetChatId, targetPeerKey, encodedCaption)
+                                if (encText.isSuccess) {
+                                    val (textCipher, mode) = encText.getOrThrow()
+                                    val sendRes: Result<String> = if (payload.isInlineEligible) {
+                                        val inlineEnc = withContext(Dispatchers.Default) {
+                                            chatCrypto.encryptBytes(targetChatId, targetPeerKey, payload.bytes)
+                                        }
+                                        if (inlineEnc.isSuccess) {
+                                            repository.sendEncryptedMessage(
+                                                myProfile = myProfile,
+                                                friend = targetFriend,
+                                                ciphertextB64 = textCipher,
+                                                encryptionMode = mode,
+                                                messageType = msg.messageType,
+                                                attachmentName = msg.attachmentName ?: payload.fileName,
+                                                attachmentMimeType = msg.attachmentMimeType ?: payload.mimeType,
+                                                attachmentSizeBytes = payload.sizeBytes,
+                                                attachmentDurationSec = msg.attachmentDurationSec.coerceAtLeast(payload.durationSec),
+                                                inlineMediaCiphertext = inlineEnc.getOrThrow().first
+                                            )
+                                        } else {
+                                            Result.failure(inlineEnc.exceptionOrNull() ?: IllegalStateException("Encrypt failed"))
+                                        }
+                                    } else {
+                                        val expectedChunks = MediaAttachmentHelper.calculateChunkCount(payload.sizeBytes)
+                                        repository.sendEncryptedMessageStreaming(
+                                            myProfile = myProfile,
+                                            friend = targetFriend,
+                                            ciphertextB64 = textCipher,
+                                            encryptionMode = mode,
+                                            messageType = msg.messageType,
+                                            attachmentName = msg.attachmentName ?: payload.fileName,
+                                            attachmentMimeType = msg.attachmentMimeType ?: payload.mimeType,
+                                            attachmentSizeBytes = payload.sizeBytes,
+                                            attachmentDurationSec = msg.attachmentDurationSec.coerceAtLeast(payload.durationSec),
+                                            expectedChunkCount = expectedChunks
+                                        ) { uploadChunk ->
+                                            var count = 0
+                                            MediaAttachmentHelper.forEachRawChunk(payload) { idx, _, rawChunk ->
+                                                val chunkCipher = withContext(Dispatchers.Default) {
+                                                    chatCrypto.encryptBytes(targetChatId, targetPeerKey, rawChunk).getOrThrow().first
+                                                }
+                                                uploadChunk(idx, chunkCipher)
+                                                count++
+                                            }
+                                            count
+                                        }
+                                    }
+                                    if (sendRes.isSuccess) {
+                                        val sentId = sendRes.getOrThrow()
+                                        val localCopy = withContext(Dispatchers.IO) {
+                                            runCatching {
+                                                val target = MediaAttachmentHelper.createPersistentMediaFileTarget(
+                                                    context = appContext,
+                                                    id = sentId,
+                                                    originalName = msg.attachmentName ?: payload.fileName,
+                                                    mimeType = msg.attachmentMimeType ?: payload.mimeType
+                                                )
+                                                sourceFile.copyTo(target, overwrite = true)
+                                                if (target.exists() && target.length() > 0L) target.absolutePath else null
+                                            }.getOrNull()
+                                        }
+                                        val localSent = DecryptedChatMessage(
+                                            id = sentId,
+                                            chatId = targetChatId,
+                                            senderUid = currentUserId,
+                                            senderName = myProfile.displayName.ifBlank { "Me" },
+                                            plaintext = msg.plaintext,
+                                            encryptionMode = mode,
+                                            messageType = msg.messageType,
+                                            attachmentName = msg.attachmentName ?: payload.fileName,
+                                            attachmentMimeType = msg.attachmentMimeType ?: payload.mimeType,
+                                            attachmentSizeBytes = payload.sizeBytes,
+                                            attachmentDurationSec = msg.attachmentDurationSec.coerceAtLeast(payload.durationSec),
+                                            timestampMillis = System.currentTimeMillis(),
+                                            isMine = true,
+                                            deliveryStatus = MessageDeliveryStatus.SENT,
+                                            localFilePath = localCopy,
+                                            isForwarded = true
+                                        )
+                                        withContext(Dispatchers.IO) {
+                                            LocalChatHistoryStore.upsertMessage(appContext, currentUserId, localSent)
+                                        }
+                                        sentCount++
+                                    }
+                                }
+                                runCatching { payload.tempFile?.delete() }
+                            }
+                        }
                     }
                 }
+            }
+            val label = if (sentCount > 0) {
+                if (targetFriends.size == 1) "Forwarded to ${targetFriends.first().friendName}"
+                else "Forwarded to ${targetFriends.size} chats"
+            } else {
+                "Couldn't forward selected messages"
+            }
+            onComplete(label)
         }
+    }
+
+    private fun splitTextForFirestoreSegments(text: String, maxUtf8BytesPerSegment: Int): List<String> {
+        if (text.toByteArray(Charsets.UTF_8).size <= maxUtf8BytesPerSegment) {
+            return listOf(text)
+        }
+        val segments = mutableListOf<String>()
+        val sb = StringBuilder()
+        var currentBytes = 0
+        var i = 0
+        while (i < text.length) {
+            val cp = text.codePointAt(i)
+            val charCount = Character.charCount(cp)
+            val cpBytes = when {
+                cp <= 0x7F -> 1
+                cp <= 0x7FF -> 2
+                cp <= 0xFFFF -> 3
+                else -> 4
+            }
+            if (currentBytes + cpBytes > maxUtf8BytesPerSegment && sb.isNotEmpty()) {
+                segments.add(sb.toString())
+                sb.setLength(0)
+                currentBytes = 0
+            }
+            sb.appendCodePoint(cp)
+            currentBytes += cpBytes
+            i += charCount
+        }
+        if (sb.isNotEmpty()) {
+            segments.add(sb.toString())
+        }
+        return segments
     }
 
     fun sendMediaAttachment(type: ChatMessageType, uri: Uri, caption: String = "") {
@@ -1104,11 +2138,19 @@ class FriendsViewModel(
                     )
                 }
                 .onFailure { err ->
+                    val errMsg = err.localizedMessage ?: "Could not read selected file"
                     _chatState.update {
                         it.copy(
                             isSending = false,
                             sendingProgressText = null,
-                            error = err.localizedMessage ?: "Could not read selected file"
+                            error = if (errMsg.contains("50 MB", ignoreCase = true)) null else errMsg
+                        )
+                    }
+                    if (errMsg.contains("50 MB", ignoreCase = true)) {
+                        _storageLimitPopup.value = ServerStorageQuotaManager.validateChatMediaUpload(
+                            type = type,
+                            sizeBytes = ServerStorageQuotaManager.MAX_CHAT_MEDIA_BYTES,
+                            pendingCounts = PendingChatMediaCounts()
                         )
                     }
                 }
@@ -1145,80 +2187,158 @@ class FriendsViewModel(
         payload: PreparedMediaPayload,
         caption: String
     ) {
-        val fallbackLabel = when (type) {
-            ChatMessageType.IMAGE -> "Photo"
-            ChatMessageType.VIDEO -> "Video"
-            ChatMessageType.AUDIO -> "Audio"
-            ChatMessageType.DOCUMENT -> payload.fileName
-            ChatMessageType.TEXT -> ""
-        }
-        val textToEncrypt = caption.trim().ifEmpty { fallbackLabel }
-
-        val encTextResult = chatCrypto.encryptMessage(chatId, peerPublicKeyB64, textToEncrypt)
-        if (encTextResult.isFailure) {
-            _chatState.update {
-                it.copy(
-                    isSending = false,
-                    sendingProgressText = null,
-                    error = encTextResult.exceptionOrNull()?.localizedMessage ?: "Encryption failed"
-                )
+        try {
+            // 1. Clean up 5h-expired pending media & verify sender relay quota (5 img / 1 doc / 1 vid, <50 MB each)
+            val allChatIds = (chatSummaries.value.keys + listOf(chatId)).distinct()
+            val pendingCounts = withContext(Dispatchers.IO) {
+                repository.cleanupExpiredAndCountPendingMedia(allChatIds, currentUserId)
             }
-            return
-        }
-        val (textCipher, mode) = encTextResult.getOrThrow()
-
-        var inlineCipher: String? = null
-        var chunkCiphers: List<String> = emptyList()
-
-        val mediaEncResult = withContext(Dispatchers.Default) {
-            runCatching {
-                if (payload.bytes.size <= MediaAttachmentHelper.MAX_INLINE_RAW_BYTES) {
-                    inlineCipher = chatCrypto.encryptBytes(chatId, peerPublicKeyB64, payload.bytes).getOrThrow().first
-                } else {
-                    val rawChunks = MediaAttachmentHelper.splitRawIntoChunks(payload.bytes)
-                    chunkCiphers = rawChunks.map { rawChunk ->
-                        chatCrypto.encryptBytes(chatId, peerPublicKeyB64, rawChunk).getOrThrow().first
-                    }
-                }
+            val quotaAlert = ServerStorageQuotaManager.validateChatMediaUpload(
+                type = type,
+                sizeBytes = payload.sizeBytes,
+                pendingCounts = pendingCounts
+            )
+            if (quotaAlert != null) {
+                _chatState.update { it.copy(isSending = false, sendingProgressText = null, error = null) }
+                _storageLimitPopup.value = quotaAlert
+                return
             }
-        }
-        if (mediaEncResult.isFailure) {
-            _chatState.update {
-                it.copy(
-                    isSending = false,
-                    sendingProgressText = null,
-                    error = mediaEncResult.exceptionOrNull()?.localizedMessage ?: "Attachment encryption failed"
-                )
-            }
-            return
-        }
 
-        _chatState.update { it.copy(sendingProgressText = "Uploading encrypted attachment…") }
-        repository.sendEncryptedMessage(
-            myProfile = myProfile,
-            friend = friend,
-            ciphertextB64 = textCipher,
-            encryptionMode = mode,
-            messageType = type,
-            attachmentName = payload.fileName,
-            attachmentMimeType = payload.mimeType,
-            attachmentSizeBytes = payload.sizeBytes,
-            attachmentDurationSec = payload.durationSec,
-            inlineMediaCiphertext = inlineCipher,
-            encryptedMediaChunks = chunkCiphers
-        )
-            .onSuccess {
-                _chatState.update { it.copy(isSending = false, sendingProgressText = null) }
+            val fallbackLabel = when (type) {
+                ChatMessageType.IMAGE -> "Photo"
+                ChatMessageType.VIDEO -> "Video"
+                ChatMessageType.AUDIO -> "Audio"
+                ChatMessageType.DOCUMENT -> payload.fileName
+                ChatMessageType.TEXT -> ""
             }
-            .onFailure { err ->
+            val textToEncrypt = caption.trim().ifEmpty { fallbackLabel }
+
+            val encTextResult = chatCrypto.encryptMessage(chatId, peerPublicKeyB64, textToEncrypt)
+            if (encTextResult.isFailure) {
                 _chatState.update {
                     it.copy(
                         isSending = false,
                         sendingProgressText = null,
-                        error = err.localizedMessage ?: "Failed to upload attachment"
+                        error = encTextResult.exceptionOrNull()?.localizedMessage ?: "Encryption failed"
                     )
                 }
+                return
             }
+            val (textCipher, mode) = encTextResult.getOrThrow()
+
+            val sendResult: Result<String> = if (payload.isInlineEligible) {
+                val inlineCipherResult = withContext(Dispatchers.Default) {
+                    chatCrypto.encryptBytes(chatId, peerPublicKeyB64, payload.bytes)
+                }
+                if (inlineCipherResult.isFailure) {
+                    _chatState.update {
+                        it.copy(
+                            isSending = false,
+                            sendingProgressText = null,
+                            error = inlineCipherResult.exceptionOrNull()?.localizedMessage ?: "Attachment encryption failed"
+                        )
+                    }
+                    return
+                }
+                _chatState.update { it.copy(sendingProgressText = "Uploading encrypted attachment…") }
+                repository.sendEncryptedMessage(
+                    myProfile = myProfile,
+                    friend = friend,
+                    ciphertextB64 = textCipher,
+                    encryptionMode = mode,
+                    messageType = type,
+                    attachmentName = payload.fileName,
+                    attachmentMimeType = payload.mimeType,
+                    attachmentSizeBytes = payload.sizeBytes,
+                    attachmentDurationSec = payload.durationSec,
+                    inlineMediaCiphertext = inlineCipherResult.getOrThrow().first
+                )
+            } else {
+                val expectedChunks = MediaAttachmentHelper.calculateChunkCount(payload.sizeBytes)
+                _chatState.update {
+                    it.copy(sendingProgressText = "Uploading encrypted file… (0/$expectedChunks)")
+                }
+                repository.sendEncryptedMessageStreaming(
+                    myProfile = myProfile,
+                    friend = friend,
+                    ciphertextB64 = textCipher,
+                    encryptionMode = mode,
+                    messageType = type,
+                    attachmentName = payload.fileName,
+                    attachmentMimeType = payload.mimeType,
+                    attachmentSizeBytes = payload.sizeBytes,
+                    attachmentDurationSec = payload.durationSec,
+                    expectedChunkCount = expectedChunks
+                ) { uploadChunk ->
+                    var count = 0
+                    MediaAttachmentHelper.forEachRawChunk(payload) { idx, total, rawChunk ->
+                        val chunkCipher = withContext(Dispatchers.Default) {
+                            chatCrypto.encryptBytes(chatId, peerPublicKeyB64, rawChunk).getOrThrow().first
+                        }
+                        uploadChunk(idx, chunkCipher)
+                        count++
+                        _chatState.update {
+                            it.copy(sendingProgressText = "Uploading encrypted file… ($count/$total)")
+                        }
+                    }
+                    count
+                }
+            }
+
+            sendResult
+                .onSuccess { sentMsgId ->
+                    // Persist a local copy on sender's device so it remains viewable after server relay cleanup
+                    val localCopyPath = withContext(Dispatchers.IO) {
+                        runCatching {
+                            val target = MediaAttachmentHelper.createPersistentMediaFileTarget(
+                                context = appContext,
+                                id = sentMsgId,
+                                originalName = payload.fileName,
+                                mimeType = payload.mimeType
+                            )
+                            val srcFile = payload.tempFile
+                            if (srcFile != null && srcFile.exists()) {
+                                srcFile.copyTo(target, overwrite = true)
+                            } else if (payload.bytes.isNotEmpty()) {
+                                FileOutputStream(target).use { it.write(payload.bytes) }
+                            }
+                            if (target.exists() && target.length() > 0L) target.absolutePath else null
+                        }.getOrNull()
+                    }
+                    val localSent = DecryptedChatMessage(
+                        id = sentMsgId,
+                        chatId = chatId,
+                        senderUid = currentUserId,
+                        senderName = myProfile.displayName.ifBlank { "Me" },
+                        plaintext = textToEncrypt,
+                        encryptionMode = mode,
+                        messageType = type,
+                        attachmentName = payload.fileName,
+                        attachmentMimeType = payload.mimeType,
+                        attachmentSizeBytes = payload.sizeBytes,
+                        attachmentDurationSec = payload.durationSec,
+                        timestampMillis = System.currentTimeMillis(),
+                        isMine = true,
+                        deliveryStatus = MessageDeliveryStatus.SENT,
+                        localFilePath = localCopyPath
+                    )
+                    withContext(Dispatchers.IO) {
+                        LocalChatHistoryStore.upsertMessage(appContext, currentUserId, localSent)
+                    }
+                    _chatState.update { it.copy(isSending = false, sendingProgressText = null) }
+                }
+                .onFailure { err ->
+                    _chatState.update {
+                        it.copy(
+                            isSending = false,
+                            sendingProgressText = null,
+                            error = err.localizedMessage ?: "Failed to upload attachment"
+                        )
+                    }
+                }
+        } finally {
+            payload.cleanupTempFile()
+        }
     }
 
     suspend fun decryptAttachmentBytes(message: DecryptedChatMessage): Result<ByteArray> {
@@ -1226,6 +2346,13 @@ class FriendsViewModel(
         val chatId = message.chatId.ifBlank { state.chatId }
         val peerKey = state.peerPublicKeyB64
         return runCatching {
+            val localPath = message.localFilePath
+            if (!localPath.isNullOrBlank()) {
+                val f = File(localPath)
+                if (f.exists() && f.length() > 0L) {
+                    return@runCatching withContext(Dispatchers.IO) { f.readBytes() }
+                }
+            }
             if (!message.inlineMediaCiphertext.isNullOrBlank()) {
                 withContext(Dispatchers.Default) {
                     chatCrypto.decryptBytes(
@@ -1237,7 +2364,7 @@ class FriendsViewModel(
                 }
             } else if (message.attachmentChunkCount > 0) {
                 val chunks = repository.loadEncryptedMessageChunks(chatId, message.id, currentUserId).getOrThrow()
-                require(chunks.isNotEmpty()) { "Attachment chunks not found." }
+                require(chunks.isNotEmpty()) { "Attachment expired or already removed from server." }
                 withContext(Dispatchers.Default) {
                     val out = ByteArrayOutputStream()
                     chunks.sortedBy { it.chunkIndex }.forEach { chunk ->
@@ -1252,22 +2379,102 @@ class FriendsViewModel(
                     out.toByteArray()
                 }
             } else {
-                error("No encrypted attachment data present.")
+                error("No attachment data available.")
             }
         }
     }
 
     suspend fun decryptAttachmentToFile(message: DecryptedChatMessage): Result<File> {
-        return decryptAttachmentBytes(message).mapCatching { bytes ->
+        val state = _chatState.value
+        val chatId = message.chatId.ifBlank { state.chatId }
+        val peerKey = state.peerPublicKeyB64
+        val peerUid = state.friend?.friendUid.orEmpty()
+        return runCatching {
+            // 1. Return already-downloaded persistent local file if present
+            val existingLocal = message.localFilePath?.let { File(it) }
+            if (existingLocal != null && existingLocal.exists() && existingLocal.length() > 0L) {
+                return@runCatching existingLocal
+            }
+
+            // 2. Decrypt from server relay into persistent local file
+            val targetFile = MediaAttachmentHelper.createPersistentMediaFileTarget(
+                context = appContext,
+                id = message.id,
+                originalName = message.attachmentName ?: "attachment",
+                mimeType = message.attachmentMimeType ?: "application/octet-stream"
+            )
+            if (!message.inlineMediaCiphertext.isNullOrBlank()) {
+                val bytes = withContext(Dispatchers.Default) {
+                    chatCrypto.decryptBytes(
+                        chatId = chatId,
+                        peerPublicKeyB64 = peerKey,
+                        ciphertextB64 = message.inlineMediaCiphertext,
+                        encryptionMode = message.encryptionMode
+                    ).getOrThrow()
+                }
+                withContext(Dispatchers.IO) {
+                    FileOutputStream(targetFile).use { it.write(bytes) }
+                }
+            } else if (message.attachmentChunkCount > 0) {
+                val chunks = repository.loadEncryptedMessageChunks(chatId, message.id, currentUserId).getOrThrow()
+                require(chunks.isNotEmpty()) { "File expired (5h limit) or already downloaded." }
+                withContext(Dispatchers.IO) {
+                    FileOutputStream(targetFile).use { out ->
+                        chunks.sortedBy { it.chunkIndex }.forEach { chunk ->
+                            val plainChunk = chatCrypto.decryptBytes(
+                                chatId = chatId,
+                                peerPublicKeyB64 = peerKey,
+                                ciphertextB64 = chunk.ciphertext,
+                                encryptionMode = message.encryptionMode
+                            ).getOrThrow()
+                            out.write(plainChunk)
+                        }
+                    }
+                }
+            } else {
+                error("File expired (5h limit) or unavailable.")
+            }
+
+            // 3. Save downloaded file visibly into device local storage (MediaStore: Pictures/Movies/Music/Downloads/MediaChat)
+            val savedMedia = DeviceMediaStorageSaver.saveToLocalDeviceStorage(
+                context = appContext,
+                sourceFile = targetFile,
+                messageType = message.messageType,
+                fileName = message.attachmentName,
+                mimeType = message.attachmentMimeType
+            ).getOrNull()
+
             withContext(Dispatchers.IO) {
-                MediaAttachmentHelper.writeTempMediaFile(
+                LocalChatHistoryStore.updateLocalMediaPaths(
                     context = appContext,
-                    id = message.id,
-                    originalName = message.attachmentName ?: "attachment",
-                    mimeType = message.attachmentMimeType ?: "application/octet-stream",
-                    bytes = bytes
+                    userId = currentUserId,
+                    chatId = chatId,
+                    messageId = message.id,
+                    localFilePath = targetFile.absolutePath,
+                    savedToDeviceUri = savedMedia?.contentUri?.toString()
                 )
             }
+
+            // 4. Once recipient downloads the file, delete the relay copy (+ chunks) from Firestore & send delivered receipt!
+            if (!message.isMine) {
+                viewModelScope.launch(Dispatchers.IO) {
+                    if (peerUid.isNotBlank()) {
+                        repository.updateChatDeliveryAndReadReceipts(
+                            chatId = chatId,
+                            peerUid = peerUid,
+                            deliveredAtMillis = message.timestampMillis,
+                            readAtMillis = message.timestampMillis
+                        )
+                    }
+                    repository.deleteMessageAndChunks(chatId, message.id, currentUserId)
+                }
+                if (savedMedia != null) {
+                    _actionState.update {
+                        it.copy(message = "Saved to ${savedMedia.displayFolder}")
+                    }
+                }
+            }
+            targetFile
         }
     }
 
@@ -1278,20 +2485,32 @@ class FriendsViewModel(
         viewModelScope.launch {
             _actionState.update { it.copy(message = "Forwarding to ${targetFriend.friendName}…", error = null) }
             val targetChatId = ChatCryptoManager.computeChatId(currentUserId, targetFriend.friendUid)
-            val peerEntry = repository.lookupUserByHandle(targetFriend.friendHandle).getOrNull()
-            val targetPeerKey = peerEntry?.chatPublicKey?.takeIf { it.isNotBlank() }
+            val targetPeerKey = resolvePeerPublicKey(targetFriend)
 
             if (message.hasAttachment) {
-                val rawBytesResult = decryptAttachmentBytes(message)
-                rawBytesResult
-                    .onSuccess { rawBytes ->
-                        val payload = PreparedMediaPayload(
-                            bytes = rawBytes,
-                            fileName = message.attachmentName ?: "forwarded_file",
-                            mimeType = message.attachmentMimeType ?: "application/octet-stream",
-                            sizeBytes = rawBytes.size.toLong(),
-                            durationSec = message.attachmentDurationSec
-                        )
+                val fileResult = decryptAttachmentToFile(message)
+                fileResult
+                    .onSuccess { decryptedFile ->
+                        val fileSize = decryptedFile.length()
+                        val payload = if (fileSize <= MediaAttachmentHelper.MAX_INLINE_RAW_BYTES) {
+                            val rawBytes = withContext(Dispatchers.IO) { decryptedFile.readBytes() }
+                            PreparedMediaPayload(
+                                bytes = rawBytes,
+                                fileName = message.attachmentName ?: "forwarded_file",
+                                mimeType = message.attachmentMimeType ?: "application/octet-stream",
+                                sizeBytes = rawBytes.size.toLong(),
+                                durationSec = message.attachmentDurationSec
+                            )
+                        } else {
+                            PreparedMediaPayload(
+                                bytes = ByteArray(0),
+                                fileName = message.attachmentName ?: "forwarded_file",
+                                mimeType = message.attachmentMimeType ?: "application/octet-stream",
+                                sizeBytes = fileSize,
+                                durationSec = message.attachmentDurationSec,
+                                tempFile = decryptedFile
+                            )
+                        }
                         val encText = chatCrypto.encryptMessage(
                             chatId = targetChatId,
                             peerPublicKeyB64 = targetPeerKey,
@@ -1304,38 +2523,52 @@ class FriendsViewModel(
                             return@onSuccess
                         }
                         val (cipherText, mode) = encText.getOrThrow()
-                        var inlineCipher: String? = null
-                        var chunkCiphers: List<String> = emptyList()
-                        val mediaEnc = withContext(Dispatchers.Default) {
-                            runCatching {
-                                if (rawBytes.size <= MediaAttachmentHelper.MAX_INLINE_RAW_BYTES) {
-                                    inlineCipher = chatCrypto.encryptBytes(targetChatId, targetPeerKey, rawBytes).getOrThrow().first
-                                } else {
-                                    chunkCiphers = MediaAttachmentHelper.splitRawIntoChunks(rawBytes).map { ch ->
-                                        chatCrypto.encryptBytes(targetChatId, targetPeerKey, ch).getOrThrow().first
+                        val sendRes = if (payload.isInlineEligible) {
+                            val inlineCipher = withContext(Dispatchers.Default) {
+                                chatCrypto.encryptBytes(targetChatId, targetPeerKey, payload.bytes)
+                            }
+                            if (inlineCipher.isFailure) {
+                                Result.failure(inlineCipher.exceptionOrNull() ?: IllegalStateException("Forward encryption failed"))
+                            } else {
+                                repository.sendEncryptedMessage(
+                                    myProfile = myProfile,
+                                    friend = targetFriend,
+                                    ciphertextB64 = cipherText,
+                                    encryptionMode = mode,
+                                    messageType = message.messageType,
+                                    attachmentName = payload.fileName,
+                                    attachmentMimeType = payload.mimeType,
+                                    attachmentSizeBytes = payload.sizeBytes,
+                                    attachmentDurationSec = payload.durationSec,
+                                    inlineMediaCiphertext = inlineCipher.getOrThrow().first
+                                )
+                            }
+                        } else {
+                            val expectedChunks = MediaAttachmentHelper.calculateChunkCount(payload.sizeBytes)
+                            repository.sendEncryptedMessageStreaming(
+                                myProfile = myProfile,
+                                friend = targetFriend,
+                                ciphertextB64 = cipherText,
+                                encryptionMode = mode,
+                                messageType = message.messageType,
+                                attachmentName = payload.fileName,
+                                attachmentMimeType = payload.mimeType,
+                                attachmentSizeBytes = payload.sizeBytes,
+                                attachmentDurationSec = payload.durationSec,
+                                expectedChunkCount = expectedChunks
+                            ) { uploadChunk ->
+                                var count = 0
+                                MediaAttachmentHelper.forEachRawChunk(payload) { idx, _, rawChunk ->
+                                    val chunkCipher = withContext(Dispatchers.Default) {
+                                        chatCrypto.encryptBytes(targetChatId, targetPeerKey, rawChunk).getOrThrow().first
                                     }
+                                    uploadChunk(idx, chunkCipher)
+                                    count++
                                 }
+                                count
                             }
                         }
-                        if (mediaEnc.isFailure) {
-                            _actionState.update {
-                                it.copy(error = mediaEnc.exceptionOrNull()?.localizedMessage ?: "Forward encryption failed")
-                            }
-                            return@onSuccess
-                        }
-                        repository.sendEncryptedMessage(
-                            myProfile = myProfile,
-                            friend = targetFriend,
-                            ciphertextB64 = cipherText,
-                            encryptionMode = mode,
-                            messageType = message.messageType,
-                            attachmentName = payload.fileName,
-                            attachmentMimeType = payload.mimeType,
-                            attachmentSizeBytes = payload.sizeBytes,
-                            attachmentDurationSec = payload.durationSec,
-                            inlineMediaCiphertext = inlineCipher,
-                            encryptedMediaChunks = chunkCiphers
-                        )
+                        sendRes
                             .onSuccess {
                                 _actionState.update {
                                     it.copy(message = "Forwarded to ${targetFriend.friendName}")
@@ -1402,15 +2635,11 @@ class FriendsViewModel(
         val distinctIds = messageIds.filter { it.isNotBlank() }.distinct()
         if (chatId.isBlank() || distinctIds.isEmpty()) return
         viewModelScope.launch {
-            var lastFailure: Throwable? = null
-            distinctIds.forEach { msgId ->
-                repository.deleteMessageForMe(chatId, msgId)
-                    .onFailure { err -> lastFailure = err }
+            withContext(Dispatchers.IO) {
+                LocalChatHistoryStore.deleteMessagesLocally(appContext, currentUserId, chatId, distinctIds.toSet())
             }
-            if (lastFailure != null) {
-                _chatState.update {
-                    it.copy(error = lastFailure?.localizedMessage ?: "Could not delete selected messages")
-                }
+            distinctIds.forEach { msgId ->
+                runCatching { repository.deleteMessageForMe(chatId, msgId) }
             }
         }
     }
@@ -1428,15 +2657,18 @@ class FriendsViewModel(
             ?: "Someone"
         if (chatId.isBlank() || distinctIds.isEmpty()) return
         viewModelScope.launch {
-            var lastFailure: Throwable? = null
             distinctIds.forEach { msgId ->
-                repository.deleteMessageForEveryone(chatId, msgId, deleterName)
-                    .onFailure { err -> lastFailure = err }
-            }
-            if (lastFailure != null) {
-                _chatState.update {
-                    it.copy(error = lastFailure?.localizedMessage ?: "Could not delete for everyone")
+                withContext(Dispatchers.IO) {
+                    LocalChatHistoryStore.markDeletedForEveryoneLocally(
+                        context = appContext,
+                        userId = currentUserId,
+                        chatId = chatId,
+                        messageId = msgId,
+                        deletedByUid = currentUserId,
+                        deletedByName = deleterName
+                    )
                 }
+                runCatching { repository.deleteMessageForEveryone(chatId, msgId, deleterName) }
             }
         }
     }
@@ -1459,144 +2691,208 @@ class FriendsViewModel(
     ) {
         val myProfile = _actionState.value.profile ?: return
         val friendUids = friends.value.map { it.friendUid }
+        val myActiveStatuses = statuses.value.filter { it.authorUid == currentUserId }
 
         viewModelScope.launch {
-            _actionState.update { it.copy(isPostingStatus = true, error = null) }
-
-            if (mediaType == StatusMediaType.TEXT) {
-                repository.postStatus(
-                    myProfile = myProfile,
-                    friendUids = friendUids,
-                    text = caption,
-                    bgColor = bgColor,
-                    moodEmoji = moodEmoji,
-                    mediaType = StatusMediaType.TEXT
-                )
-                    .onSuccess {
-                        _actionState.update {
-                            it.copy(isPostingStatus = false, message = "Status posted for 24 hours")
-                        }
-                    }
-                    .onFailure { err ->
-                        _actionState.update {
-                            it.copy(isPostingStatus = false, error = err.localizedMessage ?: "Couldn't post status")
-                        }
-                    }
+            // Check per-type status quota first (2 videos <=150MB, 4 images, 1 audio, 1 text)
+            val preCheckAlert = ServerStorageQuotaManager.validateStatusUpload(
+                mediaType = mediaType,
+                newMediaSizeBytes = preparedAudio?.sizeBytes ?: 0L,
+                myActiveStatuses = myActiveStatuses
+            )
+            if (preCheckAlert != null) {
+                _storageLimitPopup.value = preCheckAlert
                 return@launch
             }
 
-            val payloadResult = if (preparedAudio != null) {
-                Result.success(preparedAudio)
-            } else if (mediaUri != null) {
-                withContext(Dispatchers.IO) {
-                    when (mediaType) {
-                        StatusMediaType.IMAGE -> MediaAttachmentHelper.prepareImagePayload(
-                            context = appContext,
-                            uri = mediaUri,
-                            maxDimension = 1080,
-                            quality = 72
-                        )
-                        StatusMediaType.VIDEO -> MediaAttachmentHelper.prepareBinaryPayload(
-                            context = appContext,
-                            uri = mediaUri,
-                            fallbackMimeType = "video/mp4",
-                            extractVideoThumbnail = true,
-                            extractAudioOrVideoDuration = true
-                        )
-                        StatusMediaType.AUDIO -> MediaAttachmentHelper.prepareBinaryPayload(
-                            context = appContext,
-                            uri = mediaUri,
-                            fallbackMimeType = "audio/mp4",
-                            extractVideoThumbnail = false,
-                            extractAudioOrVideoDuration = true
-                        )
-                        StatusMediaType.TEXT -> error("Unexpected TEXT type")
-                    }
-                }
-            } else {
-                Result.failure(IllegalArgumentException("Please pick or record media first."))
-            }
-
-            payloadResult
-                .onSuccess { payload ->
-                    val inlineB64: String?
-                    val chunksB64: List<String>
-                    if (payload.bytes.size <= MediaAttachmentHelper.MAX_INLINE_RAW_BYTES) {
-                        inlineB64 = Base64.encodeToString(payload.bytes, Base64.NO_WRAP)
-                        chunksB64 = emptyList()
-                    } else {
-                        inlineB64 = null
-                        chunksB64 = MediaAttachmentHelper.splitRawIntoChunks(payload.bytes).map { ch ->
-                            Base64.encodeToString(ch, Base64.NO_WRAP)
-                        }
-                    }
+            _actionState.update { it.copy(isPostingStatus = true, error = null) }
+            try {
+                if (mediaType == StatusMediaType.TEXT) {
                     repository.postStatus(
                         myProfile = myProfile,
                         friendUids = friendUids,
                         text = caption,
                         bgColor = bgColor,
                         moodEmoji = moodEmoji,
-                        mediaType = mediaType,
-                        mediaMimeType = payload.mimeType,
-                        inlineMediaBase64 = inlineB64,
-                        mediaChunksBase64 = chunksB64,
-                        thumbnailBase64 = payload.thumbnailBase64,
-                        mediaDurationSec = payload.durationSec
+                        mediaType = StatusMediaType.TEXT,
+                        mediaSizeBytes = caption.toByteArray(Charsets.UTF_8).size.toLong()
                     )
                         .onSuccess {
                             _actionState.update {
-                                it.copy(isPostingStatus = false, message = "Media status posted for 24 hours")
+                                it.copy(isPostingStatus = false, message = "Status posted for 24 hours")
                             }
                         }
                         .onFailure { err ->
                             _actionState.update {
-                                it.copy(
-                                    isPostingStatus = false,
-                                    error = err.localizedMessage ?: "Couldn't post media status"
-                                )
+                                it.copy(isPostingStatus = false, error = err.localizedMessage ?: "Couldn't post status")
                             }
                         }
+                    return@launch
                 }
-                .onFailure { err ->
-                    _actionState.update {
-                        it.copy(
-                            isPostingStatus = false,
-                            error = err.localizedMessage ?: "Couldn't prepare media for status"
-                        )
+
+                val payloadResult = if (preparedAudio != null) {
+                    Result.success(preparedAudio)
+                } else if (mediaUri != null) {
+                    withContext(Dispatchers.IO) {
+                        when (mediaType) {
+                            StatusMediaType.IMAGE -> MediaAttachmentHelper.prepareImagePayload(
+                                context = appContext,
+                                uri = mediaUri,
+                                maxDimension = 1080,
+                                quality = 72
+                            )
+                            StatusMediaType.VIDEO -> MediaAttachmentHelper.prepareBinaryPayload(
+                                context = appContext,
+                                uri = mediaUri,
+                                fallbackMimeType = "video/mp4",
+                                extractVideoThumbnail = true,
+                                extractAudioOrVideoDuration = true,
+                                maxTotalBytes = ServerStorageQuotaManager.MAX_STATUS_VIDEO_COMBINED_BYTES
+                            )
+                            StatusMediaType.AUDIO -> MediaAttachmentHelper.prepareBinaryPayload(
+                                context = appContext,
+                                uri = mediaUri,
+                                fallbackMimeType = "audio/mp4",
+                                extractVideoThumbnail = false,
+                                extractAudioOrVideoDuration = true
+                            )
+                            StatusMediaType.TEXT -> error("Unexpected TEXT type")
+                        }
                     }
+                } else {
+                    Result.failure(IllegalArgumentException("Please pick or record media first."))
                 }
+
+                payloadResult
+                    .onSuccess { payload ->
+                        try {
+                            // Re-validate with exact media byte size (critical for 150 MB combined video budget!)
+                            val sizeAlert = ServerStorageQuotaManager.validateStatusUpload(
+                                mediaType = mediaType,
+                                newMediaSizeBytes = payload.sizeBytes,
+                                myActiveStatuses = myActiveStatuses
+                            )
+                            if (sizeAlert != null) {
+                                _actionState.update { it.copy(isPostingStatus = false, error = null) }
+                                _storageLimitPopup.value = sizeAlert
+                                return@onSuccess
+                            }
+
+                            val statusRes = if (payload.isInlineEligible) {
+                                val inlineB64 = withContext(Dispatchers.IO) {
+                                    Base64.encodeToString(payload.bytes, Base64.NO_WRAP)
+                                }
+                                repository.postStatus(
+                                    myProfile = myProfile,
+                                    friendUids = friendUids,
+                                    text = caption,
+                                    bgColor = bgColor,
+                                    moodEmoji = moodEmoji,
+                                    mediaType = mediaType,
+                                    mediaMimeType = payload.mimeType,
+                                    inlineMediaBase64 = inlineB64,
+                                    mediaChunksBase64 = emptyList(),
+                                    thumbnailBase64 = payload.thumbnailBase64,
+                                    mediaDurationSec = payload.durationSec,
+                                    mediaSizeBytes = payload.sizeBytes
+                                )
+                            } else {
+                                val expectedChunks = MediaAttachmentHelper.calculateChunkCount(payload.sizeBytes)
+                                repository.postStatusStreaming(
+                                    myProfile = myProfile,
+                                    friendUids = friendUids,
+                                    text = caption,
+                                    bgColor = bgColor,
+                                    moodEmoji = moodEmoji,
+                                    mediaType = mediaType,
+                                    mediaMimeType = payload.mimeType,
+                                    thumbnailBase64 = payload.thumbnailBase64,
+                                    mediaDurationSec = payload.durationSec,
+                                    mediaSizeBytes = payload.sizeBytes,
+                                    expectedChunkCount = expectedChunks
+                                ) { uploadChunk ->
+                                    var count = 0
+                                    MediaAttachmentHelper.forEachRawChunk(payload) { idx, _, rawChunk ->
+                                        val chunkB64 = Base64.encodeToString(rawChunk, Base64.NO_WRAP)
+                                        uploadChunk(idx, chunkB64)
+                                        count++
+                                    }
+                                    count
+                                }
+                            }
+                            statusRes
+                                .onSuccess {
+                                    _actionState.update {
+                                        it.copy(isPostingStatus = false, message = "Media status posted for 24 hours")
+                                    }
+                                }
+                                .onFailure { err ->
+                                    _actionState.update {
+                                        it.copy(
+                                            isPostingStatus = false,
+                                            error = err.localizedMessage ?: "Couldn't post media status"
+                                        )
+                                    }
+                                }
+                        } finally {
+                            payload.cleanupTempFile()
+                        }
+                    }
+                    .onFailure { err ->
+                        val errMsg = err.localizedMessage ?: "Couldn't prepare media for status"
+                        _actionState.update {
+                            it.copy(
+                                isPostingStatus = false,
+                                error = if (errMsg.contains("150 MB", ignoreCase = true)) null else errMsg
+                            )
+                        }
+                        if (errMsg.contains("150 MB", ignoreCase = true)) {
+                            _storageLimitPopup.value = ServerStorageQuotaManager.validateStatusUpload(
+                                mediaType = mediaType,
+                                newMediaSizeBytes = ServerStorageQuotaManager.MAX_STATUS_VIDEO_COMBINED_BYTES + 1L,
+                                myActiveStatuses = myActiveStatuses
+                            )
+                        }
+                    }
+            } finally {
+                // Guarantee the "Uploading your 24-hour status…" banner ALWAYS clears
+                _actionState.update { it.copy(isPostingStatus = false) }
+            }
         }
     }
 
     suspend fun loadStatusMediaFile(status: FriendStatus): Result<File> = runCatching {
-        val rawBytes = if (!status.mediaBase64.isNullOrBlank()) {
-            Base64.decode(status.mediaBase64, Base64.NO_WRAP)
-        } else if (status.mediaChunkCount > 0) {
-            val chunks = repository.loadStatusMediaChunks(status.id, currentUserId).getOrThrow()
-            require(chunks.isNotEmpty()) { "Status media unavailable." }
-            val out = ByteArrayOutputStream()
-            chunks.sortedBy { it.chunkIndex }.forEach { ch ->
-                out.write(Base64.decode(ch.dataBase64, Base64.NO_WRAP))
-            }
-            out.toByteArray()
-        } else {
-            error("Status media is empty.")
-        }
-
         val fallbackName = when (status.mediaTypeEnum) {
             StatusMediaType.VIDEO -> "status_video.mp4"
             StatusMediaType.AUDIO -> "status_audio.m4a"
             StatusMediaType.IMAGE -> "status_photo.jpg"
             StatusMediaType.TEXT -> "status.txt"
         }
-        withContext(Dispatchers.IO) {
-            MediaAttachmentHelper.writeTempMediaFile(
-                context = appContext,
-                id = "st_${status.id}",
-                originalName = fallbackName,
-                mimeType = status.mediaMimeType ?: "application/octet-stream",
-                bytes = rawBytes
-            )
+        val targetFile = MediaAttachmentHelper.createTempMediaFileTarget(
+            context = appContext,
+            id = "st_${status.id}",
+            originalName = fallbackName,
+            mimeType = status.mediaMimeType ?: "application/octet-stream"
+        )
+        if (!status.mediaBase64.isNullOrBlank()) {
+            val rawBytes = Base64.decode(status.mediaBase64, Base64.NO_WRAP)
+            withContext(Dispatchers.IO) {
+                FileOutputStream(targetFile).use { it.write(rawBytes) }
+            }
+            targetFile
+        } else if (status.mediaChunkCount > 0) {
+            val chunks = repository.loadStatusMediaChunks(status.id, currentUserId).getOrThrow()
+            require(chunks.isNotEmpty()) { "Status media unavailable." }
+            withContext(Dispatchers.IO) {
+                FileOutputStream(targetFile).use { out ->
+                    chunks.sortedBy { it.chunkIndex }.forEach { ch ->
+                        out.write(Base64.decode(ch.dataBase64, Base64.NO_WRAP))
+                    }
+                }
+            }
+            targetFile
+        } else {
+            error("Status media is empty.")
         }
     }
 
@@ -1609,6 +2905,50 @@ class FriendsViewModel(
                 .onFailure { err ->
                     _actionState.update { it.copy(error = err.localizedMessage ?: "Couldn't delete status") }
                 }
+        }
+    }
+
+    fun editTextStatus(
+        oldStatusId: String,
+        newCaption: String,
+        newBgColor: StatusBgColor,
+        newMoodEmoji: String
+    ) {
+        val myProfile = _actionState.value.profile ?: return
+        val trimmed = newCaption.trim()
+        if (trimmed.isEmpty()) return
+        val friendUids = friends.value.map { it.friendUid }
+
+        viewModelScope.launch {
+            _actionState.update { it.copy(isPostingStatus = true, error = null) }
+            try {
+                repository.postStatus(
+                    myProfile = myProfile,
+                    friendUids = friendUids,
+                    text = trimmed,
+                    bgColor = newBgColor,
+                    moodEmoji = newMoodEmoji,
+                    mediaType = StatusMediaType.TEXT
+                )
+                    .onSuccess {
+                        if (oldStatusId.isNotBlank()) {
+                            repository.deleteStatus(oldStatusId)
+                        }
+                        _actionState.update {
+                            it.copy(isPostingStatus = false, message = "Status updated")
+                        }
+                    }
+                    .onFailure { err ->
+                        _actionState.update {
+                            it.copy(
+                                isPostingStatus = false,
+                                error = err.localizedMessage ?: "Couldn't update status"
+                            )
+                        }
+                    }
+            } finally {
+                _actionState.update { it.copy(isPostingStatus = false) }
+            }
         }
     }
 
@@ -1689,109 +3029,51 @@ class FriendsViewModel(
     }
 
     fun acceptCall(callId: String) {
-        val answeredAt = System.currentTimeMillis()
-        SocialNotificationHelper.cancelCallNotification(appContext, callId)
-        callController.expand()
-        viewModelScope.launch {
-            repository.updateCallStatus(
-                callId = callId,
-                newStatus = CallStatus.ACTIVE,
-                answeredAtMillis = answeredAt
-            ).onFailure { err ->
-                _actionState.update { it.copy(error = err.localizedMessage ?: "Couldn't accept call") }
-            }
-        }
+        AppCallRuntime.acceptCall(callId)
     }
 
     fun declineCall(callId: String) {
-        val endedAt = System.currentTimeMillis()
-        // Optimistic immediate teardown so Cut/Decline responds instantly
-        dismissedCallIds.update { it + callId }
-        SocialNotificationHelper.cancelCallNotification(appContext, callId)
-        callController.tearDownImmediately()
-        viewModelScope.launch {
-            withContext(NonCancellable) {
-                repository.updateCallStatus(
-                    callId = callId,
-                    newStatus = CallStatus.DECLINED,
-                    endedAtMillis = endedAt
-                ).onFailure { err ->
-                    Log.w("FriendsVM", "Remote decline status update failed", err)
-                }
-            }
-        }
+        AppCallRuntime.declineCall(callId)
     }
 
     fun endCall(callId: String) {
-        val endedAt = System.currentTimeMillis()
-        val liveState = callController.uiState.value
-        val session = calls.value.firstOrNull { it.id == callId }
-        val wasConnected = session?.wasAnswered == true ||
-            session?.statusEnum == CallStatus.ACTIVE ||
-            (liveState.callId == callId && liveState.elapsedSeconds > 0)
-        val computedTalkSec = if (wasConnected) {
-            val fromController = if (liveState.callId == callId) liveState.elapsedSeconds else 0
-            val fromTimestamps = if (session != null && session.answeredAtMillis > 0L) {
-                ((endedAt - session.answeredAtMillis) / 1000L).toInt().coerceAtLeast(0)
-            } else {
-                0
-            }
-            maxOf(fromController, fromTimestamps).coerceIn(0, 86_400)
-        } else {
-            0
-        }
-        // Optimistic immediate teardown so Cut button cuts the call instantaneously
-        dismissedCallIds.update { it + callId }
-        SocialNotificationHelper.cancelCallNotification(appContext, callId)
-        callController.tearDownImmediately()
-        viewModelScope.launch {
-            withContext(NonCancellable) {
-                repository.updateCallStatus(
-                    callId = callId,
-                    newStatus = CallStatus.ENDED,
-                    endedAtMillis = endedAt,
-                    talkDurationSec = computedTalkSec
-                ).onFailure { err ->
-                    Log.w("FriendsVM", "Remote end status update failed", err)
-                }
-            }
-        }
+        AppCallRuntime.endCall(callId)
     }
 
     fun onCallPermissionsUpdated() {
-        callController.onPermissionsUpdated()
+        AppCallRuntime.onPermissionsUpdated()
     }
 
     fun minimizeCall() {
-        callController.minimize()
+        AppCallRuntime.minimize()
     }
 
     fun expandCall() {
-        callController.expand()
+        AppCallRuntime.expand()
     }
 
     fun toggleCallMute() {
-        callController.toggleMute()
+        AppCallRuntime.toggleMute()
     }
 
     fun toggleCallSpeaker() {
-        callController.toggleSpeaker()
+        AppCallRuntime.toggleSpeaker()
     }
 
     fun toggleCallCamera() {
-        callController.toggleCamera()
+        AppCallRuntime.toggleCamera()
     }
 
     fun switchCallCamera() {
-        callController.switchCamera()
+        AppCallRuntime.switchCamera()
     }
 
     fun toggleCallNoiseCancellation() {
-        callController.toggleNoiseCancellation()
+        AppCallRuntime.toggleNoiseCancellation()
     }
 
     fun toggleCallRecording() {
-        callController.toggleRecording()
+        AppCallRuntime.toggleRecording()
     }
 
     fun refreshCallRecordings() {
@@ -1829,10 +3111,62 @@ class FriendsViewModel(
     fun setCallVideoResolution(resolution: CallVideoResolution) {
         _callVideoResolution.value = resolution
         CallSettingsStore.saveVideoResolution(appContext, resolution)
-        callController.updateVideoResolution(resolution)
+        AppCallRuntime.updateVideoResolution(resolution)
+        val curApp = AppSettingsStore.settingsFlow.value
+        persistCallMediaSettingsToServer(
+            videoResolution = resolution,
+            communicationPreferences = _communicationPreferences.value,
+            callLowDataMode = curApp.callLowDataMode,
+            autoDownloadWifi = curApp.autoDownloadWifi,
+            autoDownloadMobile = curApp.autoDownloadMobile
+        )
         _actionState.update {
             it.copy(message = "Call video resolution set to ${resolution.shortLabel}", error = null)
         }
+    }
+
+    fun updateCommunicationPreferences(updated: CommunicationPreferences) {
+        _communicationPreferences.value = updated
+        CallSettingsStore.saveCommunicationPreferences(appContext, updated)
+        val curApp = AppSettingsStore.settingsFlow.value
+        persistCallMediaSettingsToServer(
+            videoResolution = _callVideoResolution.value,
+            communicationPreferences = updated,
+            callLowDataMode = curApp.callLowDataMode,
+            autoDownloadWifi = curApp.autoDownloadWifi,
+            autoDownloadMobile = curApp.autoDownloadMobile
+        )
+    }
+
+    fun syncMediaNetworkPrefsToServer(
+        callLowDataMode: Boolean,
+        autoDownloadWifi: MediaDownloadPolicy,
+        autoDownloadMobile: MediaDownloadPolicy
+    ) {
+        persistCallMediaSettingsToServer(
+            videoResolution = _callVideoResolution.value,
+            communicationPreferences = _communicationPreferences.value,
+            callLowDataMode = callLowDataMode,
+            autoDownloadWifi = autoDownloadWifi,
+            autoDownloadMobile = autoDownloadMobile
+        )
+    }
+
+    fun resetCallMediaSettingsToDefaults() {
+        val defaultRes = CallVideoResolution.AUTO
+        val defaultComm = CommunicationPreferences()
+        _callVideoResolution.value = defaultRes
+        _communicationPreferences.value = defaultComm
+        CallSettingsStore.saveVideoResolution(appContext, defaultRes)
+        CallSettingsStore.saveCommunicationPreferences(appContext, defaultComm)
+        AppCallRuntime.updateVideoResolution(defaultRes)
+        persistCallMediaSettingsToServer(
+            videoResolution = defaultRes,
+            communicationPreferences = defaultComm,
+            callLowDataMode = false,
+            autoDownloadWifi = MediaDownloadPolicy.ALL,
+            autoDownloadMobile = MediaDownloadPolicy.PHOTOS_ONLY
+        )
     }
 
     fun observeCallSignals(callId: String): Flow<List<CallSignal>> =
@@ -1917,9 +3251,14 @@ class FriendsViewModel(
         _actionState.update { it.copy(message = null, error = null) }
     }
 
+    fun releaseCallRuntimeOnSignOut() {
+        AppCallRuntime.releaseForSignOut()
+    }
+
     override fun onCleared() {
-        OngoingCallService.onEndCallRequested = null
-        callController.tearDownImmediately()
+        // Keep active calls running inside process-scoped AppCallRuntime + OngoingCallService
+        // even when MainActivity is closed or swiped away from recents!
+        AppCallRuntime.detachUiCallbacks()
         ProcessLifecycleOwner.get().lifecycle.removeObserver(this)
         presenceHeartbeatJob?.cancel()
         chatCollectJob?.cancel()

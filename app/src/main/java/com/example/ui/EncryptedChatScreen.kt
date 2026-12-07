@@ -4,20 +4,33 @@ import android.Manifest
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
+import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.media.ExifInterface
+import android.media.MediaMetadataRetriever
 import android.media.MediaPlayer
 import android.net.Uri
-import android.widget.MediaController
-import android.widget.VideoView
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -25,44 +38,60 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.Forward
+import androidx.compose.material.icons.automirrored.filled.Reply
 import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.filled.AspectRatio
 import androidx.compose.material.icons.filled.AttachFile
 import androidx.compose.material.icons.filled.Audiotrack
 import androidx.compose.material.icons.filled.Block
 import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.DeleteForever
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Description
+import androidx.compose.material.icons.filled.Done
 import androidx.compose.material.icons.filled.DoneAll
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.EnhancedEncryption
+import androidx.compose.material.icons.filled.Headphones
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.OpenInNew
 import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -81,28 +110,41 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.unit.sp
+import kotlin.math.roundToInt
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.ContextCompat
@@ -112,9 +154,15 @@ import com.example.friends.ChatMessageType
 import com.example.friends.DecryptedChatMessage
 import com.example.friends.FriendRecord
 import com.example.friends.MediaAttachmentHelper
+import com.example.friends.MessageDeliveryStatus
 import com.example.friends.PreparedMediaPayload
 import com.example.friends.UserPresence
 import com.example.friends.VoiceNoteRecorder
+import com.example.media.LocalMediaItem
+import com.example.media.MediaCategory
+import com.example.media.MediaFileKind
+import com.example.media.MediaFormatClassifier
+import com.example.notifications.NotificationSettingsStore
 import com.example.security.SecurityHardeningHelper
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -135,10 +183,15 @@ private tailrec fun Context.findChatActivity(): Activity? = when (this) {
 fun EncryptedChatScreen(
     chatState: EncryptedChatUiState,
     friendPresence: UserPresence?,
+    allFriends: List<FriendRecord> = emptyList(),
+    presences: Map<String, UserPresence> = emptyMap(),
+    currentUserId: String = "",
     onBack: () -> Unit,
     onRenameFriend: (String) -> Unit,
     onClearFriendNickname: () -> Unit,
-    onSendMessage: (String) -> Unit,
+    onSendMessage: (String, DecryptedChatMessage?) -> Unit,
+    onReactToMessage: (String, String) -> Unit = { _, _ -> },
+    onForwardMessages: (List<DecryptedChatMessage>, List<FriendRecord>) -> Unit = { _, _ -> },
     onSendMediaAttachment: (ChatMessageType, Uri, String) -> Unit,
     onSendVoiceNote: (PreparedMediaPayload) -> Unit,
     onDecryptAttachmentFile: suspend (DecryptedChatMessage) -> Result<File>,
@@ -165,30 +218,38 @@ fun EncryptedChatScreen(
     }
 
     var selectedMessageIds by remember(chatState.chatId) { mutableStateOf<Set<String>>(emptySet()) }
+    var replyingToMessage by remember(chatState.chatId) { mutableStateOf<DecryptedChatMessage?>(null) }
+    var showForwardDialog by remember { mutableStateOf(false) }
     var showDeleteSelectedDialog by remember { mutableStateOf(false) }
     var showBlockFriendDialog by remember { mutableStateOf(false) }
+    var isChatMuted by remember(friend.friendUid) {
+        mutableStateOf(friend.friendUid in NotificationSettingsStore.load(context).mutedChatUids)
+    }
 
     val selectedMessages = remember(chatState.messages, selectedMessageIds) {
         chatState.messages.filter { it.id in selectedMessageIds }
     }
     val isSelectionMode = selectedMessages.isNotEmpty()
 
-    BackHandler {
-        if (isSelectionMode) {
-            selectedMessageIds = emptySet()
-        } else {
-            onBack()
-        }
-    }
-
     var draft by remember { mutableStateOf("") }
     var showPassphraseDialog by remember { mutableStateOf(false) }
-    var showFriendProfileDialog by remember { mutableStateOf(false) }
+    var showFriendProfile by remember { mutableStateOf(false) }
     var showFullscreenFriendAvatar by remember { mutableStateOf(false) }
     var showAttachDialog by remember { mutableStateOf(false) }
     var fullscreenImageFile by remember { mutableStateOf<Pair<String, File>?>(null) }
     var fullscreenVideoFile by remember { mutableStateOf<Pair<String, File>?>(null) }
     var localFeedback by remember { mutableStateOf<String?>(null) }
+
+    BackHandler {
+        when {
+            fullscreenVideoFile != null -> fullscreenVideoFile = null
+            showForwardDialog -> showForwardDialog = false
+            showAttachDialog -> showAttachDialog = false
+            showFriendProfile -> showFriendProfile = false
+            isSelectionMode -> selectedMessageIds = emptySet()
+            else -> onBack()
+        }
+    }
 
     // Decrypted attachment cache per messageId
     val decryptedFiles = remember(chatState.chatId) { mutableStateMapOf<String, File>() }
@@ -223,13 +284,6 @@ fun EncryptedChatScreen(
         while (true) {
             delay(1000L)
             recordingSeconds += 1
-            if (recordingSeconds >= 120) {
-                voiceRecorder.stopAndBuildPayload()
-                    .onSuccess { onSendVoiceNote(it) }
-                    .onFailure { localFeedback = it.localizedMessage }
-                isRecordingVoice = false
-                break
-            }
         }
     }
 
@@ -307,8 +361,10 @@ fun EncryptedChatScreen(
     }
 
     val ensureDecryptedFile: (DecryptedChatMessage, (File) -> Unit) -> Unit = { msg, onReady ->
-        val cached = decryptedFiles[msg.id]
-        if (cached != null && cached.exists()) {
+        val localSaved = msg.localFilePath?.let(::File)?.takeIf { it.exists() }
+        val cached = decryptedFiles[msg.id]?.takeIf { it.exists() } ?: localSaved
+        if (cached != null) {
+            decryptedFiles[msg.id] = cached
             onReady(cached)
         } else {
             scope.launch {
@@ -361,40 +417,193 @@ fun EncryptedChatScreen(
     val listState = rememberLazyListState()
     val density = LocalDensity.current
     val imeBottomPx = WindowInsets.ime.getBottom(density)
+    val reversedMessages = remember(chatState.messages) { chatState.messages.asReversed() }
+    val newestMessageId = chatState.messages.lastOrNull()?.id
+    val newestIsMine = chatState.messages.lastOrNull()?.isMine == true
 
-    LaunchedEffect(chatState.messages.size, imeBottomPx) {
-        if (chatState.messages.isNotEmpty()) {
-            listState.scrollToItem(chatState.messages.lastIndex + 1)
+    LaunchedEffect(chatState.chatId) {
+        listState.scrollToItem(0)
+    }
+
+    LaunchedEffect(newestMessageId, imeBottomPx) {
+        if (reversedMessages.isNotEmpty() && (newestIsMine || listState.firstVisibleItemIndex <= 2)) {
+            listState.scrollToItem(0)
         }
     }
 
+    val showLastSeenSetting = com.example.settings.LocalAppSettings.current.showLastSeen
     val isFriendOnline = friendPresence?.isCurrentlyOnline() == true
     val statusLine = when {
         isFriendOnline -> "Online • Encrypted"
-        friendPresence != null && friendPresence.showOnlineStatus && friendPresence.lastSeenMillis > 0L ->
+        showLastSeenSetting && friendPresence != null && friendPresence.showOnlineStatus && friendPresence.lastSeenMillis > 0L ->
             "Last seen ${formatRelativeTime(friendPresence.lastSeenMillis)}"
         chatState.hasCustomPassphrase -> "Passphrase E2E"
         chatState.peerPublicKeyB64 != null -> "End-to-end encrypted"
         else -> "Syncing key…"
     }
 
-    Column(
+    val clipboard = LocalClipboardManager.current
+    val headerNameSpacing by animateFloatAsState(
+        targetValue = if (showFriendProfile) 0.95f else 0.65f,
+        animationSpec = tween(durationMillis = 320),
+        label = "chat_header_name_spacing"
+    )
+
+    Box(
         modifier = modifier
             .fillMaxSize()
             .widthIn(max = 760.dp)
             .background(MaterialTheme.colorScheme.surfaceContainerLowest)
+    ) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
             .imePadding()
     ) {
-        // Top Bar — switches to the exact same WhatsApp-style Delete & Block contextual bar when selecting
+        // Top Bar — switches to WhatsApp-style Reply, Forward, Copy, Delete & Emoji React bar when selecting
         if (isSelectionMode) {
-            WhatsAppSelectionTopBar(
-                selectedCount = selectedMessages.size,
-                onClearSelection = { selectedMessageIds = emptySet() },
-                onDeleteClick = { showDeleteSelectedDialog = true },
-                onBlockClick = { showBlockFriendDialog = true },
-                deleteTag = "chat_selection_delete_button",
-                blockTag = "chat_selection_block_button"
-            )
+            val singleSelected = selectedMessages.singleOrNull()?.takeIf { !it.deletedForEveryone }
+            val forwardableCount = selectedMessages.count { !it.deletedForEveryone }
+            val copyableText = selectedMessages
+                .filter { !it.deletedForEveryone && it.messageType == ChatMessageType.TEXT && it.plaintext.isNotBlank() }
+                .sortedBy { it.timestampMillis }
+                .joinToString("\n") { it.plaintext }
+
+            Surface(
+                color = MaterialTheme.colorScheme.primaryContainer,
+                contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                tonalElevation = 3.dp,
+                shadowElevation = 1.dp,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 4.dp, end = 6.dp, top = 8.dp, bottom = 8.dp)
+                ) {
+                    IconButton(
+                        onClick = { selectedMessageIds = emptySet() },
+                        modifier = Modifier.testTag("chat_selection_clear_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                            contentDescription = "Clear selection",
+                            tint = MaterialTheme.colorScheme.onPrimaryContainer
+                        )
+                    }
+                    Text(
+                        text = "${selectedMessages.size}",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(start = 6.dp)
+                    )
+                    if (singleSelected != null) {
+                        IconButton(
+                            onClick = {
+                                replyingToMessage = singleSelected
+                                selectedMessageIds = emptySet()
+                            },
+                            modifier = Modifier.testTag("chat_selection_reply_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.Reply,
+                                contentDescription = "Reply to message",
+                                tint = MaterialTheme.colorScheme.onPrimaryContainer
+                            )
+                        }
+                    }
+                    if (copyableText.isNotEmpty()) {
+                        IconButton(
+                            onClick = {
+                                clipboard.setText(AnnotatedString(copyableText))
+                                selectedMessageIds = emptySet()
+                                localFeedback = "Copied to clipboard"
+                            },
+                            modifier = Modifier.testTag("chat_selection_copy_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.ContentCopy,
+                                contentDescription = "Copy message",
+                                tint = MaterialTheme.colorScheme.onPrimaryContainer
+                            )
+                        }
+                    }
+                    if (forwardableCount > 0 && allFriends.isNotEmpty()) {
+                        IconButton(
+                            onClick = { showForwardDialog = true },
+                            modifier = Modifier.testTag("chat_selection_forward_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.Forward,
+                                contentDescription = "Forward selected messages",
+                                tint = MaterialTheme.colorScheme.onPrimaryContainer
+                            )
+                        }
+                    }
+                    IconButton(
+                        onClick = { showDeleteSelectedDialog = true },
+                        modifier = Modifier.testTag("chat_selection_delete_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.DeleteOutline,
+                            contentDescription = "Delete selected",
+                            tint = MaterialTheme.colorScheme.onPrimaryContainer
+                        )
+                    }
+                }
+            }
+
+            // Floating WhatsApp-style Emoji Reaction Pill Bar when holding/selecting a message
+            if (singleSelected != null) {
+                val quickEmojis = listOf("👍", "❤️", "😂", "😮", "😢", "🙏")
+                val myCurrentReaction = singleSelected.reactions[currentUserId]
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.94f))
+                        .padding(vertical = 8.dp, horizontal = 16.dp)
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(999.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        shadowElevation = 4.dp,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
+                        modifier = Modifier.testTag("chat_emoji_reaction_bar")
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                        ) {
+                            quickEmojis.forEach { emoji ->
+                                val isMineActive = myCurrentReaction == emoji
+                                Box(
+                                    contentAlignment = Alignment.Center,
+                                    modifier = Modifier
+                                        .size(42.dp)
+                                        .clip(CircleShape)
+                                        .background(
+                                            if (isMineActive) MaterialTheme.colorScheme.primaryContainer
+                                            else Color.Transparent
+                                        )
+                                        .clickable {
+                                            onReactToMessage(singleSelected.id, emoji)
+                                            selectedMessageIds = emptySet()
+                                        }
+                                        .testTag("chat_react_emoji_$emoji")
+                                ) {
+                                    Text(text = emoji, fontSize = 22.sp)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         } else {
             Surface(
                 color = MaterialTheme.colorScheme.surface,
@@ -420,7 +629,7 @@ fun EncryptedChatScreen(
                         modifier = Modifier
                             .weight(1f)
                             .clip(RoundedCornerShape(12.dp))
-                            .clickable { showFriendProfileDialog = true }
+                            .clickable { showFriendProfile = true }
                             .padding(horizontal = 4.dp, vertical = 4.dp)
                             .testTag("chat_header_profile_button")
                     ) {
@@ -431,34 +640,25 @@ fun EncryptedChatScreen(
                             isOnline = isFriendOnline
                         )
 
-                        Spacer(modifier = Modifier.width(10.dp))
+                        Spacer(modifier = Modifier.width(14.dp))
 
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
                                 text = displayedFriendName,
-                                style = MaterialTheme.typography.titleMedium,
+                                style = MaterialTheme.typography.titleMedium.copy(
+                                    letterSpacing = headerNameSpacing.sp
+                                ),
                                 fontWeight = FontWeight.SemiBold,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Filled.Lock,
-                                    contentDescription = null,
-                                    tint = if (isFriendOnline) Color(0xFF16A34A) else MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(11.dp)
-                                )
-                                Text(
-                                    text = statusLine,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = if (isFriendOnline) Color(0xFF16A34A) else MaterialTheme.colorScheme.primary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
+                            Text(
+                                text = statusLine,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (isFriendOnline) Color(0xFF16A34A) else MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
                         }
                     }
 
@@ -547,56 +747,38 @@ fun EncryptedChatScreen(
             }
         }
 
-        // Scrollable Messages Canvas
+        // Scrollable Messages Canvas + Typing Composer sharing one continuous Chat Background
+        val chatSettings = com.example.settings.LocalAppSettings.current
+        val isDarkBg = MaterialTheme.colorScheme.background.red < 0.3f
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .applyChatCanvasAppearance(
+                    wallpaper = chatSettings.chatWallpaperStyle,
+                    pattern = chatSettings.chatBackgroundPattern,
+                    isDark = isDarkBg,
+                    defaultSurfaceColor = MaterialTheme.colorScheme.surfaceContainerLow
+                )
+        ) {
         Box(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
-                .background(MaterialTheme.colorScheme.surfaceContainerLow)
         ) {
             if (chatState.isLoadingKey) {
                 CircularProgressIndicator(modifier = Modifier.align(Alignment.Center))
             } else {
                 LazyColumn(
                     state = listState,
+                    reverseLayout = true,
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(
+                        if (chatSettings.chatBubbleStyle.compactSpacing) 3.dp else 6.dp
+                    ),
                     modifier = Modifier.fillMaxSize()
                 ) {
-                    item(key = "e2e_banner") {
-                        Box(
-                            contentAlignment = Alignment.Center,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(vertical = 6.dp)
-                        ) {
-                            Surface(
-                                color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.7f),
-                                shape = RoundedCornerShape(12.dp),
-                                modifier = Modifier.widthIn(max = 320.dp)
-                            ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Filled.EnhancedEncryption,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                    Text(
-                                        text = "Messages, audio, video & documents are end-to-end encrypted.",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSecondaryContainer
-                                    )
-                                }
-                            }
-                        }
-                    }
-
-                    if (chatState.messages.isEmpty()) {
+                    if (reversedMessages.isEmpty()) {
                         item(key = "chat_empty") {
                             Box(
                                 contentAlignment = Alignment.Center,
@@ -613,10 +795,13 @@ fun EncryptedChatScreen(
                             }
                         }
                     } else {
-                        items(chatState.messages, key = { it.id }) { msg ->
-                            // Auto-decrypt inline images for instant thumbnail preview
-                            LaunchedEffect(msg.id, msg.messageType, msg.deletedForEveryone) {
-                                if (!msg.deletedForEveryone &&
+                        items(reversedMessages, key = { it.id }) { msg ->
+                            // Auto-decrypt inline images for instant thumbnail preview (preferring local backup)
+                            LaunchedEffect(msg.id, msg.messageType, msg.deletedForEveryone, msg.localFilePath) {
+                                val localFile = msg.localFilePath?.let(::File)?.takeIf { it.exists() }
+                                if (localFile != null) {
+                                    decryptedFiles[msg.id] = localFile
+                                } else if (!msg.deletedForEveryone &&
                                     msg.messageType == ChatMessageType.IMAGE &&
                                     msg.hasAttachment &&
                                     decryptedFiles[msg.id] == null &&
@@ -638,14 +823,27 @@ fun EncryptedChatScreen(
                                     selectedMessageIds + msg.id
                                 }
                             }
+                            val resolvedLocalFile = decryptedFiles[msg.id]
+                                ?: msg.localFilePath?.let(::File)?.takeIf { it.exists() }
                             WhatsAppMessageBubble(
                                 message = msg,
-                                decryptedFile = decryptedFiles[msg.id],
+                                decryptedFile = resolvedLocalFile,
                                 isLoadingAttachment = loadingAttachmentIds[msg.id] == true,
                                 isPlayingAudio = playingAudioMsgId == msg.id,
                                 isSelected = isSelected,
                                 isSelectionMode = isSelectionMode,
+                                currentUserId = currentUserId,
                                 onToggleSelect = toggleSelect,
+                                onSwipeToReply = {
+                                    if (!msg.deletedForEveryone) {
+                                        replyingToMessage = msg
+                                    }
+                                },
+                                onTapReaction = { emoji ->
+                                    if (!msg.deletedForEveryone) {
+                                        onReactToMessage(msg.id, emoji)
+                                    }
+                                },
                                 onOpenImage = { file ->
                                     if (isSelectionMode) {
                                         toggleSelect()
@@ -700,6 +898,196 @@ fun EncryptedChatScreen(
                             )
                         }
                     }
+
+                    item(key = "e2e_banner") {
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 6.dp)
+                        ) {
+                            Surface(
+                                color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.7f),
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.widthIn(max = 320.dp)
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.EnhancedEncryption,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Text(
+                                        text = "Messages, audio, video & documents are end-to-end encrypted.",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSecondaryContainer
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // WhatsApp-style Attachment Grid Sheet directly above the composer
+        AnimatedVisibility(
+            visible = showAttachDialog,
+            enter = slideInVertically(initialOffsetY = { it / 2 }) + fadeIn(tween(180)),
+            exit = slideOutVertically(targetOffsetY = { it / 2 }) + fadeOut(tween(140))
+        ) {
+            Surface(
+                shape = RoundedCornerShape(22.dp),
+                color = MaterialTheme.colorScheme.surface,
+                tonalElevation = 4.dp,
+                shadowElevation = 6.dp,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 6.dp)
+                    .testTag("whatsapp_attach_sheet")
+            ) {
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(16.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 18.dp, vertical = 18.dp)
+                ) {
+                    Row(
+                        horizontalArrangement = Arrangement.SpaceEvenly,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        WhatsAppAttachGridItem(
+                            icon = Icons.Filled.PhotoLibrary,
+                            label = "Gallery",
+                            circleColor = Color(0xFF8B5CF6),
+                            testTag = "attach_photo_option"
+                        ) {
+                            showAttachDialog = false
+                            photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                        }
+                        WhatsAppAttachGridItem(
+                            icon = Icons.Filled.Videocam,
+                            label = "Video",
+                            circleColor = Color(0xFFEC4899),
+                            testTag = "attach_video_option"
+                        ) {
+                            showAttachDialog = false
+                            videoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly))
+                        }
+                        WhatsAppAttachGridItem(
+                            icon = Icons.Filled.Description,
+                            label = "Document",
+                            circleColor = Color(0xFF3B82F6),
+                            testTag = "attach_document_option"
+                        ) {
+                            showAttachDialog = false
+                            documentPicker.launch(
+                                arrayOf(
+                                    "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                                    "application/msword",
+                                    "application/pdf",
+                                    "text/plain",
+                                    "*/*"
+                                )
+                            )
+                        }
+                    }
+                    Row(
+                        horizontalArrangement = Arrangement.SpaceEvenly,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        WhatsAppAttachGridItem(
+                            icon = Icons.Filled.Headphones,
+                            label = "Audio",
+                            circleColor = Color(0xFFF59E0B),
+                            testTag = "attach_audio_option"
+                        ) {
+                            showAttachDialog = false
+                            audioPicker.launch(arrayOf("audio/*"))
+                        }
+                        WhatsAppAttachGridItem(
+                            icon = Icons.Filled.Mic,
+                            label = "Voice Note",
+                            circleColor = Color(0xFF10B981),
+                            testTag = "attach_voice_option"
+                        ) {
+                            showAttachDialog = false
+                            val granted = ContextCompat.checkSelfPermission(
+                                context,
+                                Manifest.permission.RECORD_AUDIO
+                            ) == PackageManager.PERMISSION_GRANTED
+                            if (granted) {
+                                voiceRecorder.startRecording()
+                                    .onSuccess { isRecordingVoice = true }
+                                    .onFailure { localFeedback = it.localizedMessage }
+                            } else {
+                                micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                            }
+                        }
+                        Spacer(modifier = Modifier.width(68.dp))
+                    }
+                }
+            }
+        }
+
+        // Swipe-to-Reply Quoted Preview Strip directly above composer
+        replyingToMessage?.let { targetReply ->
+            Surface(
+                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                shape = RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 10.dp)
+                    .testTag("chat_reply_preview_bar")
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 10.dp, end = 4.dp, top = 8.dp, bottom = 8.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .width(4.dp)
+                            .height(38.dp)
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(MaterialTheme.colorScheme.primary)
+                    )
+                    Spacer(modifier = Modifier.width(10.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = if (targetReply.isMine) "You" else displayedFriendName,
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.primary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = targetReply.replySummaryText(),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    IconButton(
+                        onClick = { replyingToMessage = null },
+                        modifier = Modifier.testTag("chat_cancel_reply_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Close,
+                            contentDescription = "Cancel reply",
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
                 }
             }
         }
@@ -753,7 +1141,7 @@ fun EncryptedChatScreen(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(MaterialTheme.colorScheme.surfaceContainerLow)
+                    .background(Color.Transparent)
                     .padding(horizontal = 10.dp, vertical = 8.dp)
             ) {
                 Surface(
@@ -770,14 +1158,14 @@ fun EncryptedChatScreen(
                             .padding(start = 6.dp, end = 12.dp, top = 4.dp, bottom = 4.dp)
                     ) {
                         IconButton(
-                            onClick = { showAttachDialog = true },
+                            onClick = { showAttachDialog = !showAttachDialog },
                             enabled = !chatState.isSending,
                             modifier = Modifier.testTag("chat_attach_button")
                         ) {
                             Icon(
                                 imageVector = Icons.Filled.AttachFile,
-                                contentDescription = "Attach photo, video, audio, or DOCX",
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                contentDescription = "Attach photo, video, audio, or document",
+                                tint = if (showAttachDialog) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
                         Box(
@@ -795,7 +1183,7 @@ fun EncryptedChatScreen(
                             }
                             BasicTextField(
                                 value = draft,
-                                onValueChange = { if (it.length <= 1000) draft = it },
+                                onValueChange = { draft = it },
                                 textStyle = MaterialTheme.typography.bodyLarge.copy(
                                     color = MaterialTheme.colorScheme.onSurface
                                 ),
@@ -814,9 +1202,13 @@ fun EncryptedChatScreen(
                     onClick = {
                         if (hasText) {
                             val toSend = draft.trim()
-                            onSendMessage(toSend)
+                            val activeReply = replyingToMessage
+                            onSendMessage(toSend, activeReply)
                             draft = ""
+                            replyingToMessage = null
+                            showAttachDialog = false
                         } else {
+                            showAttachDialog = false
                             val granted = ContextCompat.checkSelfPermission(
                                 context,
                                 Manifest.permission.RECORD_AUDIO
@@ -856,89 +1248,715 @@ fun EncryptedChatScreen(
                 }
             }
         }
+        }
     }
 
-    // Attachment Picker Dialog (Photo, Video, Audio, Voice Note, Document / DOCX)
-    if (showAttachDialog) {
-        AlertDialog(
-            onDismissRequest = { showAttachDialog = false },
-            title = { Text("Share Encrypted File") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        text = "Files up to 3.8 MB are end-to-end encrypted before uploading.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    AttachOptionRow(
-                        icon = Icons.Filled.Image,
-                        title = "Photo",
-                        subtitle = "Choose from Photo Picker",
-                        testTag = "attach_photo_option"
+    // Inline Chat Profile View (animates DOWNWARD on the same screen — no pop-up)
+    AnimatedVisibility(
+        visible = showFriendProfile,
+        enter = slideInVertically(
+            initialOffsetY = { fullHeight -> -fullHeight },
+            animationSpec = tween(durationMillis = 360)
+        ) + fadeIn(animationSpec = tween(durationMillis = 240)),
+        exit = slideOutVertically(
+            targetOffsetY = { fullHeight -> -fullHeight },
+            animationSpec = tween(durationMillis = 280)
+        ) + fadeOut(animationSpec = tween(durationMillis = 180)),
+        modifier = Modifier.fillMaxSize()
+    ) {
+        var renameInput by remember(friend.friendUid, displayedFriendName) { mutableStateOf(displayedFriendName) }
+        var isEditingName by remember(friend.friendUid) { mutableStateOf(false) }
+
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(MaterialTheme.colorScheme.background)
+                .testTag("inline_chat_profile_view")
+        ) {
+            // Top Bar with GREEN back arrow on the left
+            Surface(
+                color = MaterialTheme.colorScheme.surface,
+                tonalElevation = 2.dp,
+                shadowElevation = 1.dp,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 8.dp, vertical = 8.dp)
+                ) {
+                    IconButton(
+                        onClick = { showFriendProfile = false },
+                        modifier = Modifier.testTag("chat_profile_back_button")
                     ) {
-                        showAttachDialog = false
-                        photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
-                    }
-                    AttachOptionRow(
-                        icon = Icons.Filled.Videocam,
-                        title = "Video",
-                        subtitle = "Share short video clip",
-                        testTag = "attach_video_option"
-                    ) {
-                        showAttachDialog = false
-                        videoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly))
-                    }
-                    AttachOptionRow(
-                        icon = Icons.Filled.Audiotrack,
-                        title = "Audio File",
-                        subtitle = "MP3, M4A, WAV, OGG",
-                        testTag = "attach_audio_option"
-                    ) {
-                        showAttachDialog = false
-                        audioPicker.launch(arrayOf("audio/*"))
-                    }
-                    AttachOptionRow(
-                        icon = Icons.Filled.Mic,
-                        title = "Record Voice Note",
-                        subtitle = "Record encrypted voice clip now",
-                        testTag = "attach_voice_option"
-                    ) {
-                        showAttachDialog = false
-                        val granted = ContextCompat.checkSelfPermission(
-                            context,
-                            Manifest.permission.RECORD_AUDIO
-                        ) == PackageManager.PERMISSION_GRANTED
-                        if (granted) {
-                            voiceRecorder.startRecording()
-                                .onSuccess { isRecordingVoice = true }
-                                .onFailure { localFeedback = it.localizedMessage }
-                        } else {
-                            micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .size(38.dp)
+                                .clip(CircleShape)
+                                .background(Color(0xFF16A34A).copy(alpha = 0.14f))
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                contentDescription = "Back to chat",
+                                tint = Color(0xFF16A34A),
+                                modifier = Modifier.size(22.dp)
+                            )
                         }
                     }
-                    AttachOptionRow(
-                        icon = Icons.Filled.Description,
-                        title = "Document / DOCX",
-                        subtitle = "DOCX, DOC, PDF, TXT or any file",
-                        testTag = "attach_document_option"
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = "Profile",
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+            }
+
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(18.dp),
+                modifier = Modifier
+                    .fillMaxSize()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 20.dp, vertical = 24.dp)
+            ) {
+                // 1. Profile Picture
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .clickable { showFullscreenFriendAvatar = true }
+                        .testTag("friend_profile_avatar_view_button")
+                ) {
+                    UserAvatar(
+                        name = displayedFriendName,
+                        avatarBase64 = friendPresence?.avatarBase64,
+                        size = 126.dp,
+                        isOnline = isFriendOnline
+                    )
+                }
+
+                // 2. Name (with wider animated letter spacing + inline nickname editing)
+                if (isEditingName) {
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.fillMaxWidth()
                     ) {
-                        showAttachDialog = false
-                        documentPicker.launch(
-                            arrayOf(
-                                "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-                                "application/msword",
-                                "application/pdf",
-                                "text/plain",
-                                "*/*"
-                            )
+                        OutlinedTextField(
+                            value = renameInput,
+                            onValueChange = { if (it.length <= 60) renameInput = it },
+                            label = { Text("Custom Chat Nickname") },
+                            supportingText = { Text("Their live profile name: $theirProfileName") },
+                            singleLine = true,
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("rename_friend_input")
                         )
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            OutlinedButton(
+                                onClick = {
+                                    renameInput = displayedFriendName
+                                    isEditingName = false
+                                },
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text("Cancel")
+                            }
+                            Button(
+                                onClick = {
+                                    val cleaned = renameInput.trim()
+                                    if (cleaned.isNotEmpty()) {
+                                        onRenameFriend(cleaned)
+                                        isEditingName = false
+                                    }
+                                },
+                                enabled = renameInput.trim().isNotEmpty(),
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("save_friend_rename_button")
+                            ) {
+                                Text("Save")
+                            }
+                        }
+                    }
+                } else {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.Center
+                        ) {
+                            Text(
+                                text = displayedFriendName,
+                                style = MaterialTheme.typography.headlineSmall.copy(
+                                    letterSpacing = 0.9.sp
+                                ),
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            IconButton(
+                                onClick = { isEditingName = true },
+                                modifier = Modifier.testTag("edit_friend_name_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Edit,
+                                    contentDescription = "Set custom chat nickname",
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+                        if (hasCustomNickname) {
+                            Text(
+                                text = "Profile name: $theirProfileName",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.testTag("friend_real_profile_name_text")
+                            )
+                            TextButton(
+                                onClick = { onClearFriendNickname() },
+                                modifier = Modifier.testTag("reset_friend_nickname_button")
+                            ) {
+                                Text("Use their profile name")
+                            }
+                        }
                     }
                 }
-            },
-            confirmButton = {
-                TextButton(onClick = { showAttachDialog = false }) { Text("Close") }
+
+                // 3. ONLY ONE Container carrying ALL user profile info & actions
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    shape = RoundedCornerShape(22.dp),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("friend_profile_single_container")
+                ) {
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(14.dp),
+                        modifier = Modifier.padding(18.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Unique ID",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                Text(
+                                    text = friend.friendHandle,
+                                    style = MaterialTheme.typography.titleMedium.copy(
+                                        fontFamily = FontFamily.Monospace,
+                                        letterSpacing = 0.7.sp
+                                    ),
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                            IconButton(
+                                onClick = {
+                                    clipboard.setText(AnnotatedString(friend.friendHandle))
+                                    localFeedback = "Copied ${friend.friendHandle}"
+                                },
+                                modifier = Modifier.testTag("chat_profile_copy_id_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.ContentCopy,
+                                    contentDescription = "Copy Profile ID",
+                                    tint = MaterialTheme.colorScheme.primary
+                                )
+                            }
+                        }
+
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
+
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                text = "Profile Name",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Text(
+                                text = theirProfileName,
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.Medium
+                            )
+                        }
+
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                text = "Activity",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Text(
+                                text = statusLine,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = if (isFriendOnline) Color(0xFF16A34A) else MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.EnhancedEncryption,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Text(
+                                text = "End-to-end encrypted with persistent ECDH P-256 keys",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
+
+                        // Audio & Video Call Actions inside the single container
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            OutlinedButton(
+                                onClick = {
+                                    showFriendProfile = false
+                                    onStartAudioCall()
+                                },
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp)
+                                    .testTag("chat_profile_audio_call_button")
+                            ) {
+                                Icon(Icons.Filled.Call, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text("Audio Call")
+                            }
+                            Button(
+                                onClick = {
+                                    showFriendProfile = false
+                                    onStartVideoCall()
+                                },
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp)
+                                    .testTag("chat_profile_video_call_button")
+                            ) {
+                                Icon(Icons.Filled.Videocam, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text("Video Call")
+                            }
+                        }
+
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
+
+                        // Share Account row inside the single container
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable {
+                                    val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                                        type = "text/plain"
+                                        putExtra(
+                                            Intent.EXTRA_TEXT,
+                                            "Connect with $theirProfileName on MediaChat using Profile ID: ${friend.friendHandle}"
+                                        )
+                                    }
+                                    context.startActivity(Intent.createChooser(shareIntent, "Share Account"))
+                                }
+                                .padding(vertical = 8.dp, horizontal = 4.dp)
+                                .testTag("chat_profile_share_account_button")
+                        ) {
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier
+                                    .size(38.dp)
+                                    .clip(CircleShape)
+                                    .background(MaterialTheme.colorScheme.primaryContainer)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Share,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Share Account",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                Text(
+                                    text = "Share ${friend.friendHandle} with others",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(16.dp))
             }
+        }
+    }
+
+    // App-made Media3 Video Player overlay for chat videos
+    fullscreenVideoFile?.let { (title, file) ->
+        val videoMediaItem = remember(file.absolutePath, title) {
+            LocalMediaItem(
+                id = "chat_video_${file.name}",
+                uri = Uri.fromFile(file),
+                displayName = title,
+                mimeType = MediaFormatClassifier.inferMimeType(title, "video/mp4"),
+                sizeBytes = file.length(),
+                category = MediaCategory.VIDEO,
+                kind = MediaFileKind.VIDEO,
+                isPickedManually = true
+            )
+        }
+        MediaPlayerScreen(
+            item = videoMediaItem,
+            playlist = listOf(videoMediaItem),
+            onSelectTrack = {},
+            onBack = { fullscreenVideoFile = null },
+            modifier = Modifier.fillMaxSize()
         )
+    }
+    }
+
+    // WhatsApp-style Full-Screen Forward To Contacts Interface (reuses Chats list design)
+    if (showForwardDialog && selectedMessages.isNotEmpty()) {
+        var forwardTargetUids by remember { mutableStateOf<Set<String>>(emptySet()) }
+        var forwardSearchOpen by remember { mutableStateOf(false) }
+        var forwardSearchQuery by remember { mutableStateOf("") }
+        val forwardableList = remember(selectedMessages) {
+            selectedMessages.filter { !it.deletedForEveryone }
+        }
+        val filteredForwardFriends = remember(allFriends, presences, forwardSearchQuery) {
+            val q = forwardSearchQuery.trim().lowercase()
+            val sorted = allFriends.sortedWith(
+                compareByDescending<FriendRecord> { presences[it.friendUid]?.isCurrentlyOnline() == true }
+                    .thenBy { it.resolvedDisplayName(presences[it.friendUid]).lowercase() }
+            )
+            if (q.isEmpty()) sorted else sorted.filter { target ->
+                val name = target.resolvedDisplayName(presences[target.friendUid]).lowercase()
+                name.contains(q) || target.friendHandle.lowercase().contains(q)
+            }
+        }
+        val selectedTargetFriends = remember(allFriends, forwardTargetUids) {
+            allFriends.filter { it.friendUid in forwardTargetUids }
+        }
+
+        Dialog(
+            onDismissRequest = { showForwardDialog = false },
+            properties = DialogProperties(
+                usePlatformDefaultWidth = false,
+                decorFitsSystemWindows = false
+            )
+        ) {
+            Surface(
+                color = MaterialTheme.colorScheme.background,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .testTag("whatsapp_forward_screen")
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .statusBarsPadding()
+                        .navigationBarsPadding()
+                        .imePadding()
+                ) {
+                    // WhatsApp-style Forward Top App Bar
+                    Surface(
+                        color = MaterialTheme.colorScheme.surface,
+                        shadowElevation = 2.dp,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 6.dp, vertical = 8.dp)
+                        ) {
+                            IconButton(
+                                onClick = {
+                                    if (forwardSearchOpen) {
+                                        forwardSearchOpen = false
+                                        forwardSearchQuery = ""
+                                    } else {
+                                        showForwardDialog = false
+                                    }
+                                },
+                                modifier = Modifier.testTag("forward_screen_back_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                    contentDescription = "Back"
+                                )
+                            }
+
+                            if (forwardSearchOpen) {
+                                Box(
+                                    contentAlignment = Alignment.CenterStart,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .padding(horizontal = 4.dp)
+                                ) {
+                                    if (forwardSearchQuery.isEmpty()) {
+                                        Text(
+                                            text = "Search contacts…",
+                                            style = MaterialTheme.typography.bodyLarge,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    BasicTextField(
+                                        value = forwardSearchQuery,
+                                        onValueChange = { forwardSearchQuery = it },
+                                        singleLine = true,
+                                        textStyle = MaterialTheme.typography.bodyLarge.copy(
+                                            color = MaterialTheme.colorScheme.onSurface
+                                        ),
+                                        cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .testTag("forward_search_input")
+                                    )
+                                }
+                                if (forwardSearchQuery.isNotEmpty()) {
+                                    IconButton(onClick = { forwardSearchQuery = "" }) {
+                                        Icon(Icons.Filled.Close, contentDescription = "Clear search")
+                                    }
+                                }
+                            } else {
+                                Column(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .padding(horizontal = 4.dp)
+                                ) {
+                                    Text(
+                                        text = "Forward to…",
+                                        style = MaterialTheme.typography.titleLarge,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = when {
+                                            forwardTargetUids.isNotEmpty() ->
+                                                "${forwardTargetUids.size} chat${if (forwardTargetUids.size == 1) "" else "s"} selected"
+                                            forwardableList.size == 1 -> "1 message"
+                                            else -> "${forwardableList.size} messages"
+                                        },
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                IconButton(
+                                    onClick = { forwardSearchOpen = true },
+                                    modifier = Modifier.testTag("forward_search_toggle_button")
+                                ) {
+                                    Icon(Icons.Filled.Search, contentDescription = "Search contacts")
+                                }
+                            }
+                        }
+                    }
+
+                    // Chats-style contact picker list
+                    if (filteredForwardFriends.isEmpty()) {
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxWidth()
+                                .padding(24.dp)
+                        ) {
+                            Text(
+                                text = if (forwardSearchQuery.isNotBlank()) {
+                                    "No contacts matching \"$forwardSearchQuery\"."
+                                } else {
+                                    "No contacts available to forward to."
+                                },
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    } else {
+                        LazyColumn(
+                            contentPadding = PaddingValues(vertical = 8.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxWidth()
+                        ) {
+                            item(key = "forward_recent_header") {
+                                Text(
+                                    text = "Recent chats",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
+                                )
+                            }
+                            items(filteredForwardFriends, key = { "fwd_${it.friendUid}" }) { target ->
+                                val isChosen = target.friendUid in forwardTargetUids
+                                val p = presences[target.friendUid]
+                                val isOnline = p?.isCurrentlyOnline() == true
+                                val name = target.resolvedDisplayName(p)
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .background(
+                                            if (isChosen) {
+                                                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f)
+                                            } else {
+                                                Color.Transparent
+                                            }
+                                        )
+                                        .clickable {
+                                            forwardTargetUids = if (isChosen) {
+                                                forwardTargetUids - target.friendUid
+                                            } else {
+                                                forwardTargetUids + target.friendUid
+                                            }
+                                        }
+                                        .padding(horizontal = 16.dp, vertical = 12.dp)
+                                        .testTag("forward_target_${target.friendHandle}")
+                                ) {
+                                    Box(modifier = Modifier.size(52.dp)) {
+                                        UserAvatar(
+                                            name = name,
+                                            avatarBase64 = p?.avatarBase64,
+                                            size = 52.dp,
+                                            isOnline = isOnline && !isChosen
+                                        )
+                                        if (isChosen) {
+                                            Box(
+                                                contentAlignment = Alignment.Center,
+                                                modifier = Modifier
+                                                    .size(22.dp)
+                                                    .align(Alignment.BottomEnd)
+                                                    .clip(CircleShape)
+                                                    .background(MaterialTheme.colorScheme.primary)
+                                                    .border(2.dp, MaterialTheme.colorScheme.surface, CircleShape)
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Filled.Check,
+                                                    contentDescription = "Selected",
+                                                    tint = MaterialTheme.colorScheme.onPrimary,
+                                                    modifier = Modifier.size(14.dp)
+                                                )
+                                            }
+                                        }
+                                    }
+                                    Spacer(modifier = Modifier.width(16.dp))
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = name,
+                                            style = MaterialTheme.typography.titleMedium.copy(letterSpacing = 0.65.sp),
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Spacer(modifier = Modifier.height(2.dp))
+                                        Text(
+                                            text = if (isOnline) "Online" else target.friendHandle,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = if (isOnline) Color(0xFF16A34A) else MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // WhatsApp-style Bottom Selected Recipients Bar + Circular Send FAB
+                    AnimatedVisibility(
+                        visible = selectedTargetFriends.isNotEmpty(),
+                        enter = slideInVertically { it } + fadeIn(),
+                        exit = slideOutVertically { it } + fadeOut()
+                    ) {
+                        val namesSummary = selectedTargetFriends.joinToString(", ") {
+                            it.resolvedDisplayName(presences[it.friendUid])
+                        }
+                        Surface(
+                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            tonalElevation = 6.dp,
+                            shadowElevation = 8.dp,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp, vertical = 12.dp)
+                            ) {
+                                Text(
+                                    text = namesSummary,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.Medium,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Surface(
+                                    onClick = {
+                                        if (selectedTargetFriends.isNotEmpty() && forwardableList.isNotEmpty()) {
+                                            onForwardMessages(forwardableList, selectedTargetFriends)
+                                            showForwardDialog = false
+                                            selectedMessageIds = emptySet()
+                                        }
+                                    },
+                                    shape = CircleShape,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    contentColor = MaterialTheme.colorScheme.onPrimary,
+                                    shadowElevation = 4.dp,
+                                    modifier = Modifier
+                                        .size(48.dp)
+                                        .testTag("confirm_forward_send_button")
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(
+                                            imageVector = Icons.AutoMirrored.Filled.Send,
+                                            contentDescription = "Forward messages",
+                                            modifier = Modifier.size(22.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 
     // Delete Selected Messages Dialog (Delete for Me / Delete for Everyone)
@@ -1071,11 +2089,15 @@ fun EncryptedChatScreen(
         )
     }
 
-    // Fullscreen Image Viewer Dialog
+    // Fullscreen Image Viewer Dialog (supports natural content ratio + Fit/Fill toggle)
     fullscreenImageFile?.let { (title, file) ->
+        var fillViewport by remember(file.absolutePath) { mutableStateOf(false) }
         Dialog(
             onDismissRequest = { fullscreenImageFile = null },
-            properties = DialogProperties(usePlatformDefaultWidth = false)
+            properties = DialogProperties(
+                usePlatformDefaultWidth = false,
+                decorFitsSystemWindows = false
+            )
         ) {
             Box(
                 modifier = Modifier
@@ -1085,7 +2107,7 @@ fun EncryptedChatScreen(
                 AsyncImage(
                     model = file,
                     contentDescription = title,
-                    contentScale = ContentScale.Fit,
+                    contentScale = if (fillViewport) ContentScale.Crop else ContentScale.Fit,
                     modifier = Modifier.fillMaxSize()
                 )
                 Row(
@@ -1093,113 +2115,8 @@ fun EncryptedChatScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .background(Color.Black.copy(alpha = 0.6f))
-                        .padding(horizontal = 16.dp, vertical = 14.dp)
-                        .align(Alignment.TopCenter)
-                ) {
-                    Text(
-                        text = title,
-                        color = Color.White,
-                        style = MaterialTheme.typography.titleSmall,
-                        modifier = Modifier.weight(1f)
-                    )
-                    IconButton(onClick = { fullscreenImageFile = null }) {
-                        Icon(Icons.Filled.Close, contentDescription = "Close", tint = Color.White)
-                    }
-                }
-            }
-        }
-    }
-
-    // Fullscreen Video Player Dialog with playback controls, Save & External Player fallback
-    fullscreenVideoFile?.let { (title, file) ->
-        var videoError by remember(file.absolutePath) { mutableStateOf<String?>(null) }
-        var videoReady by remember(file.absolutePath) { mutableStateOf(false) }
-
-        Dialog(
-            onDismissRequest = { fullscreenVideoFile = null },
-            properties = DialogProperties(usePlatformDefaultWidth = false)
-        ) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(Color.Black)
-            ) {
-                if (videoError == null) {
-                    AndroidView(
-                        factory = { ctx ->
-                            VideoView(ctx).apply {
-                                val controller = MediaController(ctx)
-                                controller.setAnchorView(this)
-                                setMediaController(controller)
-                                setVideoURI(Uri.fromFile(file))
-                                setOnPreparedListener { mp ->
-                                    videoReady = true
-                                    mp.isLooping = true
-                                    start()
-                                }
-                                setOnErrorListener { _, _, _ ->
-                                    videoError = "Could not play this video codec inline. Save or open it with your device video player."
-                                    true
-                                }
-                            }
-                        },
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .align(Alignment.Center)
-                    )
-                    if (!videoReady) {
-                        CircularProgressIndicator(
-                            color = Color.White,
-                            modifier = Modifier.align(Alignment.Center)
-                        )
-                    }
-                } else {
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(12.dp),
-                        modifier = Modifier
-                            .align(Alignment.Center)
-                            .padding(24.dp)
-                    ) {
-                        Text(
-                            text = videoError.orEmpty(),
-                            color = Color.White,
-                            style = MaterialTheme.typography.bodyMedium
-                        )
-                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            Button(
-                                onClick = {
-                                    runCatching {
-                                        val intent = MediaAttachmentHelper.buildOpenDocumentIntent(
-                                            context = context,
-                                            file = file,
-                                            mimeType = "video/*"
-                                        )
-                                        context.startActivity(intent)
-                                    }.onFailure {
-                                        localFeedback = "No video player app found. Tap Save to export."
-                                    }
-                                }
-                            ) {
-                                Text("Open Externally")
-                            }
-                            OutlinedButton(
-                                onClick = {
-                                    pendingSaveFile = file
-                                    saveDocumentLauncher.launch(title)
-                                }
-                            ) {
-                                Text("Save", color = Color.White)
-                            }
-                        }
-                    }
-                }
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(Color.Black.copy(alpha = 0.65f))
-                        .padding(horizontal = 16.dp, vertical = 14.dp)
+                        .statusBarsPadding()
+                        .padding(horizontal = 16.dp, vertical = 10.dp)
                         .align(Alignment.TopCenter)
                 ) {
                     Text(
@@ -1211,20 +2128,24 @@ fun EncryptedChatScreen(
                         modifier = Modifier.weight(1f)
                     )
                     IconButton(
-                        onClick = {
-                            pendingSaveFile = file
-                            saveDocumentLauncher.launch(title)
-                        }
+                        onClick = { fillViewport = !fillViewport },
+                        modifier = Modifier.testTag("fullscreen_image_ratio_toggle")
                     ) {
-                        Icon(Icons.Filled.Download, contentDescription = "Save video", tint = Color.White)
+                        Icon(
+                            imageVector = Icons.Filled.AspectRatio,
+                            contentDescription = if (fillViewport) "Original ratio" else "Fill screen",
+                            tint = Color.White
+                        )
                     }
-                    IconButton(onClick = { fullscreenVideoFile = null }) {
-                        Icon(Icons.Filled.Close, contentDescription = "Close video", tint = Color.White)
+                    IconButton(onClick = { fullscreenImageFile = null }) {
+                        Icon(Icons.Filled.Close, contentDescription = "Close", tint = Color.White)
                     }
                 }
             }
         }
     }
+
+    // Chat videos now render inline inside the app-made MediaPlayerScreen overlay above.
 
     if (showPassphraseDialog) {
         var passInput by remember { mutableStateOf("") }
@@ -1263,202 +2184,7 @@ fun EncryptedChatScreen(
         )
     }
 
-    // In-Chat Friend Profile Viewer + Full-Screen Photo + Rename Chat Username (always showing their real profile name too)
-    if (showFriendProfileDialog) {
-        var renameInput by remember(friend.friendUid, displayedFriendName) { mutableStateOf(displayedFriendName) }
-        var isEditingName by remember(friend.friendUid) { mutableStateOf(false) }
-
-        AlertDialog(
-            onDismissRequest = { showFriendProfileDialog = false },
-            title = { Text("Contact Profile") },
-            text = {
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Box(
-                        contentAlignment = Alignment.Center,
-                        modifier = Modifier
-                            .clip(CircleShape)
-                            .clickable { showFullscreenFriendAvatar = true }
-                            .testTag("friend_profile_avatar_view_button")
-                    ) {
-                        UserAvatar(
-                            name = displayedFriendName,
-                            avatarBase64 = friendPresence?.avatarBase64,
-                            size = 112.dp,
-                            isOnline = isFriendOnline
-                        )
-                    }
-                    Text(
-                        text = if (!friendPresence?.avatarBase64.isNullOrBlank()) {
-                            "Tap photo to view full screen"
-                        } else {
-                            "Tap avatar to expand"
-                        },
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.primary
-                    )
-
-                    if (isEditingName) {
-                        OutlinedTextField(
-                            value = renameInput,
-                            onValueChange = { if (it.length <= 60) renameInput = it },
-                            label = { Text("Custom Chat Nickname") },
-                            supportingText = {
-                                Text("Their live profile name: $theirProfileName")
-                            },
-                            singleLine = true,
-                            shape = RoundedCornerShape(14.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("rename_friend_input")
-                        )
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            OutlinedButton(
-                                onClick = {
-                                    renameInput = displayedFriendName
-                                    isEditingName = false
-                                },
-                                modifier = Modifier.weight(1f)
-                            ) {
-                                Text("Cancel")
-                            }
-                            Button(
-                                onClick = {
-                                    val cleaned = renameInput.trim()
-                                    if (cleaned.isNotEmpty()) {
-                                        onRenameFriend(cleaned)
-                                        isEditingName = false
-                                    }
-                                },
-                                enabled = renameInput.trim().isNotEmpty(),
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .testTag("save_friend_rename_button")
-                            ) {
-                                Text("Save")
-                            }
-                        }
-                    } else {
-                        Column(
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(2.dp),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.Center,
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Text(
-                                    text = displayedFriendName,
-                                    style = MaterialTheme.typography.titleLarge,
-                                    fontWeight = FontWeight.Bold,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                IconButton(
-                                    onClick = { isEditingName = true },
-                                    modifier = Modifier.testTag("edit_friend_name_button")
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Filled.Edit,
-                                        contentDescription = "Set custom chat nickname",
-                                        tint = MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                }
-                            }
-                            if (hasCustomNickname) {
-                                Text(
-                                    text = "Their profile name: $theirProfileName",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.testTag("friend_real_profile_name_text")
-                                )
-                                TextButton(
-                                    onClick = { onClearFriendNickname() },
-                                    modifier = Modifier.testTag("reset_friend_nickname_button")
-                                ) {
-                                    Text("Use their profile name")
-                                }
-                            }
-                        }
-                    }
-
-                    Surface(
-                        color = MaterialTheme.colorScheme.surfaceVariant,
-                        shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Column(
-                            verticalArrangement = Arrangement.spacedBy(4.dp),
-                            modifier = Modifier.padding(12.dp)
-                        ) {
-                            Text(
-                                text = "Their Profile Name: $theirProfileName",
-                                style = MaterialTheme.typography.labelLarge,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                            Text(
-                                text = "Profile ID: ${friend.friendHandle}",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                            Text(
-                                text = statusLine,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = if (isFriendOnline) Color(0xFF16A34A) else MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                            Text(
-                                text = "Persistent ECDH P-256 end-to-end encryption active",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.primary
-                            )
-                        }
-                    }
-
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        OutlinedButton(
-                            onClick = {
-                                showFriendProfileDialog = false
-                                onStartAudioCall()
-                            },
-                            shape = RoundedCornerShape(14.dp),
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Icon(Icons.Filled.Call, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text("Audio")
-                        }
-                        Button(
-                            onClick = {
-                                showFriendProfileDialog = false
-                                onStartVideoCall()
-                            },
-                            shape = RoundedCornerShape(14.dp),
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Icon(Icons.Filled.Videocam, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text("Video")
-                        }
-                    }
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = { showFriendProfileDialog = false }) { Text("Done") }
-            }
-        )
-    }
+    // Chat profile is now rendered inline via the downward-animated overlay inside the main Box above.
 
     if (showFullscreenFriendAvatar) {
         FullScreenAvatarViewerDialog(
@@ -1475,50 +2201,44 @@ fun EncryptedChatScreen(
 }
 
 @Composable
-private fun AttachOptionRow(
+private fun WhatsAppAttachGridItem(
     icon: ImageVector,
-    title: String,
-    subtitle: String,
+    label: String,
+    circleColor: Color,
     testTag: String,
     onClick: () -> Unit
 ) {
-    Surface(
-        shape = RoundedCornerShape(12.dp),
-        color = MaterialTheme.colorScheme.surfaceVariant,
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(6.dp),
         modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
+            .width(68.dp)
+            .clip(RoundedCornerShape(14.dp))
             .clickable(onClick = onClick)
+            .padding(vertical = 4.dp)
             .testTag(testTag)
     ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-            modifier = Modifier.padding(12.dp)
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier
+                .size(54.dp)
+                .clip(CircleShape)
+                .background(circleColor)
         ) {
-            Box(
-                contentAlignment = Alignment.Center,
-                modifier = Modifier
-                    .size(40.dp)
-                    .clip(CircleShape)
-                    .background(MaterialTheme.colorScheme.primaryContainer)
-            ) {
-                Icon(
-                    imageVector = icon,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                    modifier = Modifier.size(20.dp)
-                )
-            }
-            Column(modifier = Modifier.weight(1f)) {
-                Text(title, style = MaterialTheme.typography.titleSmall)
-                Text(
-                    text = subtitle,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
+            Icon(
+                imageVector = icon,
+                contentDescription = label,
+                tint = Color.White,
+                modifier = Modifier.size(26.dp)
+            )
         }
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurface,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
     }
 }
 
@@ -1531,13 +2251,29 @@ private fun WhatsAppMessageBubble(
     isPlayingAudio: Boolean,
     isSelected: Boolean,
     isSelectionMode: Boolean,
+    currentUserId: String,
     onToggleSelect: () -> Unit,
+    onSwipeToReply: () -> Unit,
+    onTapReaction: (String) -> Unit,
     onOpenImage: (File) -> Unit,
     onPlayVideo: () -> Unit,
     onToggleAudio: () -> Unit,
     onOpenDocument: () -> Unit,
     onSaveDocument: () -> Unit
 ) {
+    val haptic = LocalHapticFeedback.current
+    val density = LocalDensity.current
+    val maxSwipePx = with(density) { 68.dp.toPx() }
+    val triggerSwipePx = with(density) { 44.dp.toPx() }
+    var rawSwipePx by remember(message.id) { mutableFloatStateOf(0f) }
+    var triggeredSwipeHaptic by remember(message.id) { mutableStateOf(false) }
+    val animatedSwipePx by animateFloatAsState(
+        targetValue = rawSwipePx,
+        animationSpec = tween(durationMillis = if (rawSwipePx == 0f) 180 else 0),
+        label = "swipe_reply_offset"
+    )
+    val replyRevealAlpha = (animatedSwipePx / triggerSwipePx).coerceIn(0f, 1f)
+
     val timeText = remember(message.timestampMillis) {
         SimpleDateFormat("h:mm a", Locale.getDefault()).format(Date(message.timestampMillis))
     }
@@ -1552,64 +2288,213 @@ private fun WhatsAppMessageBubble(
         else -> MaterialTheme.colorScheme.onSurface
     }
 
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = if (message.isMine) Arrangement.End else Arrangement.Start,
+    Box(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
-            .background(
-                if (isSelected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
-                else Color.Transparent
+            .then(
+                if (!message.deletedForEveryone && !isSelectionMode) {
+                    Modifier.pointerInput(message.id) {
+                        detectHorizontalDragGestures(
+                            onDragEnd = {
+                                if (rawSwipePx >= triggerSwipePx) {
+                                    onSwipeToReply()
+                                }
+                                rawSwipePx = 0f
+                                triggeredSwipeHaptic = false
+                            },
+                            onDragCancel = {
+                                rawSwipePx = 0f
+                                triggeredSwipeHaptic = false
+                            },
+                            onHorizontalDrag = { change, dragAmount ->
+                                val next = (rawSwipePx + dragAmount * 0.72f).coerceIn(0f, maxSwipePx)
+                                if (next > 0f) {
+                                    change.consume()
+                                }
+                                rawSwipePx = next
+                                if (next >= triggerSwipePx && !triggeredSwipeHaptic) {
+                                    triggeredSwipeHaptic = true
+                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                }
+                            }
+                        )
+                    }
+                } else {
+                    Modifier
+                }
             )
-            .combinedClickable(
-                onClick = { if (isSelectionMode) onToggleSelect() },
-                onLongClick = onToggleSelect
-            )
-            .padding(horizontal = 4.dp, vertical = 2.dp)
     ) {
-        if (isSelected) {
+        // Reply arrow revealed behind bubble while swiping right
+        if (replyRevealAlpha > 0.05f) {
             Box(
                 contentAlignment = Alignment.Center,
                 modifier = Modifier
-                    .padding(end = 8.dp)
-                    .size(22.dp)
+                    .align(Alignment.CenterStart)
+                    .padding(start = 10.dp)
+                    .size(34.dp)
+                    .alpha(replyRevealAlpha)
                     .clip(CircleShape)
-                    .background(MaterialTheme.colorScheme.primary)
+                    .background(MaterialTheme.colorScheme.primaryContainer)
             ) {
                 Icon(
-                    imageVector = Icons.Filled.Check,
-                    contentDescription = "Selected message",
-                    tint = MaterialTheme.colorScheme.onPrimary,
-                    modifier = Modifier.size(14.dp)
+                    imageVector = Icons.AutoMirrored.Filled.Reply,
+                    contentDescription = "Reply",
+                    tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                    modifier = Modifier.size(18.dp)
                 )
             }
         }
-        Surface(
-            color = bubbleColor,
-            contentColor = contentColor,
-            shadowElevation = 0.5.dp,
-            border = if (isSelected) {
-                BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary)
-            } else if (message.isMine && !message.deletedForEveryone) {
-                null
-            } else {
-                BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant)
-            },
-            shape = RoundedCornerShape(
-                topStart = if (message.isMine) 16.dp else 4.dp,
-                topEnd = if (message.isMine) 4.dp else 16.dp,
-                bottomStart = 16.dp,
-                bottomEnd = 16.dp
-            ),
+
+        Column(
+            horizontalAlignment = if (message.isMine) Alignment.End else Alignment.Start,
             modifier = Modifier
-                .widthIn(min = 96.dp, max = 304.dp)
-                .combinedClickable(
-                    onClick = { if (isSelectionMode) onToggleSelect() },
-                    onLongClick = onToggleSelect
-                )
+                .fillMaxWidth()
+                .offset { IntOffset(animatedSwipePx.roundToInt(), 0) }
         ) {
-            Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = if (message.isMine) Arrangement.End else Arrangement.Start,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(
+                        if (isSelected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
+                        else Color.Transparent
+                    )
+                    .combinedClickable(
+                        onClick = { if (isSelectionMode) onToggleSelect() },
+                        onLongClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                            onToggleSelect()
+                        }
+                    )
+                    .padding(horizontal = 4.dp, vertical = 2.dp)
+            ) {
+                if (isSelected) {
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .padding(end = 8.dp)
+                            .size(22.dp)
+                            .clip(CircleShape)
+                            .background(MaterialTheme.colorScheme.primary)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Check,
+                            contentDescription = "Selected message",
+                            tint = MaterialTheme.colorScheme.onPrimary,
+                            modifier = Modifier.size(14.dp)
+                        )
+                    }
+                }
+                val bubbleStyle = com.example.settings.LocalAppSettings.current.chatBubbleStyle
+                val bubbleCorner = bubbleStyle.cornerDp.dp
+                val bubbleShape = RoundedCornerShape(
+                    topStart = if (message.isMine) bubbleCorner else 4.dp,
+                    topEnd = if (message.isMine) 4.dp else bubbleCorner,
+                    bottomStart = bubbleCorner,
+                    bottomEnd = bubbleCorner
+                )
+                val useGradient = message.isMine && !message.deletedForEveryone && bubbleStyle.useGradientOutgoing
+                Surface(
+                    color = if (useGradient) Color.Transparent else bubbleColor,
+                    contentColor = contentColor,
+                    shadowElevation = if (useGradient) 0.dp else 0.5.dp,
+                    border = if (isSelected) {
+                        BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary)
+                    } else if (message.isMine && !message.deletedForEveryone) {
+                        if (bubbleStyle.outlinedOutgoing) BorderStroke(1.2.dp, MaterialTheme.colorScheme.primary) else null
+                    } else {
+                        BorderStroke(if (bubbleStyle.outlinedOutgoing) 1.dp else 0.5.dp, MaterialTheme.colorScheme.outlineVariant)
+                    },
+                    shape = bubbleShape,
+                    modifier = Modifier
+                        .widthIn(min = 96.dp, max = 304.dp)
+                        .then(
+                            if (useGradient) {
+                                Modifier
+                                    .clip(bubbleShape)
+                                    .background(
+                                        Brush.horizontalGradient(
+                                            listOf(
+                                                MaterialTheme.colorScheme.primary,
+                                                MaterialTheme.colorScheme.tertiary
+                                            )
+                                        )
+                                    )
+                            } else Modifier
+                        )
+                        .combinedClickable(
+                            onClick = { if (isSelectionMode) onToggleSelect() },
+                            onLongClick = {
+                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                onToggleSelect()
+                            }
+                        )
+                ) {
+                    Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+                        if (!message.deletedForEveryone && message.isForwarded) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                modifier = Modifier.padding(bottom = 3.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Filled.Forward,
+                                    contentDescription = "Forwarded",
+                                    tint = contentColor.copy(alpha = 0.7f),
+                                    modifier = Modifier.size(13.dp)
+                                )
+                                Text(
+                                    text = "Forwarded",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontStyle = FontStyle.Italic),
+                                    color = contentColor.copy(alpha = 0.72f)
+                                )
+                            }
+                        }
+
+                        if (!message.deletedForEveryone && !message.replyToPreview.isNullOrBlank()) {
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = MaterialTheme.colorScheme.surface.copy(alpha = if (message.isMine) 0.28f else 0.65f),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(bottom = 6.dp)
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .width(3.dp)
+                                            .height(30.dp)
+                                            .clip(RoundedCornerShape(999.dp))
+                                            .background(MaterialTheme.colorScheme.primary)
+                                    )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        if (!message.replyToSender.isNullOrBlank()) {
+                                            Text(
+                                                text = message.replyToSender,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.Bold,
+                                                color = MaterialTheme.colorScheme.primary,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                        Text(
+                                            text = message.replyToPreview,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = contentColor.copy(alpha = 0.8f),
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                            }
+                        }
                 if (message.deletedForEveryone) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
@@ -1636,11 +2521,26 @@ private fun WhatsAppMessageBubble(
                     // Rich Encrypted Media / Document Content
                     when (message.messageType) {
                         ChatMessageType.IMAGE -> {
+                            val imageAspectRatio by produceState<Float?>(
+                                initialValue = null,
+                                key1 = decryptedFile?.absolutePath
+                            ) {
+                                value = if (decryptedFile != null && decryptedFile.exists()) {
+                                    withContext(Dispatchers.IO) {
+                                        readNaturalImageAspectRatio(decryptedFile)
+                                    }
+                                } else {
+                                    null
+                                }
+                            }
+                            val resolvedRatio = (imageAspectRatio ?: (4f / 3f)).coerceIn(0.55f, 2.2f)
+                            val preserveFullFrame = imageAspectRatio != null && imageAspectRatio!! in 0.55f..2.2f
                             Box(
                                 contentAlignment = Alignment.Center,
                                 modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(180.dp)
+                                    .widthIn(min = 140.dp, max = 264.dp)
+                                    .heightIn(min = 110.dp, max = 340.dp)
+                                    .aspectRatio(resolvedRatio)
                                     .clip(RoundedCornerShape(12.dp))
                                     .background(Color.Black.copy(alpha = 0.14f))
                                     .clickable {
@@ -1652,7 +2552,7 @@ private fun WhatsAppMessageBubble(
                                         AsyncImage(
                                             model = decryptedFile,
                                             contentDescription = message.attachmentName ?: "Encrypted photo",
-                                            contentScale = ContentScale.Crop,
+                                            contentScale = if (preserveFullFrame) ContentScale.Fit else ContentScale.Crop,
                                             modifier = Modifier.fillMaxSize()
                                         )
                                     }
@@ -1671,61 +2571,141 @@ private fun WhatsAppMessageBubble(
                         }
 
                         ChatMessageType.VIDEO -> {
-                            Surface(
-                                color = Color.Black.copy(alpha = 0.78f),
-                                shape = RoundedCornerShape(12.dp),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .clickable(onClick = onPlayVideo)
+                            val videoPreview by produceState<Pair<Bitmap?, Float>?>(
+                                initialValue = null,
+                                key1 = decryptedFile?.absolutePath
                             ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                    modifier = Modifier.padding(12.dp)
+                                value = if (decryptedFile != null && decryptedFile.exists()) {
+                                    withContext(Dispatchers.IO) {
+                                        extractVideoThumbnailAndRatio(decryptedFile)
+                                    }
+                                } else {
+                                    null
+                                }
+                            }
+                            val thumbBitmap = videoPreview?.first
+                            if (thumbBitmap != null) {
+                                val videoRatio = (videoPreview?.second ?: (16f / 9f)).coerceIn(0.55f, 2.2f)
+                                Box(
+                                    contentAlignment = Alignment.Center,
+                                    modifier = Modifier
+                                        .widthIn(min = 160.dp, max = 264.dp)
+                                        .heightIn(min = 120.dp, max = 320.dp)
+                                        .aspectRatio(videoRatio)
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .background(Color.Black)
+                                        .clickable(onClick = onPlayVideo)
                                 ) {
+                                    Image(
+                                        bitmap = thumbBitmap.asImageBitmap(),
+                                        contentDescription = message.attachmentName ?: "Encrypted video",
+                                        contentScale = ContentScale.Fit,
+                                        modifier = Modifier.fillMaxSize()
+                                    )
                                     Box(
                                         contentAlignment = Alignment.Center,
                                         modifier = Modifier
-                                            .size(42.dp)
+                                            .size(48.dp)
                                             .clip(CircleShape)
-                                            .background(MaterialTheme.colorScheme.primary)
+                                            .background(Color.Black.copy(alpha = 0.62f))
                                     ) {
                                         if (isLoadingAttachment) {
                                             CircularProgressIndicator(
-                                                color = MaterialTheme.colorScheme.onPrimary,
-                                                modifier = Modifier.size(18.dp),
+                                                color = Color.White,
+                                                modifier = Modifier.size(20.dp),
                                                 strokeWidth = 2.dp
                                             )
                                         } else {
                                             Icon(
                                                 imageVector = Icons.Filled.PlayArrow,
                                                 contentDescription = "Play video",
-                                                tint = MaterialTheme.colorScheme.onPrimary
+                                                tint = Color.White,
+                                                modifier = Modifier.size(28.dp)
                                             )
                                         }
                                     }
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            text = message.attachmentName ?: "Encrypted Video",
-                                            style = MaterialTheme.typography.labelLarge,
-                                            color = Color.White,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                        Text(
-                                            text = buildString {
-                                                append("Tap to decrypt & play")
-                                                if (message.attachmentDurationSec > 0) {
-                                                    append(" • ${MediaAttachmentHelper.formatSeconds(message.attachmentDurationSec)}")
-                                                }
-                                                if (message.attachmentSizeBytes > 0L) {
-                                                    append(" • ${MediaAttachmentHelper.formatByteSize(message.attachmentSizeBytes)}")
-                                                }
-                                            },
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = Color.White.copy(alpha = 0.78f)
-                                        )
+                                    if (message.attachmentDurationSec > 0 || message.attachmentSizeBytes > 0L) {
+                                        Surface(
+                                            color = Color.Black.copy(alpha = 0.65f),
+                                            shape = RoundedCornerShape(8.dp),
+                                            modifier = Modifier
+                                                .align(Alignment.BottomStart)
+                                                .padding(8.dp)
+                                        ) {
+                                            Text(
+                                                text = buildString {
+                                                    if (message.attachmentDurationSec > 0) {
+                                                        append(MediaAttachmentHelper.formatSeconds(message.attachmentDurationSec))
+                                                    }
+                                                    if (message.attachmentSizeBytes > 0L) {
+                                                        if (isNotEmpty()) append(" • ")
+                                                        append(MediaAttachmentHelper.formatByteSize(message.attachmentSizeBytes))
+                                                    }
+                                                },
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = Color.White,
+                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                            } else {
+                                Surface(
+                                    color = Color.Black.copy(alpha = 0.78f),
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .clickable(onClick = onPlayVideo)
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                        modifier = Modifier.padding(12.dp)
+                                    ) {
+                                        Box(
+                                            contentAlignment = Alignment.Center,
+                                            modifier = Modifier
+                                                .size(42.dp)
+                                                .clip(CircleShape)
+                                                .background(MaterialTheme.colorScheme.primary)
+                                        ) {
+                                            if (isLoadingAttachment) {
+                                                CircularProgressIndicator(
+                                                    color = MaterialTheme.colorScheme.onPrimary,
+                                                    modifier = Modifier.size(18.dp),
+                                                    strokeWidth = 2.dp
+                                                )
+                                            } else {
+                                                Icon(
+                                                    imageVector = Icons.Filled.PlayArrow,
+                                                    contentDescription = "Play video",
+                                                    tint = MaterialTheme.colorScheme.onPrimary
+                                                )
+                                            }
+                                        }
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = message.attachmentName ?: "Encrypted Video",
+                                                style = MaterialTheme.typography.labelLarge,
+                                                color = Color.White,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            Text(
+                                                text = buildString {
+                                                    append("Tap to decrypt & play")
+                                                    if (message.attachmentDurationSec > 0) {
+                                                        append(" • ${MediaAttachmentHelper.formatSeconds(message.attachmentDurationSec)}")
+                                                    }
+                                                    if (message.attachmentSizeBytes > 0L) {
+                                                        append(" • ${MediaAttachmentHelper.formatByteSize(message.attachmentSizeBytes)}")
+                                                    }
+                                                },
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = Color.White.copy(alpha = 0.78f)
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -1902,15 +2882,141 @@ private fun WhatsAppMessageBubble(
                     )
                     if (message.isMine && !message.deletedForEveryone) {
                         Spacer(modifier = Modifier.width(4.dp))
+                        val tickIcon = when (message.deliveryStatus) {
+                            MessageDeliveryStatus.DELIVERED,
+                            MessageDeliveryStatus.READ -> Icons.Filled.DoneAll
+                            MessageDeliveryStatus.SENDING,
+                            MessageDeliveryStatus.SENT -> Icons.Filled.Done
+                        }
+                        val tickTint = when (message.deliveryStatus) {
+                            MessageDeliveryStatus.READ -> Color(0xFF38BDF8)
+                            else -> contentColor.copy(alpha = 0.68f)
+                        }
+                        val tickDesc = when (message.deliveryStatus) {
+                            MessageDeliveryStatus.READ -> "Read"
+                            MessageDeliveryStatus.DELIVERED -> "Delivered"
+                            MessageDeliveryStatus.SENT -> "Sent"
+                            MessageDeliveryStatus.SENDING -> "Sending"
+                        }
                         Icon(
-                            imageVector = Icons.Filled.DoneAll,
-                            contentDescription = "Sent",
-                            tint = MaterialTheme.colorScheme.primary,
+                            imageVector = tickIcon,
+                            contentDescription = tickDesc,
+                            tint = tickTint,
                             modifier = Modifier.size(15.dp)
                         )
+                    }
+                }
+            }
+            }
+            }
+
+            // Emoji Reaction Badges anchored cleanly under the bubble
+            if (!message.deletedForEveryone && message.reactions.isNotEmpty()) {
+                val grouped = remember(message.reactions) {
+                    message.reactions.values
+                        .filter { it.isNotBlank() }
+                        .groupingBy { it }
+                        .eachCount()
+                        .entries
+                        .toList()
+                }
+                if (grouped.isNotEmpty()) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        modifier = Modifier
+                            .padding(horizontal = 10.dp)
+                            .offset(y = (-4).dp)
+                    ) {
+                        grouped.forEach { (emoji, count) ->
+                            val isMyReaction = message.reactions[currentUserId] == emoji
+                            Surface(
+                                shape = RoundedCornerShape(999.dp),
+                                color = if (isMyReaction) {
+                                    MaterialTheme.colorScheme.primaryContainer
+                                } else {
+                                    MaterialTheme.colorScheme.surfaceContainerHigh
+                                },
+                                border = BorderStroke(
+                                    width = 1.dp,
+                                    color = if (isMyReaction) {
+                                        MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)
+                                    } else {
+                                        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)
+                                    }
+                                ),
+                                shadowElevation = 1.dp,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .clickable { onTapReaction(emoji) }
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(3.dp),
+                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                                ) {
+                                    Text(text = emoji, fontSize = 13.sp)
+                                    if (count > 1) {
+                                        Text(
+                                            text = "$count",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = MaterialTheme.colorScheme.onSurface
+                                        )
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }
         }
     }
 }
+
+private fun readNaturalImageAspectRatio(file: File): Float? {
+    return runCatching {
+        val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(file.absolutePath, opts)
+        val rawW = opts.outWidth
+        val rawH = opts.outHeight
+        if (rawW <= 0 || rawH <= 0) return@runCatching null
+        val orientation = runCatching {
+            ExifInterface(file.absolutePath).getAttributeInt(
+                ExifInterface.TAG_ORIENTATION,
+                ExifInterface.ORIENTATION_NORMAL
+            )
+        }.getOrDefault(ExifInterface.ORIENTATION_NORMAL)
+        val rotated = orientation == ExifInterface.ORIENTATION_ROTATE_90 ||
+            orientation == ExifInterface.ORIENTATION_ROTATE_270 ||
+            orientation == ExifInterface.ORIENTATION_TRANSPOSE ||
+            orientation == ExifInterface.ORIENTATION_TRANSVERSE
+        val w = if (rotated) rawH else rawW
+        val h = if (rotated) rawW else rawH
+        val ratio = w.toFloat() / h.toFloat()
+        if (ratio.isFinite() && ratio > 0.1f) ratio else null
+    }.getOrNull()
+}
+
+private fun extractVideoThumbnailAndRatio(file: File): Pair<Bitmap?, Float>? {
+    val retriever = MediaMetadataRetriever()
+    return try {
+        retriever.setDataSource(file.absolutePath)
+        val rawW = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: 0
+        val rawH = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: 0
+        val rotation = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull() ?: 0
+        val frame = retriever.getFrameAtTime(0L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+        val w = if (rotation == 90 || rotation == 270) rawH else rawW
+        val h = if (rotation == 90 || rotation == 270) rawW else rawH
+        val ratio = when {
+            w > 0 && h > 0 -> w.toFloat() / h.toFloat()
+            frame != null && frame.width > 0 && frame.height > 0 -> frame.width.toFloat() / frame.height.toFloat()
+            else -> 16f / 9f
+        }
+        frame to (if (ratio.isFinite() && ratio > 0.1f) ratio else 16f / 9f)
+    } catch (_: Exception) {
+        null
+    } finally {
+        runCatching { retriever.release() }
+    }
+}
+

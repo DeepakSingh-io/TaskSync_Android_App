@@ -315,18 +315,11 @@ internal fun SettingsCallSubPage(
                                 tint = MaterialTheme.colorScheme.onPrimaryContainer
                             )
                         }
-                        Column {
-                            Text(
-                                text = "Video Call Resolution",
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                            Text(
-                                text = "Choose quality for cloud-relayed & direct video calls",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
+                        Text(
+                            text = "Video Call Resolution",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold
+                        )
                     }
 
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
@@ -383,12 +376,6 @@ internal fun SettingsCallSubPage(
                                             }
                                         }
                                     }
-                                    Spacer(modifier = Modifier.height(2.dp))
-                                    Text(
-                                        text = preset.subtitle,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
                                 }
 
                                 Box(
@@ -427,38 +414,23 @@ internal fun SettingsCallSubPage(
         }
 
         item(key = "cloud_video_info_card") {
-            Surface(
-                shape = RoundedCornerShape(18.dp),
-                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 20.dp)
+                    .padding(horizontal = 20.dp, vertical = 4.dp)
             ) {
-                Row(
-                    verticalAlignment = Alignment.Top,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    modifier = Modifier.padding(16.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.CloudSync,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.padding(top = 2.dp)
-                    )
-                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text(
-                            text = "Cloud Video Calling Active",
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                        Text(
-                            text = "Video calls stay connected through Cloud Video Relay at your chosen resolution (Low by default), ensuring smooth two-way video even on restricted mobile networks or strict Wi-Fi firewalls.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                }
+                Icon(
+                    imageVector = Icons.Filled.CloudSync,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary
+                )
+                Text(
+                    text = "Cloud Video Calling Active",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold
+                )
             }
         }
 
@@ -527,18 +499,11 @@ internal fun SettingsCallSubPage(
                                 tint = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
-                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Text(
-                                text = "No saved call recordings yet",
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                            Text(
-                                text = "Tap Record during any live audio or video call to save an on-device WAV recording here. Recordings stay private on your device and can be played or exported anytime.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
+                        Text(
+                            text = "No saved call recordings yet",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold
+                        )
                     }
                 }
             }
@@ -820,7 +785,7 @@ internal fun SettingsNotificationsSubPage(
                             )
                             Text(
                                 text = if (hasPermission) {
-                                    "Task Sync can deliver incoming call rings, encrypted chat alerts, and scheduled alarms."
+                                    "MediaChat can deliver incoming call rings, encrypted chat alerts, and scheduled alarms."
                                 } else {
                                     "Allow Android notification permission so you never miss incoming calls, messages, or task alarms."
                                 },
@@ -961,7 +926,7 @@ internal fun SettingsNotificationsSubPage(
                         checked = preferences.soundAndVibration,
                         testTag = "notif_toggle_sound",
                         onCheckedChange = {
-                            onPreferencesChange(preferences.copy(soundAndVibration = it))
+                            onPreferencesChange(preferences.copy(soundEnabled = it, vibrationEnabled = it))
                         }
                     )
                 }
@@ -1049,18 +1014,12 @@ private fun NotificationToggleRow(
             )
         }
         Spacer(modifier = Modifier.width(12.dp))
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = title,
-                style = MaterialTheme.typography.titleSmall,
-                fontWeight = FontWeight.Medium
-            )
-            Text(
-                text = subtitle,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-        }
+        Text(
+            text = title,
+            style = MaterialTheme.typography.titleSmall,
+            fontWeight = FontWeight.Medium,
+            modifier = Modifier.weight(1f)
+        )
         Spacer(modifier = Modifier.width(8.dp))
         Switch(
             checked = checked,
@@ -1134,13 +1093,13 @@ internal fun SettingsUpdatesSubPage(
                         }
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "TASK SYNC",
+                                text = "MEDIACHAT",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = selectedAccent.darkPrimary,
                                 fontWeight = FontWeight.SemiBold
                             )
                             Text(
-                                text = "Task Sync $versionLabel",
+                                text = "MediaChat $versionLabel",
                                 style = MaterialTheme.typography.titleLarge,
                                 fontWeight = FontWeight.Bold,
                                 color = Color.White,
@@ -1308,7 +1267,7 @@ internal fun SettingsUpdatesSubPage(
                             fontWeight = FontWeight.SemiBold
                         )
                         Text(
-                            text = "Your cloud-synced tasks, chat identity keys, and local vault encryption metadata remain intact whenever you update Task Sync to a newer release.",
+                            text = "Your cloud-synced tasks, chat identity keys, and local vault encryption metadata remain intact whenever you update MediaChat to a newer release.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -1412,7 +1371,7 @@ internal fun SettingsPrivacyPolicySubPage(
                                 fontWeight = FontWeight.SemiBold
                             )
                             Text(
-                                text = "Task Sync Privacy Policy",
+                                text = "MediaChat Privacy Policy",
                                 style = MaterialTheme.typography.titleLarge,
                                 fontWeight = FontWeight.Bold,
                                 color = Color.White
@@ -1426,7 +1385,7 @@ internal fun SettingsPrivacyPolicySubPage(
                     }
 
                     Text(
-                        text = "Task Sync is designed with privacy at its core. We never sell your personal data, never serve third-party ads, and protect your chats and local vault files with strong encryption.",
+                        text = "MediaChat is designed with privacy at its core. We never sell your personal data, never serve third-party ads, and protect your chats and local vault files with strong encryption.",
                         style = MaterialTheme.typography.bodySmall,
                         color = Color(0xFFE2E8F0)
                     )
@@ -1465,7 +1424,7 @@ internal fun SettingsPrivacyPolicySubPage(
                 items = listOf(
                     "Microphone & Camera: Requested only when placing or answering voice/video calls, recording voice notes, or saving an optional call recording.",
                     "Notifications: Used to alert you of incoming calls, new encrypted messages, and scheduled task alarms. Configurable anytime in Settings > Notifications.",
-                    "Photo Picker & Storage Access Framework (SAF): Task Sync uses Android's zero-permission system pickers so the app accesses only the specific photos, documents, or vault folder you explicitly select.",
+                    "Photo Picker & Storage Access Framework (SAF): MediaChat uses Android's zero-permission system pickers so the app accesses only the specific photos, documents, program folders, or vault folder you explicitly select.",
                     "Alarms & Foreground Services: Used solely to trigger scheduled task alarms accurately and keep active voice/video calls connected while minimized."
                 )
             )
@@ -1500,9 +1459,9 @@ internal fun SettingsPrivacyPolicySubPage(
                 icon = Icons.Filled.VerifiedUser,
                 title = "6. Children's Privacy & Policy Changes",
                 items = listOf(
-                    "Age Requirement: Task Sync is not directed to children under 13 (or the minimum digital consent age in your jurisdiction), and we do not knowingly collect personal data from children.",
+                    "Age Requirement: MediaChat is not directed to children under 13 (or the minimum digital consent age in your jurisdiction), and we do not knowingly collect personal data from children.",
                     "Policy Updates: When we update this Privacy Policy to reflect new features or legal requirements, we update the effective date above and keep the full policy accessible inside Settings > Privacy & Policy.",
-                    "Terms of Use: By using Task Sync, you agree to use messaging, calling, and call recording features lawfully, including obtaining consent from call participants where required by local recording laws."
+                    "Terms of Use: By using MediaChat, you agree to use messaging, calling, and call recording features lawfully, including obtaining consent from call participants where required by local recording laws."
                 )
             )
         }
@@ -1511,9 +1470,9 @@ internal fun SettingsPrivacyPolicySubPage(
             OutlinedButton(
                 onClick = {
                     val summary = buildString {
-                        appendLine("Task Sync Privacy & Policy (Effective November 2026, v${BuildConfig.VERSION_NAME})")
+                        appendLine("MediaChat Privacy & Policy (Effective November 2026, v${BuildConfig.VERSION_NAME})")
                         appendLine("- Account & Tasks: Google Sign-In identity and tasks/projects synced securely via Firebase.")
-                        appendLine("- Encryption: End-to-end encrypted chats, AES-256-GCM on-device Storage Vault, local-only WAV call recordings.")
+                        appendLine("- Encryption: End-to-end encrypted chats, AES-256-GCM on-device Private Vault, local-only WAV call recordings.")
                         appendLine("- Permissions: Camera/Mic for calls, Notifications for alerts, zero-permission Photo/Document pickers.")
                         appendLine("- No data selling or third-party ads. Permanent account deletion available in Settings with a 7-day grace period.")
                     }

@@ -1,8 +1,12 @@
 package com.example
 
 import android.Manifest
+import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -10,7 +14,18 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -21,18 +36,25 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBars
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.PagerDefaults
+import androidx.compose.foundation.pager.PagerSnapDistance
+import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Chat
 import androidx.compose.material.icons.automirrored.outlined.Chat
-import androidx.compose.material.icons.filled.Alarm
-import androidx.compose.material.icons.filled.Memory
+import androidx.compose.material.icons.filled.Call
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.DonutLarge
+import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material.icons.filled.TaskAlt
-import androidx.compose.material.icons.outlined.Alarm
-import androidx.compose.material.icons.outlined.Memory
+import androidx.compose.material.icons.outlined.Call
+import androidx.compose.material.icons.outlined.DonutLarge
 import androidx.compose.material.icons.outlined.Settings
-import androidx.compose.material.icons.outlined.TaskAlt
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Icon
@@ -42,8 +64,7 @@ import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.SnackbarHost
-import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -53,11 +74,16 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.credentials.CredentialManager
@@ -66,36 +92,34 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
-import com.example.auth.CloudSyncAccountManager
 import com.example.auth.signOut
 import com.example.auth.switchGoogleAccount
-import com.example.ui.assignedAlarmKey
-import com.example.data.NetworkMonitor
-import com.example.data.SyncedTask
 import com.example.data.TaskSyncRepository
 import com.example.friends.ChatCryptoManager
 import com.example.friends.FriendRepository
+import com.example.friends.ServerStorageLimitDialog
+import com.example.media.MediaRepository
 import com.example.notifications.SocialNotificationHelper
 import com.example.ui.AlarmsScreen
 import com.example.ui.AppDestination
+import com.example.ui.AppLockOverlay
 import com.example.ui.AuthScreen
 import com.example.ui.CallScreen
 import com.example.ui.FloatingOngoingCallBar
 import com.example.ui.FriendsScreen
 import com.example.ui.FriendsViewModel
+import com.example.ui.MandatoryUpdateDialog
 import com.example.ui.NotificationsSheet
 import com.example.ui.ProfileScreen
-import com.example.ui.SyncCenterScreen
-import com.example.ui.TaskEditorSheet
-import com.example.ui.TaskSyncViewModel
-import com.example.ui.TasksScreen
-import com.example.ui.UiState
 import com.example.ui.VaultScreen
 import com.example.ui.VaultViewModel
+import com.example.ui.WhatsAppMainTab
 import com.example.ui.theme.AppThemeAccent
 import com.example.ui.theme.AppThemeMode
 import com.example.ui.theme.TaskSyncTheme
 import com.example.ui.theme.ThemePreferenceStore
+import com.example.update.AppUpdateManager
+import com.example.update.UpdateNotificationHelper
 import com.example.vault.SafVaultFileManager
 import com.example.vault.VaultCloudConfigRepository
 import com.example.vault.VaultCryptoManager
@@ -103,21 +127,44 @@ import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.auth
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
+import kotlin.math.abs
+
+private data class MiniActionNotice(
+    val id: Long,
+    val message: String,
+    val isError: Boolean = false
+)
 
 private enum class ProfileSubScreen {
     NONE,
-    SYNC
+    VAULT,
+    ALARMS
+}
+
+private tailrec fun Context.findActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findActivity()
+    else -> null
 }
 
 class MainActivity : ComponentActivity() {
     private val pendingOpenChatFriendUid = MutableStateFlow<String?>(null)
     private val pendingOpenCallId = MutableStateFlow<String?>(null)
+    private val pendingOpenAppUpdates = MutableStateFlow(false)
+    private val appLockRequired = MutableStateFlow(false)
+    private var lastPausedMillis: Long = 0L
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        val initialSettings = com.example.settings.AppSettingsStore.ensureLoaded(applicationContext)
+        if (initialSettings.appLockEnabled) {
+            appLockRequired.value = true
+        }
         handleNotificationIntent(intent)
         setContent {
             val context = LocalContext.current
@@ -127,30 +174,71 @@ class MainActivity : ComponentActivity() {
             var selectedAccent by remember {
                 mutableStateOf(ThemePreferenceStore.loadAccent(context))
             }
+            val appSettings by com.example.settings.AppSettingsStore.settingsFlow.collectAsStateWithLifecycle()
+            val isAppLocked by appLockRequired.collectAsStateWithLifecycle()
             val openChatUid by pendingOpenChatFriendUid.collectAsStateWithLifecycle()
             val openCallId by pendingOpenCallId.collectAsStateWithLifecycle()
+            val openAppUpdates by pendingOpenAppUpdates.collectAsStateWithLifecycle()
 
             TaskSyncTheme(
                 themeMode = selectedThemeMode,
-                accent = selectedAccent
+                accent = selectedAccent,
+                appSettings = appSettings
             ) {
-                AppContent(
-                    selectedThemeMode = selectedThemeMode,
-                    onThemeModeChange = { mode ->
-                        selectedThemeMode = mode
-                        ThemePreferenceStore.saveThemeMode(context, mode)
-                    },
-                    selectedAccent = selectedAccent,
-                    onAccentChange = { accent ->
-                        selectedAccent = accent
-                        ThemePreferenceStore.saveAccent(context, accent)
-                    },
-                    pendingOpenChatFriendUid = openChatUid,
-                    onConsumedOpenChatIntent = { pendingOpenChatFriendUid.value = null },
-                    pendingOpenCallId = openCallId,
-                    onConsumedOpenCallIntent = { pendingOpenCallId.value = null }
-                )
+                Box(modifier = Modifier.fillMaxSize()) {
+                    if (isAppLocked && appSettings.appLockEnabled) {
+                        AppLockOverlay(
+                            appIconStyle = appSettings.appIconStyle,
+                            onUnlocked = {
+                                lastPausedMillis = 0L
+                                appLockRequired.value = false
+                            }
+                        )
+                    } else {
+                        AppContent(
+                            selectedThemeMode = selectedThemeMode,
+                            onThemeModeChange = { mode ->
+                                selectedThemeMode = mode
+                                ThemePreferenceStore.saveThemeMode(context, mode)
+                            },
+                            selectedAccent = selectedAccent,
+                            onAccentChange = { accent ->
+                                selectedAccent = accent
+                                ThemePreferenceStore.saveAccent(context, accent)
+                            },
+                            appSettings = appSettings,
+                            onUpdateAppSettings = { transform ->
+                                com.example.settings.AppSettingsStore.update(context, transform)
+                            },
+                            pendingOpenChatFriendUid = openChatUid,
+                            onConsumedOpenChatIntent = { pendingOpenChatFriendUid.value = null },
+                            pendingOpenCallId = openCallId,
+                            onConsumedOpenCallIntent = { pendingOpenCallId.value = null },
+                            pendingOpenAppUpdates = openAppUpdates,
+                            onConsumedOpenAppUpdatesIntent = { pendingOpenAppUpdates.value = false }
+                        )
+                    }
+                }
             }
+        }
+    }
+
+    override fun onStop() {
+        super.onStop()
+        if (!appLockRequired.value) {
+            lastPausedMillis = System.currentTimeMillis()
+        }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        if (com.example.ui.AppLockGuard.consumeExternalFlowSuppression()) {
+            lastPausedMillis = 0L
+            return
+        }
+        val settings = com.example.settings.AppSettingsStore.current(applicationContext)
+        if (settings.appLockEnabled && !appLockRequired.value && lastPausedMillis > 0L) {
+            appLockRequired.value = true
         }
     }
 
@@ -169,6 +257,9 @@ class MainActivity : ComponentActivity() {
         if (!callId.isNullOrBlank()) {
             pendingOpenCallId.value = callId
         }
+        if (intent?.getBooleanExtra(UpdateNotificationHelper.EXTRA_OPEN_APP_UPDATES, false) == true) {
+            pendingOpenAppUpdates.value = true
+        }
     }
 }
 
@@ -178,15 +269,41 @@ fun AppContent(
     onThemeModeChange: (AppThemeMode) -> Unit,
     selectedAccent: AppThemeAccent,
     onAccentChange: (AppThemeAccent) -> Unit,
+    appSettings: com.example.settings.AppSettings,
+    onUpdateAppSettings: ((com.example.settings.AppSettings) -> com.example.settings.AppSettings) -> Unit,
     pendingOpenChatFriendUid: String?,
     onConsumedOpenChatIntent: () -> Unit,
     pendingOpenCallId: String?,
-    onConsumedOpenCallIntent: () -> Unit
+    onConsumedOpenCallIntent: () -> Unit,
+    pendingOpenAppUpdates: Boolean = false,
+    onConsumedOpenAppUpdatesIntent: () -> Unit = {}
 ) {
+    val context = LocalContext.current
     var currentUser by remember { mutableStateOf(Firebase.auth.currentUser) }
     var authStatusBanner by remember { mutableStateOf<String?>(null) }
     var authGracePopupMessage by remember { mutableStateOf<String?>(null) }
     val appScope = rememberCoroutineScope()
+
+    val updateState by AppUpdateManager.state.collectAsStateWithLifecycle()
+    val pendingInstallConfirm by AppUpdateManager.pendingInstallConfirmationIntent.collectAsStateWithLifecycle()
+
+    LaunchedEffect(Unit) {
+        AppUpdateManager.maybeRunLaunchAutoUpdateCheck(context)
+    }
+
+    LaunchedEffect(pendingInstallConfirm) {
+        val confirmIntent = pendingInstallConfirm ?: return@LaunchedEffect
+        com.example.ui.AppLockGuard.beginExternalFlow()
+        runCatching {
+            val activity = context.findActivity()
+            if (activity != null) {
+                activity.startActivity(confirmIntent)
+            } else {
+                context.startActivity(confirmIntent)
+            }
+        }
+        AppUpdateManager.consumePendingInstallConfirmationIntent()
+    }
 
     DisposableEffect(Unit) {
         val listener = FirebaseAuth.AuthStateListener { auth ->
@@ -196,37 +313,50 @@ fun AppContent(
         onDispose { Firebase.auth.removeAuthStateListener(listener) }
     }
 
-    val user = currentUser
-    if (user == null) {
-        AuthScreen(
-            onAuthSuccess = {
-                authStatusBanner = null
-                authGracePopupMessage = null
-                currentUser = Firebase.auth.currentUser
-            },
-            statusBannerMessage = authStatusBanner,
-            onDismissStatusBanner = { authStatusBanner = null },
-            gracePopupMessage = authGracePopupMessage,
-            onDismissGracePopup = { authGracePopupMessage = null }
-        )
-    } else {
-        val uid = user.uid
-        key(uid) {
-            AuthenticatedWorkspace(
-                currentUserId = uid,
-                userDisplayName = user.displayName,
-                userEmail = user.email,
-                appScope = appScope,
-                selectedThemeMode = selectedThemeMode,
-                onThemeModeChange = onThemeModeChange,
-                selectedAccent = selectedAccent,
-                onAccentChange = onAccentChange,
-                pendingOpenChatFriendUid = pendingOpenChatFriendUid,
-                onConsumedOpenChatIntent = onConsumedOpenChatIntent,
-                pendingOpenCallId = pendingOpenCallId,
-                onConsumedOpenCallIntent = onConsumedOpenCallIntent,
-                onSetAuthBanner = { authStatusBanner = it },
-                onSetAuthGracePopup = { authGracePopupMessage = it }
+    Box(modifier = Modifier.fillMaxSize()) {
+        val user = currentUser
+        if (user == null) {
+            AuthScreen(
+                onAuthSuccess = {
+                    authStatusBanner = null
+                    authGracePopupMessage = null
+                    currentUser = Firebase.auth.currentUser
+                },
+                statusBannerMessage = authStatusBanner,
+                onDismissStatusBanner = { authStatusBanner = null },
+                gracePopupMessage = authGracePopupMessage,
+                onDismissGracePopup = { authGracePopupMessage = null }
+            )
+        } else {
+            val uid = user.uid
+            key(uid) {
+                AuthenticatedWorkspace(
+                    currentUserId = uid,
+                    userDisplayName = user.displayName,
+                    userEmail = user.email,
+                    appScope = appScope,
+                    selectedThemeMode = selectedThemeMode,
+                    onThemeModeChange = onThemeModeChange,
+                    selectedAccent = selectedAccent,
+                    onAccentChange = onAccentChange,
+                    appSettings = appSettings,
+                    onUpdateAppSettings = onUpdateAppSettings,
+                    pendingOpenChatFriendUid = pendingOpenChatFriendUid,
+                    onConsumedOpenChatIntent = onConsumedOpenChatIntent,
+                    pendingOpenCallId = pendingOpenCallId,
+                    onConsumedOpenCallIntent = onConsumedOpenCallIntent,
+                    pendingOpenAppUpdates = pendingOpenAppUpdates,
+                    onConsumedOpenAppUpdatesIntent = onConsumedOpenAppUpdatesIntent,
+                    onSetAuthBanner = { authStatusBanner = it },
+                    onSetAuthGracePopup = { authGracePopupMessage = it }
+                )
+            }
+        }
+
+        if (updateState.isMandatoryBlocking && updateState.activeManifest != null) {
+            MandatoryUpdateDialog(
+                updateState = updateState,
+                selectedAccent = selectedAccent
             )
         }
     }
@@ -242,10 +372,14 @@ private fun AuthenticatedWorkspace(
     onThemeModeChange: (AppThemeMode) -> Unit,
     selectedAccent: AppThemeAccent,
     onAccentChange: (AppThemeAccent) -> Unit,
+    appSettings: com.example.settings.AppSettings,
+    onUpdateAppSettings: ((com.example.settings.AppSettings) -> com.example.settings.AppSettings) -> Unit,
     pendingOpenChatFriendUid: String?,
     onConsumedOpenChatIntent: () -> Unit,
     pendingOpenCallId: String?,
     onConsumedOpenCallIntent: () -> Unit,
+    pendingOpenAppUpdates: Boolean,
+    onConsumedOpenAppUpdatesIntent: () -> Unit,
     onSetAuthBanner: (String?) -> Unit,
     onSetAuthGracePopup: (String?) -> Unit
 ) {
@@ -265,67 +399,22 @@ private fun AuthenticatedWorkspace(
                 context,
                 Manifest.permission.POST_NOTIFICATIONS
             ) == PackageManager.PERMISSION_GRANTED
-            if (!granted) {
+            val startupPrefs = context.applicationContext.getSharedPreferences(
+                "mediachat_startup_prefs",
+                Context.MODE_PRIVATE
+            )
+            val alreadyAskedOnce = startupPrefs.getBoolean("notif_perm_requested_once", false)
+            if (!granted && !alreadyAskedOnce) {
+                startupPrefs.edit().putBoolean("notif_perm_requested_once", true).apply()
+                com.example.ui.AppLockGuard.beginExternalFlow()
                 notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
             }
         }
     }
 
-    // Independent secondary FirebaseAuth strictly for Cloud Sync (Tasks & Projects).
-    // When unset or matching main account, Cloud Sync uses the primary app account.
-    val secondarySyncAuth = remember(context) { CloudSyncAccountManager.getSyncAuth(context) }
-    var syncOverrideUser by remember(secondarySyncAuth) { mutableStateOf(secondarySyncAuth.currentUser) }
-    DisposableEffect(secondarySyncAuth) {
-        val listener = FirebaseAuth.AuthStateListener { auth ->
-            syncOverrideUser = auth.currentUser
-        }
-        secondarySyncAuth.addAuthStateListener(listener)
-        onDispose { secondarySyncAuth.removeAuthStateListener(listener) }
+    val documentMediaRepository = remember(context) {
+        MediaRepository(context.applicationContext)
     }
-
-    val isUsingSeparateSyncAccount = syncOverrideUser != null && syncOverrideUser?.uid != currentUserId
-    val effectiveSyncUserId = if (isUsingSeparateSyncAccount) {
-        syncOverrideUser!!.uid
-    } else {
-        currentUserId
-    }
-    val effectiveSyncDisplayName = if (isUsingSeparateSyncAccount) {
-        syncOverrideUser?.displayName
-    } else {
-        userDisplayName
-    }
-    val effectiveSyncEmail = if (isUsingSeparateSyncAccount) {
-        syncOverrideUser?.email
-    } else {
-        userEmail
-    }
-
-    val viewModel: TaskSyncViewModel = viewModel(
-        key = "tasks_${effectiveSyncUserId}_${if (isUsingSeparateSyncAccount) "sep" else "main"}",
-        factory = viewModelFactory {
-            initializer {
-                val app = checkNotNull(this[APPLICATION_KEY]) {
-                    "APPLICATION_KEY missing from CreationExtras"
-                }
-                val repo = if (isUsingSeparateSyncAccount) {
-                    TaskSyncRepository(
-                        db = CloudSyncAccountManager.getConfiguredSyncFirestore(app),
-                        auth = CloudSyncAccountManager.getSyncAuth(app)
-                    )
-                } else {
-                    TaskSyncRepository(
-                        db = TaskSyncRepository.createConfiguredFirestore(app)
-                    )
-                }
-                TaskSyncViewModel(
-                    appContext = app,
-                    repository = repo,
-                    networkMonitor = NetworkMonitor(app),
-                    currentUserId = effectiveSyncUserId
-                )
-            }
-        }
-    )
 
     val vaultViewModel: VaultViewModel = viewModel(
         key = "vault_$currentUserId",
@@ -366,17 +455,6 @@ private fun AuthenticatedWorkspace(
         }
     )
 
-    val tasksState by viewModel.tasksState.collectAsStateWithLifecycle()
-    val projectsState by viewModel.projectsState.collectAsStateWithLifecycle()
-    val syncStatus by viewModel.syncStatus.collectAsStateWithLifecycle()
-    val armedTaskAlarmIds by viewModel.armedTaskAlarmIds.collectAsStateWithLifecycle()
-    val isForceSyncing by viewModel.isForceSyncing.collectAsStateWithLifecycle()
-    val syncLogs by viewModel.syncLogs.collectAsStateWithLifecycle()
-    val selectedFilter by viewModel.selectedFilter.collectAsStateWithLifecycle()
-    val selectedProjectId by viewModel.selectedProjectId.collectAsStateWithLifecycle()
-    val searchQuery by viewModel.searchQuery.collectAsStateWithLifecycle()
-    val snackbarMessage by viewModel.snackbarMessage.collectAsStateWithLifecycle()
-
     val vaultState by vaultViewModel.uiState.collectAsStateWithLifecycle()
     val friendsActionState by friendsViewModel.actionState.collectAsStateWithLifecycle()
     val chatState by friendsViewModel.chatState.collectAsStateWithLifecycle()
@@ -385,12 +463,13 @@ private fun AuthenticatedWorkspace(
     val accountExpiredDeleted by friendsViewModel.accountExpiredDeleted.collectAsStateWithLifecycle()
     val presences by friendsViewModel.presences.collectAsStateWithLifecycle()
     val chatSummaries by friendsViewModel.chatSummaries.collectAsStateWithLifecycle()
+    val lastMessagePreviews by friendsViewModel.lastMessagePreviews.collectAsStateWithLifecycle()
+    val lastReactionPreviews by friendsViewModel.lastReactionPreviews.collectAsStateWithLifecycle()
     val unreadFriendUids by friendsViewModel.unreadFriendUids.collectAsStateWithLifecycle()
     val unreadSendersCount by friendsViewModel.unreadSendersCount.collectAsStateWithLifecycle()
     val incomingRequests by friendsViewModel.incomingRequests.collectAsStateWithLifecycle()
     val outgoingRequests by friendsViewModel.outgoingRequests.collectAsStateWithLifecycle()
-    val sharedItems by friendsViewModel.sharedItems.collectAsStateWithLifecycle()
-    val outgoingSharedItems by friendsViewModel.outgoingSharedItems.collectAsStateWithLifecycle()
+    val storageLimitPopup by friendsViewModel.storageLimitPopup.collectAsStateWithLifecycle()
     val statuses by friendsViewModel.statuses.collectAsStateWithLifecycle()
     val seenStatusIds by friendsViewModel.seenStatusIds.collectAsStateWithLifecycle()
     val myStatusInteractions by friendsViewModel.myStatusInteractions.collectAsStateWithLifecycle()
@@ -401,41 +480,17 @@ private fun AuthenticatedWorkspace(
     val liveCallState by friendsViewModel.liveCallState.collectAsStateWithLifecycle()
     val activeWebRtcManager by friendsViewModel.activeWebRtcManager.collectAsStateWithLifecycle()
     val callVideoResolution by friendsViewModel.callVideoResolution.collectAsStateWithLifecycle()
+    val communicationPreferences by friendsViewModel.communicationPreferences.collectAsStateWithLifecycle()
 
     LaunchedEffect(accountExpiredDeleted) {
         if (accountExpiredDeleted) {
+            friendsViewModel.releaseCallRuntimeOnSignOut()
             vaultViewModel.lockNow()
-            CloudSyncAccountManager.resetToPrimaryAppAccount(context)
             onSetAuthBanner("Your account was permanently deleted after the 7-day grace period.")
             signOut(
                 credentialManager = credentialManager,
                 scope = appScope
             )
-        }
-    }
-
-    // Automatically cancel local alarm if an assigned alarm task was deleted for everyone
-    LaunchedEffect(sharedItems) {
-        var canceledAny = false
-        sharedItems.forEach { item ->
-            if (item.deletedForEveryone && assignedAlarmKey(item.id) in armedTaskAlarmIds) {
-                viewModel.cancelAssignedAlarm(item.id, item.title, silent = true)
-                canceledAny = true
-            }
-        }
-        if (canceledAny) {
-            viewModel.refreshArmedAlarms()
-        }
-    }
-
-    // Sync UI accent theme when cloud profile loads
-    LaunchedEffect(friendsActionState.profile?.themeAccent) {
-        val cloudAccentKey = friendsActionState.profile?.themeAccent
-        if (!cloudAccentKey.isNullOrBlank()) {
-            val cloudAccent = AppThemeAccent.fromKey(cloudAccentKey)
-            if (cloudAccent != selectedAccent) {
-                onAccentChange(cloudAccent)
-            }
         }
     }
 
@@ -447,11 +502,16 @@ private fun AuthenticatedWorkspace(
         }
     }
 
-    var currentDestination by remember { mutableStateOf(AppDestination.TASKS) }
+    var currentDestination by remember { mutableStateOf(AppDestination.CHATS) }
     var profileSubScreen by remember { mutableStateOf(ProfileSubScreen.NONE) }
     var notificationsOpen by remember { mutableStateOf(false) }
-    var editorOpen by remember { mutableStateOf(false) }
-    var editingTask by remember { mutableStateOf<SyncedTask?>(null) }
+
+    // Instantly lock the Private Vault whenever leaving Settings -> Vault
+    LaunchedEffect(currentDestination, profileSubScreen) {
+        if (!(currentDestination == AppDestination.SETTINGS && profileSubScreen == ProfileSubScreen.VAULT)) {
+            vaultViewModel.lockNow()
+        }
+    }
 
     // Open specific friend's chat if launched from a chat notification tap
     LaunchedEffect(pendingOpenChatFriendUid, friends) {
@@ -459,7 +519,7 @@ private fun AuthenticatedWorkspace(
         if (!targetUid.isNullOrBlank() && friends.isNotEmpty()) {
             val match = friends.firstOrNull { it.friendUid == targetUid }
             if (match != null) {
-                currentDestination = AppDestination.FRIENDS
+                currentDestination = AppDestination.CHATS
                 profileSubScreen = ProfileSubScreen.NONE
                 friendsViewModel.openEncryptedChat(match)
                 onConsumedOpenChatIntent()
@@ -467,35 +527,57 @@ private fun AuthenticatedWorkspace(
         }
     }
 
-    val notificationCount = incomingRequests.size
-
-    val snackbarHostState = remember { SnackbarHostState() }
-
-    LaunchedEffect(snackbarMessage) {
-        snackbarMessage?.let { msg ->
-            snackbarHostState.showSnackbar(msg)
-            viewModel.consumeSnackbar()
+    // Open Settings -> App Updates if launched from an update notification tap
+    LaunchedEffect(pendingOpenAppUpdates) {
+        if (pendingOpenAppUpdates) {
+            friendsViewModel.closeEncryptedChat()
+            profileSubScreen = ProfileSubScreen.NONE
+            currentDestination = AppDestination.SETTINGS
         }
     }
 
-    LaunchedEffect(friendsActionState.message, friendsActionState.error, currentDestination) {
-        if (currentDestination != AppDestination.FRIENDS) {
-            val notice = friendsActionState.error ?: friendsActionState.message
-            if (!notice.isNullOrBlank()) {
-                snackbarHostState.showSnackbar(notice)
-                friendsViewModel.clearNotices()
+    val notificationCount = incomingRequests.size
+    val newFriendStatusCount = remember(statuses, seenStatusIds, currentUserId) {
+        statuses.count { it.authorUid != currentUserId && it.id !in seenStatusIds }
+    }
+
+    // Single compact floating notification per action, auto-dismissing after 5 seconds
+    var activeMiniNotice by remember { mutableStateOf<MiniActionNotice?>(null) }
+    var miniNoticeJob by remember { mutableStateOf<Job?>(null) }
+    val showMiniNotice: (String, Boolean) -> Unit = { rawMessage, isError ->
+        val clean = rawMessage.trim()
+        if (clean.isNotBlank()) {
+            miniNoticeJob?.cancel()
+            val notice = MiniActionNotice(
+                id = System.nanoTime(),
+                message = clean,
+                isError = isError
+            )
+            activeMiniNotice = notice
+            miniNoticeJob = scope.launch {
+                delay(5_000L)
+                if (activeMiniNotice?.id == notice.id) {
+                    activeMiniNotice = null
+                }
             }
         }
     }
 
-    val openSyncInProfile: () -> Unit = {
-        currentDestination = AppDestination.PROFILE
-        profileSubScreen = ProfileSubScreen.SYNC
+    LaunchedEffect(friendsActionState.message, friendsActionState.error) {
+        val err = friendsActionState.error
+        val msg = friendsActionState.message
+        if (!err.isNullOrBlank()) {
+            showMiniNotice(err, true)
+            friendsViewModel.clearNotices()
+        } else if (!msg.isNullOrBlank()) {
+            showMiniNotice(msg, false)
+            friendsViewModel.clearNotices()
+        }
     }
 
     val performSignOut: () -> Unit = {
+        friendsViewModel.releaseCallRuntimeOnSignOut()
         vaultViewModel.lockNow()
-        CloudSyncAccountManager.resetToPrimaryAppAccount(context)
         appScope.launch {
             friendsViewModel.setPresenceOfflineBeforeSignOut()
             signOut(
@@ -506,8 +588,8 @@ private fun AuthenticatedWorkspace(
     }
 
     val performScheduleDeleteAccount: () -> Unit = {
+        friendsViewModel.releaseCallRuntimeOnSignOut()
         vaultViewModel.lockNow()
-        CloudSyncAccountManager.resetToPrimaryAppAccount(context)
         appScope.launch {
             friendsViewModel.scheduleAccountDeletion()
                 .onSuccess {
@@ -523,8 +605,9 @@ private fun AuthenticatedWorkspace(
                     )
                 }
                 .onFailure { err ->
-                    snackbarHostState.showSnackbar(
-                        err.localizedMessage ?: "Couldn't schedule account deletion"
+                    showMiniNotice(
+                        err.localizedMessage ?: "Couldn't schedule account deletion",
+                        true
                     )
                 }
         }
@@ -536,110 +619,176 @@ private fun AuthenticatedWorkspace(
             credentialManager = credentialManager,
             scope = appScope,
             beforeSwitch = {
+                friendsViewModel.releaseCallRuntimeOnSignOut()
                 vaultViewModel.lockNow()
                 friendsViewModel.setPresenceOfflineBeforeSignOut()
             },
             onSwitchSuccess = { switchedEmail ->
                 val label = switchedEmail?.takeIf { it.isNotBlank() } ?: "new Google account"
-                scope.launch { snackbarHostState.showSnackbar("Switched account to $label") }
+                showMiniNotice("Switched account to $label", false)
             },
             onSwitchError = { err ->
-                scope.launch { snackbarHostState.showSnackbar(err) }
+                showMiniNotice(err, true)
             }
         )
-    }
-
-    val performChangeSyncAccount: () -> Unit = {
-        CloudSyncAccountManager.switchCloudSyncAccount(
-            context = context,
-            credentialManager = credentialManager,
-            scope = appScope,
-            onSwitchSuccess = { switchedEmail, matchedMain ->
-                val label = switchedEmail?.takeIf { it.isNotBlank() } ?: "Google account"
-                val msg = if (matchedMain) {
-                    "Cloud Sync is now using your main app account ($label)"
-                } else {
-                    "Cloud Sync switched to $label (Profile & Chats unchanged)"
-                }
-                scope.launch { snackbarHostState.showSnackbar(msg) }
-            },
-            onSwitchError = { err ->
-                scope.launch { snackbarHostState.showSnackbar(err) }
-            }
-        )
-    }
-
-    val performResetSyncToAppAccount: () -> Unit = {
-        CloudSyncAccountManager.resetToPrimaryAppAccount(context)
-        scope.launch {
-            snackbarHostState.showSnackbar("Cloud Sync reverted to main app account")
-        }
     }
 
     BackHandler(
         enabled = profileSubScreen == ProfileSubScreen.NONE &&
             chatState.friend == null &&
-            currentDestination != AppDestination.TASKS
+            vaultState.activeMediaItem == null &&
+            currentDestination != AppDestination.CHATS
     ) {
-        currentDestination = AppDestination.TASKS
+        currentDestination = AppDestination.CHATS
     }
 
+    // WhatsApp-style main bottom navigation: Chats, Status, Calls, Settings
     val navItems = listOf(
         Triple(
-            AppDestination.TASKS,
-            stringResource(R.string.nav_tasks),
-            Pair(Icons.Filled.TaskAlt, Icons.Outlined.TaskAlt)
-        ),
-        Triple(
-            AppDestination.ALARMS,
-            stringResource(R.string.nav_alarms),
-            Pair(Icons.Filled.Alarm, Icons.Outlined.Alarm)
-        ),
-        Triple(
-            AppDestination.FRIENDS,
+            AppDestination.CHATS,
             stringResource(R.string.nav_friends),
             Pair(Icons.AutoMirrored.Filled.Chat, Icons.AutoMirrored.Outlined.Chat)
         ),
         Triple(
-            AppDestination.STORAGE,
-            stringResource(R.string.nav_storage),
-            Pair(Icons.Filled.Memory, Icons.Outlined.Memory)
+            AppDestination.STATUS,
+            stringResource(R.string.nav_status),
+            Pair(Icons.Filled.DonutLarge, Icons.Outlined.DonutLarge)
         ),
         Triple(
-            AppDestination.PROFILE,
+            AppDestination.CALLS,
+            stringResource(R.string.nav_calls),
+            Pair(Icons.Filled.Call, Icons.Outlined.Call)
+        ),
+        Triple(
+            AppDestination.SETTINGS,
             stringResource(R.string.nav_profile),
             Pair(Icons.Filled.Settings, Icons.Outlined.Settings)
         )
     )
 
     val isFullScreenCallVisible = activeOrIncomingCall != null && !liveCallState.isMinimized
+    val isVaultMediaActive = currentDestination == AppDestination.SETTINGS &&
+        profileSubScreen == ProfileSubScreen.VAULT &&
+        vaultState.activeMediaItem != null
+    val isMediaPlayerActive = isVaultMediaActive
     val showChrome = chatState.friend == null &&
         !isFullScreenCallVisible &&
-        !(currentDestination == AppDestination.PROFILE && profileSubScreen != ProfileSubScreen.NONE)
+        !(currentDestination == AppDestination.SETTINGS && profileSubScreen != ProfileSubScreen.NONE)
+
+    val pagerState = rememberPagerState(
+        initialPage = AppDestination.CHATS.ordinal
+    ) { AppDestination.entries.size }
+    var pagerScrollJob by remember { mutableStateOf<Job?>(null) }
+    val latestDestination by rememberUpdatedState(currentDestination)
+
+    val navigateToDestination: (AppDestination) -> Unit = { targetDest ->
+        profileSubScreen = ProfileSubScreen.NONE
+        currentDestination = targetDest
+        val targetIndex = targetDest.ordinal
+        pagerScrollJob?.cancel()
+        pagerScrollJob = scope.launch {
+            if (pagerState.currentPage == targetIndex && abs(pagerState.currentPageOffsetFraction) <= 0.001f) {
+                return@launch
+            }
+            val distance = abs(pagerState.currentPage - targetIndex)
+            if (appSettings.reducedAnimations || distance > 1) {
+                pagerState.scrollToPage(targetIndex)
+            } else {
+                pagerState.animateScrollToPage(
+                    page = targetIndex,
+                    animationSpec = spring(
+                        dampingRatio = Spring.DampingRatioNoBouncy,
+                        stiffness = Spring.StiffnessMediumLow
+                    )
+                )
+                if (pagerState.currentPage != targetIndex || abs(pagerState.currentPageOffsetFraction) > 0.001f) {
+                    pagerState.scrollToPage(targetIndex)
+                }
+            }
+        }
+    }
+
+    // Single-source-of-truth pager settle watcher: syncs destination once scrolling finishes
+    // and immediately snaps away any fractional offset so slides can never get stuck between tabs.
+    LaunchedEffect(pagerState) {
+        snapshotFlow {
+            Triple(
+                pagerState.isScrollInProgress,
+                pagerState.settledPage,
+                pagerState.currentPageOffsetFraction
+            )
+        }.collect { (scrolling, settledPage, offsetFraction) ->
+            if (!scrolling) {
+                val settledDest = AppDestination.entries.getOrNull(settledPage)
+                if (settledDest != null && settledDest != latestDestination) {
+                    profileSubScreen = ProfileSubScreen.NONE
+                    currentDestination = settledDest
+                }
+                if (abs(offsetFraction) > 0.001f) {
+                    pagerState.scrollToPage(settledPage)
+                }
+            }
+        }
+    }
+
+    // Keeps pager aligned when currentDestination changes from deep links or BackHandler.
+    LaunchedEffect(currentDestination) {
+        val target = currentDestination.ordinal
+        if (!pagerState.isScrollInProgress &&
+            (pagerState.currentPage != target || abs(pagerState.currentPageOffsetFraction) > 0.001f)
+        ) {
+            pagerScrollJob?.cancel()
+            if (appSettings.reducedAnimations || abs(pagerState.currentPage - target) > 1) {
+                pagerState.scrollToPage(target)
+            } else {
+                pagerState.animateScrollToPage(
+                    page = target,
+                    animationSpec = spring(
+                        dampingRatio = Spring.DampingRatioNoBouncy,
+                        stiffness = Spring.StiffnessMediumLow
+                    )
+                )
+            }
+        }
+    }
+
+    // If a chat, call, or sub-screen opens mid-swipe and disables userScrollEnabled, snap cleanly.
+    LaunchedEffect(showChrome) {
+        if (!showChrome && (pagerState.isScrollInProgress || abs(pagerState.currentPageOffsetFraction) > 0.001f)) {
+            pagerScrollJob?.cancel()
+            pagerState.scrollToPage(currentDestination.ordinal)
+        }
+    }
+
+    val pagerFlingBehavior = PagerDefaults.flingBehavior(
+        state = pagerState,
+        pagerSnapDistance = PagerSnapDistance.atMost(1),
+        snapPositionalThreshold = 0.25f,
+        snapAnimationSpec = spring(
+            dampingRatio = Spring.DampingRatioNoBouncy,
+            stiffness = Spring.StiffnessMediumLow
+        )
+    )
 
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val useNavRail = maxWidth >= 600.dp
 
         Scaffold(
-            contentWindowInsets = WindowInsets.systemBars,
+            contentWindowInsets = if (isMediaPlayerActive) WindowInsets(0, 0, 0, 0) else WindowInsets.systemBars,
             containerColor = MaterialTheme.colorScheme.background,
-            snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
             bottomBar = {
                 if (!useNavRail && showChrome) {
                     NavigationBar(containerColor = MaterialTheme.colorScheme.surface) {
                         navItems.forEach { (destination, label, icons) ->
                             val selected = currentDestination == destination
                             val badgeCount = when (destination) {
-                                AppDestination.FRIENDS -> unreadSendersCount + notificationCount
-                                AppDestination.PROFILE -> syncStatus.totalPendingCount
+                                AppDestination.CHATS -> unreadSendersCount + notificationCount
+                                AppDestination.STATUS -> newFriendStatusCount
                                 else -> 0
                             }
                             NavigationBarItem(
                                 selected = selected,
-                                onClick = {
-                                    profileSubScreen = ProfileSubScreen.NONE
-                                    currentDestination = destination
-                                },
+                                onClick = { navigateToDestination(destination) },
                                 icon = {
                                     BadgedBox(
                                         badge = {
@@ -681,16 +830,13 @@ private fun AuthenticatedWorkspace(
                         navItems.forEach { (destination, label, icons) ->
                             val selected = currentDestination == destination
                             val badgeCount = when (destination) {
-                                AppDestination.FRIENDS -> unreadSendersCount + notificationCount
-                                AppDestination.PROFILE -> syncStatus.totalPendingCount
+                                AppDestination.CHATS -> unreadSendersCount + notificationCount
+                                AppDestination.STATUS -> newFriendStatusCount
                                 else -> 0
                             }
                             NavigationRailItem(
                                 selected = selected,
-                                onClick = {
-                                    profileSubScreen = ProfileSubScreen.NONE
-                                    currentDestination = destination
-                                },
+                                onClick = { navigateToDestination(destination) },
                                 icon = {
                                     BadgedBox(
                                         badge = {
@@ -750,287 +896,304 @@ private fun AuthenticatedWorkspace(
                     }
 
                     Box(modifier = Modifier.weight(1f).fillMaxSize()) {
-                        when (currentDestination) {
-                        AppDestination.TASKS -> {
-                            TasksScreen(
-                                currentUserId = currentUserId,
-                                tasksState = tasksState,
-                                projectsState = projectsState,
-                                syncStatus = syncStatus,
-                                armedTaskAlarmIds = armedTaskAlarmIds,
-                                selectedFilter = selectedFilter,
-                                selectedProjectId = selectedProjectId,
-                                searchQuery = searchQuery,
-                                friends = friends,
-                                presences = presences,
-                                incomingSharedItems = sharedItems,
-                                outgoingSharedItems = outgoingSharedItems,
-                                onSelectFilter = viewModel::selectFilter,
-                                onSelectProjectFilter = viewModel::selectProjectFilter,
-                                onClearProjectFilter = { viewModel.selectProjectFilter(null) },
-                                onSearchQueryChange = viewModel::updateSearchQuery,
-                                onClearAllFilters = viewModel::clearAllFilters,
-                                onToggleTask = { synced ->
-                                    viewModel.toggleTaskCompletion(
-                                        taskId = synced.task.id,
-                                        title = synced.task.title,
-                                        newCompleted = !synced.task.completed
-                                    )
-                                },
-                                onOpenTaskEditor = { task ->
-                                    editingTask = task
-                                    editorOpen = true
-                                },
-                                onDeleteTasks = { tasksToRemove ->
-                                    tasksToRemove.forEach { target ->
-                                        viewModel.deleteTask(target.task.id, target.task.title)
+                        HorizontalPager(
+                            state = pagerState,
+                            key = { AppDestination.entries[it].name },
+                            userScrollEnabled = showChrome,
+                            beyondViewportPageCount = 2,
+                            flingBehavior = pagerFlingBehavior,
+                            modifier = Modifier.fillMaxSize()
+                        ) { page ->
+                            val pageDestination = AppDestination.entries[page]
+                            val isActivePage = currentDestination == pageDestination
+                            when (pageDestination) {
+                                AppDestination.CHATS,
+                                AppDestination.STATUS,
+                                AppDestination.CALLS -> {
+                                    val activeSection = when (pageDestination) {
+                                        AppDestination.STATUS -> WhatsAppMainTab.STATUS
+                                        AppDestination.CALLS -> WhatsAppMainTab.CALLS
+                                        else -> WhatsAppMainTab.CHATS
                                     }
-                                },
-                                onShareTasksToChats = { chosenFriends, sharedTasks ->
-                                    chosenFriends.forEach { friend ->
-                                        sharedTasks.forEach { syncedTask ->
-                                            val task = syncedTask.task
-                                            val isAlarm = task.id in armedTaskAlarmIds && task.dueDateMillis != null
-                                            friendsViewModel.assignTaskToFriend(
-                                                friend = friend,
-                                                title = task.title,
-                                                notes = task.description,
-                                                priority = task.priorityEnum,
-                                                taskKind = if (isAlarm) {
-                                                    com.example.friends.AssignedTaskKind.ALARM
-                                                } else {
-                                                    com.example.friends.AssignedTaskKind.NORMAL
-                                                },
-                                                alarmTimeMillis = task.dueDateMillis
-                                            )
+                                    FriendsScreen(
+                                        activeSection = activeSection,
+                                        isActivePage = isActivePage,
+                                        currentUserId = currentUserId,
+                                        myDisplayName = friendsActionState.profile?.displayName?.takeIf { it.isNotBlank() }
+                                            ?: userDisplayName?.takeIf { it.isNotBlank() }
+                                            ?: "Me",
+                                        actionState = friendsActionState,
+                                        chatState = chatState,
+                                        friends = friends,
+                                        presences = presences,
+                                        chatSummaries = chatSummaries,
+                                        lastMessagePreviews = lastMessagePreviews,
+                                        lastReactionPreviews = lastReactionPreviews,
+                                        unreadFriendUids = unreadFriendUids,
+                                        unreadSendersCount = unreadSendersCount,
+                                        statuses = statuses,
+                                        seenStatusIds = seenStatusIds,
+                                        myStatusInteractions = myStatusInteractions,
+                                        likedFriendStatusIds = likedFriendStatusIds,
+                                        calls = calls,
+                                        notificationCount = notificationCount,
+                                        onOpenNotifications = { notificationsOpen = true },
+                                        onUpdateMyAvatar = friendsViewModel::updateProfileAvatar,
+                                        onUpdateMyDisplayName = friendsViewModel::updateProfileDisplayName,
+                                        onOpenSettings = {
+                                            navigateToDestination(AppDestination.SETTINGS)
+                                        },
+                                        onSearchQueryChange = friendsViewModel::updateSearchQuery,
+                                        onSearchById = friendsViewModel::searchByUniqueId,
+                                        onSendRequest = friendsViewModel::sendRequest,
+                                        onRemoveFriends = friendsViewModel::removeFriends,
+                                        onBlockFriends = friendsViewModel::blockFriends,
+                                        onRenameFriend = friendsViewModel::renameFriend,
+                                        onClearFriendNickname = friendsViewModel::clearFriendNickname,
+                                        onOpenEncryptedChat = friendsViewModel::openEncryptedChat,
+                                        onCloseEncryptedChat = friendsViewModel::closeEncryptedChat,
+                                        onSendEncryptedMessage = { text, replyTo ->
+                                            friendsViewModel.sendEncryptedMessage(text, replyTo)
+                                        },
+                                        onReactToChatMessage = friendsViewModel::reactToMessage,
+                                        onForwardChatMessages = { msgs, targets ->
+                                            friendsViewModel.forwardMessages(msgs, targets) { msg ->
+                                                showMiniNotice(msg, false)
+                                            }
+                                        },
+                                        onSendMediaAttachment = friendsViewModel::sendMediaAttachment,
+                                        onSendVoiceNote = { payload ->
+                                            friendsViewModel.sendPreparedAudioAttachment(payload)
+                                        },
+                                        onDecryptAttachmentFile = friendsViewModel::decryptAttachmentToFile,
+                                        onUpdateChatPassphrase = friendsViewModel::updateChatPassphrase,
+                                        onDeleteChatMessagesForMe = friendsViewModel::deleteMessagesForMe,
+                                        onDeleteChatMessagesForEveryone = friendsViewModel::deleteMessagesForEveryone,
+                                        onPostMediaStatus = friendsViewModel::postMediaStatus,
+                                        onLoadStatusMediaFile = friendsViewModel::loadStatusMediaFile,
+                                        onEditTextStatus = friendsViewModel::editTextStatus,
+                                        onDeleteStatus = friendsViewModel::deleteStatus,
+                                        onMarkStatusViewed = friendsViewModel::markStatusViewed,
+                                        onToggleStatusLike = friendsViewModel::toggleStatusLike,
+                                        onStartAudioCall = friendsViewModel::startAudioCall,
+                                        onStartVideoCall = friendsViewModel::startVideoCall,
+                                        onDeleteCallRecords = friendsViewModel::deleteCallRecords,
+                                        onFeedback = { msg -> showMiniNotice(msg, false) }
+                                    )
+                                }
+
+                                AppDestination.SETTINGS -> {
+                                    when (profileSubScreen) {
+                                    ProfileSubScreen.VAULT -> {
+                                        BackHandler(enabled = isActivePage && vaultState.activeMediaItem == null) {
+                                            vaultViewModel.lockNow()
+                                            profileSubScreen = ProfileSubScreen.NONE
                                         }
+                                        VaultScreen(
+                                            uiState = vaultState,
+                                            onBack = {
+                                                vaultViewModel.lockNow()
+                                                profileSubScreen = ProfileSubScreen.NONE
+                                            },
+                                            onBeginExternalPicker = vaultViewModel::beginExternalPickerSession,
+                                            onEndExternalPicker = vaultViewModel::endExternalPickerSession,
+                                            onGrantStorageFolder = vaultViewModel::configurePersistentFolder,
+                                            onUseAppPrivateStorage = vaultViewModel::useAppPrivateStorage,
+                                            onCreatePassword = vaultViewModel::createVaultPassword,
+                                            onAcknowledgeRecoveryKey = vaultViewModel::acknowledgeRecoveryKey,
+                                            onUnlock = vaultViewModel::unlockVault,
+                                            onRecoverWithRecoveryKey = vaultViewModel::recoverWithRecoveryKey,
+                                            onChangePassword = vaultViewModel::changePassword,
+                                            onRegenerateRecoveryKey = vaultViewModel::regenerateRecoveryKey,
+                                            onEmergencyReset = vaultViewModel::emergencyResetVault,
+                                            onLockNow = vaultViewModel::lockNow,
+                                            onSelectCategory = vaultViewModel::selectCategory,
+                                            onImportFiles = vaultViewModel::importFiles,
+                                            onImportFolder = vaultViewModel::importFolder,
+                                            onOpenItemInMedia = vaultViewModel::openItemInAppMedia,
+                                            onClosePreview = vaultViewModel::closePreviewAndWipeCache,
+                                            onDecryptItemsForShare = vaultViewModel::decryptItemsForShare,
+                                            onDownloadToUri = vaultViewModel::downloadItemToUri,
+                                            onRenameItem = vaultViewModel::renameItem,
+                                            onRestoreToUri = vaultViewModel::restoreItemToUri,
+                                            onDeleteItem = vaultViewModel::deleteItem,
+                                            onDeleteItems = vaultViewModel::deleteItems,
+                                            onReadTextDocument = documentMediaRepository::readTextDocument,
+                                            onOpenPdfDescriptor = documentMediaRepository::openPdfFileDescriptor,
+                                            onCopyFeedback = { msg ->
+                                                showMiniNotice(msg, false)
+                                            }
+                                        )
                                     }
-                                },
-                                onCreateProject = viewModel::createProject,
-                                onUpdateProject = viewModel::updateProject,
-                                onDeleteProject = viewModel::deleteProject,
-                                onSaveAssignedTaskToMyTasks = { item ->
-                                    viewModel.createTask(
-                                        title = item.title,
-                                        description = "Assigned by ${item.senderName} (${item.senderHandle})\n${item.notes}".trim(),
-                                        priority = item.priorityEnum,
-                                        projectId = "",
-                                        dueDateMillis = item.alarmTimeMillis?.takeIf { it > 0L },
-                                        tags = listOf("assigned"),
-                                        checklist = emptyList(),
-                                        ringAlarm = false
-                                    )
-                                },
-                                onDeleteAssignedForMe = { item ->
-                                    friendsViewModel.deleteAssignedTaskForMe(item)
-                                    viewModel.refreshArmedAlarms()
-                                },
-                                onDeleteAssignedForEveryone = { item ->
-                                    friendsViewModel.deleteAssignedTaskForEveryone(item)
-                                    viewModel.refreshArmedAlarms()
-                                },
-                                onOpenSyncCenter = openSyncInProfile,
-                                onToggleManualOffline = viewModel::setManualOfflineMode,
-                                notificationCount = notificationCount,
-                                onOpenNotifications = { notificationsOpen = true }
-                            )
-                        }
 
-                        AppDestination.ALARMS -> {
-                            AlarmsScreen(
-                                currentUserId = currentUserId,
-                                tasksState = tasksState,
-                                armedTaskAlarmIds = armedTaskAlarmIds,
-                                friends = friends,
-                                presences = presences,
-                                incomingSharedItems = sharedItems,
-                                outgoingSharedItems = outgoingSharedItems,
-                                notificationCount = notificationCount,
-                                onOpenNotifications = { notificationsOpen = true },
-                                onOpenTaskEditor = { task ->
-                                    editingTask = task
-                                    editorOpen = true
-                                },
-                                onCancelTaskAlarm = viewModel::cancelTaskAlarm,
-                                onArmAssignedAlarm = { item, peerName ->
-                                    val triggerMs = item.alarmTimeMillis ?: 0L
-                                    viewModel.armAssignedAlarm(
-                                        shareId = item.id,
-                                        title = item.title,
-                                        senderName = peerName,
-                                        triggerAtMillis = triggerMs
-                                    )
-                                },
-                                onCancelAssignedAlarm = { item ->
-                                    viewModel.cancelAssignedAlarm(item.id, item.title)
-                                },
-                                onSaveAssignedAlarmAsTask = { item ->
-                                    val triggerMs = item.alarmTimeMillis?.takeIf { it > 0L }
-                                    viewModel.createTask(
-                                        title = item.title,
-                                        description = "Alarm task from ${item.senderName} (${item.senderHandle})\n${item.notes}".trim(),
-                                        priority = item.priorityEnum,
-                                        projectId = "",
-                                        dueDateMillis = triggerMs,
-                                        tags = listOf("assigned", "alarm"),
-                                        checklist = emptyList(),
-                                        ringAlarm = triggerMs != null && triggerMs > System.currentTimeMillis()
-                                    )
-                                },
-                                onDeleteAssignedForMe = { item ->
-                                    friendsViewModel.deleteAssignedTaskForMe(item)
-                                    viewModel.refreshArmedAlarms()
-                                },
-                                onDeleteAssignedForEveryone = { item ->
-                                    friendsViewModel.deleteAssignedTaskForEveryone(item)
-                                    viewModel.refreshArmedAlarms()
-                                },
-                                onScheduleFeedback = { msg ->
-                                    scope.launch { snackbarHostState.showSnackbar(msg) }
-                                }
-                            )
-                        }
+                                    ProfileSubScreen.ALARMS -> {
+                                        AlarmsScreen(
+                                            onScheduleFeedback = { msg ->
+                                                showMiniNotice(msg, false)
+                                            },
+                                            onBack = { profileSubScreen = ProfileSubScreen.NONE }
+                                        )
+                                    }
 
-                        AppDestination.FRIENDS -> {
-                            FriendsScreen(
-                                currentUserId = currentUserId,
-                                myDisplayName = friendsActionState.profile?.displayName?.takeIf { it.isNotBlank() }
-                                    ?: userDisplayName?.takeIf { it.isNotBlank() }
-                                    ?: "Me",
-                                actionState = friendsActionState,
-                                chatState = chatState,
-                                friends = friends,
-                                presences = presences,
-                                chatSummaries = chatSummaries,
-                                unreadFriendUids = unreadFriendUids,
-                                unreadSendersCount = unreadSendersCount,
-                                statuses = statuses,
-                                seenStatusIds = seenStatusIds,
-                                myStatusInteractions = myStatusInteractions,
-                                likedFriendStatusIds = likedFriendStatusIds,
-                                calls = calls,
-                                callRecordings = callRecordings,
-                                notificationCount = notificationCount,
-                                onOpenNotifications = { notificationsOpen = true },
-                                onSearchQueryChange = friendsViewModel::updateSearchQuery,
-                                onSearchById = friendsViewModel::searchByUniqueId,
-                                onSendRequest = friendsViewModel::sendRequest,
-                                onRemoveFriends = friendsViewModel::removeFriends,
-                                onBlockFriends = friendsViewModel::blockFriends,
-                                onRenameFriend = friendsViewModel::renameFriend,
-                                onClearFriendNickname = friendsViewModel::clearFriendNickname,
-                                onOpenEncryptedChat = friendsViewModel::openEncryptedChat,
-                                onCloseEncryptedChat = friendsViewModel::closeEncryptedChat,
-                                onSendEncryptedMessage = friendsViewModel::sendEncryptedMessage,
-                                onSendMediaAttachment = friendsViewModel::sendMediaAttachment,
-                                onSendVoiceNote = { payload ->
-                                    friendsViewModel.sendPreparedAudioAttachment(payload)
-                                },
-                                onDecryptAttachmentFile = friendsViewModel::decryptAttachmentToFile,
-                                onUpdateChatPassphrase = friendsViewModel::updateChatPassphrase,
-                                onDeleteChatMessagesForMe = friendsViewModel::deleteMessagesForMe,
-                                onDeleteChatMessagesForEveryone = friendsViewModel::deleteMessagesForEveryone,
-                                onPostMediaStatus = friendsViewModel::postMediaStatus,
-                                onLoadStatusMediaFile = friendsViewModel::loadStatusMediaFile,
-                                onDeleteStatus = friendsViewModel::deleteStatus,
-                                onMarkStatusViewed = friendsViewModel::markStatusViewed,
-                                onToggleStatusLike = friendsViewModel::toggleStatusLike,
-                                onStartAudioCall = friendsViewModel::startAudioCall,
-                                onStartVideoCall = friendsViewModel::startVideoCall,
-                                onDeleteCallRecords = friendsViewModel::deleteCallRecords,
-                                onDeleteCallRecordings = friendsViewModel::deleteCallRecordings,
-                                onExportCallRecording = friendsViewModel::exportCallRecording
-                            )
-                        }
-
-                        AppDestination.STORAGE -> {
-                            VaultScreen(
-                                uiState = vaultState,
-                                onBack = null,
-                                onBeginExternalPicker = vaultViewModel::beginExternalPickerSession,
-                                onEndExternalPicker = vaultViewModel::endExternalPickerSession,
-                                onGrantStorageFolder = vaultViewModel::configurePersistentFolder,
-                                onUseAppPrivateStorage = vaultViewModel::useAppPrivateStorage,
-                                onCreatePassword = vaultViewModel::createVaultPassword,
-                                onAcknowledgeRecoveryKey = vaultViewModel::acknowledgeRecoveryKey,
-                                onUnlock = vaultViewModel::unlockVault,
-                                onRecoverWithRecoveryKey = vaultViewModel::recoverWithRecoveryKey,
-                                onChangePassword = vaultViewModel::changePassword,
-                                onRegenerateRecoveryKey = vaultViewModel::regenerateRecoveryKey,
-                                onEmergencyReset = vaultViewModel::emergencyResetVault,
-                                onLockNow = vaultViewModel::lockNow,
-                                onSelectCategory = vaultViewModel::selectCategory,
-                                onImportFiles = vaultViewModel::importFiles,
-                                onImportFolder = vaultViewModel::importFolder,
-                                onDecryptForPreview = vaultViewModel::decryptForPreview,
-                                onClosePreview = vaultViewModel::closePreviewAndWipeCache,
-                                onRestoreToUri = vaultViewModel::restoreItemToUri,
-                                onDeleteItem = vaultViewModel::deleteItem,
-                                onCopyFeedback = { msg ->
-                                    scope.launch { snackbarHostState.showSnackbar(msg) }
-                                }
-                            )
-                        }
-
-                        AppDestination.PROFILE -> {
-                            when (profileSubScreen) {
-                                ProfileSubScreen.SYNC -> {
-                                    SyncCenterScreen(
-                                        syncStatus = syncStatus,
-                                        isForceSyncing = isForceSyncing,
-                                        tasksState = tasksState,
-                                        projectsState = projectsState,
-                                        syncLogs = syncLogs,
-                                        syncDisplayName = effectiveSyncDisplayName,
-                                        syncEmail = effectiveSyncEmail,
-                                        primaryAppEmail = userEmail,
-                                        isUsingSeparateSyncAccount = isUsingSeparateSyncAccount,
-                                        onToggleManualOffline = viewModel::setManualOfflineMode,
-                                        onForceSyncNow = viewModel::forceSyncNow,
-                                        onChangeSyncAccount = performChangeSyncAccount,
-                                        onResetSyncToAppAccount = performResetSyncToAppAccount,
-                                        onBack = { profileSubScreen = ProfileSubScreen.NONE }
-                                    )
-                                }
-
-                                ProfileSubScreen.NONE -> {
-                                    ProfileScreen(
-                                        userDisplayName = friendsActionState.profile?.displayName?.takeIf { it.isNotBlank() }
-                                            ?: userDisplayName,
-                                        mailAccountName = userDisplayName,
-                                        userEmail = userEmail,
-                                        uniqueHandle = friendsActionState.profile?.handle,
-                                        avatarBase64 = friendsActionState.profile?.avatarBase64,
-                                        isLoadingHandle = friendsActionState.isLoadingProfile,
-                                        isUpdatingAvatar = friendsActionState.isUpdatingProfile,
-                                        showOnlineStatus = friendsActionState.profile?.showOnlineStatus ?: true,
-                                        selectedThemeMode = selectedThemeMode,
-                                        selectedAccent = selectedAccent,
-                                        callVideoResolution = callVideoResolution,
-                                        syncStatus = syncStatus,
-                                        blockedUsers = blockedUsers,
-                                        onUpdateDisplayName = friendsViewModel::updateProfileDisplayName,
-                                        onUpdateAvatar = friendsViewModel::updateProfileAvatar,
-                                        onToggleShowOnlineStatus = friendsViewModel::updateShowOnlineStatus,
-                                        onSelectThemeMode = onThemeModeChange,
-                                        onSelectThemeAccent = { accent ->
-                                            onAccentChange(accent)
-                                            friendsViewModel.updateThemeAccent(accent)
-                                        },
-                                        onSelectCallVideoResolution = friendsViewModel::setCallVideoResolution,
-                                        onUnblockUser = friendsViewModel::unblockUser,
-                                        onOpenSyncCenter = { profileSubScreen = ProfileSubScreen.SYNC },
-                                        onCopySuccess = { msg ->
-                                            scope.launch { snackbarHostState.showSnackbar(msg) }
-                                        },
-                                        onChangeAccount = performChangeAccount,
-                                        onScheduleDeleteAccount = performScheduleDeleteAccount,
-                                        onSignOut = performSignOut
-                                    )
+                                    ProfileSubScreen.NONE -> {
+                                        ProfileScreen(
+                                            isActivePage = isActivePage,
+                                            currentUserId = currentUserId,
+                                            userDisplayName = friendsActionState.profile?.displayName?.takeIf { it.isNotBlank() }
+                                                ?: userDisplayName,
+                                            mailAccountName = userDisplayName,
+                                            userEmail = userEmail,
+                                            uniqueHandle = friendsActionState.profile?.handle,
+                                            chatPublicKeyB64 = friendsActionState.profile?.chatPublicKey,
+                                            avatarBase64 = friendsActionState.profile?.avatarBase64,
+                                            isLoadingHandle = friendsActionState.isLoadingProfile,
+                                            isUpdatingAvatar = friendsActionState.isUpdatingProfile,
+                                            showOnlineStatus = friendsActionState.profile?.showOnlineStatus ?: true,
+                                            selectedThemeMode = selectedThemeMode,
+                                            selectedAccent = selectedAccent,
+                                            appSettings = appSettings,
+                                            callVideoResolution = callVideoResolution,
+                                            communicationPreferences = communicationPreferences,
+                                            callRecordings = callRecordings,
+                                            calls = calls,
+                                            friends = friends,
+                                            presences = presences,
+                                            vaultState = vaultState,
+                                            blockedUsers = blockedUsers,
+                                            onUpdateAppSettings = { transform ->
+                                                val prev = appSettings
+                                                val next = transform(prev)
+                                                onUpdateAppSettings { next }
+                                                if (
+                                                    next.callLowDataMode != prev.callLowDataMode ||
+                                                    next.autoDownloadWifi != prev.autoDownloadWifi ||
+                                                    next.autoDownloadMobile != prev.autoDownloadMobile
+                                                ) {
+                                                    friendsViewModel.syncMediaNetworkPrefsToServer(
+                                                        callLowDataMode = next.callLowDataMode,
+                                                        autoDownloadWifi = next.autoDownloadWifi,
+                                                        autoDownloadMobile = next.autoDownloadMobile
+                                                    )
+                                                }
+                                                if (
+                                                    next.profileVisibility != prev.profileVisibility ||
+                                                    next.readReceiptsEnabled != prev.readReceiptsEnabled ||
+                                                    next.vaultAutoLockTimeout != prev.vaultAutoLockTimeout
+                                                ) {
+                                                    friendsViewModel.syncAccountPreferencesToServer(
+                                                        profileVisibility = next.profileVisibility,
+                                                        readReceiptsEnabled = next.readReceiptsEnabled,
+                                                        vaultAutoLockTimeout = next.vaultAutoLockTimeout
+                                                    )
+                                                }
+                                            },
+                                            onUpdateDisplayName = friendsViewModel::updateProfileDisplayName,
+                                            onUpdateAvatar = friendsViewModel::updateProfileAvatar,
+                                            onToggleShowOnlineStatus = friendsViewModel::updateShowOnlineStatus,
+                                            onSelectThemeMode = onThemeModeChange,
+                                            onSelectThemeAccent = { accent ->
+                                                onAccentChange(accent)
+                                                friendsViewModel.updateThemeAccent(accent)
+                                            },
+                                            onSelectCallVideoResolution = friendsViewModel::setCallVideoResolution,
+                                            onUpdateCommunicationPreferences = friendsViewModel::updateCommunicationPreferences,
+                                            onDeleteCallRecordings = friendsViewModel::deleteCallRecordings,
+                                            onExportCallRecording = friendsViewModel::exportCallRecording,
+                                            onUnblockUser = friendsViewModel::unblockUser,
+                                            onOpenAlarms = { profileSubScreen = ProfileSubScreen.ALARMS },
+                                            onOpenStorageTab = { profileSubScreen = ProfileSubScreen.VAULT },
+                                            onLockVaultNow = vaultViewModel::lockNow,
+                                            onCopySuccess = { msg -> showMiniNotice(msg, false) },
+                                            onResetAllSettings = {
+                                                com.example.settings.AppSettingsStore.resetAllSettingsToDefaults(context)
+                                                onThemeModeChange(AppThemeMode.SYSTEM)
+                                                onAccentChange(AppThemeAccent.TEAL)
+                                                friendsViewModel.updateThemeAccent(AppThemeAccent.TEAL)
+                                                friendsViewModel.resetCallMediaSettingsToDefaults()
+                                                friendsViewModel.syncAccountPreferencesToServer(
+                                                    profileVisibility = com.example.settings.ProfileVisibility.EVERYONE,
+                                                    readReceiptsEnabled = true,
+                                                    vaultAutoLockTimeout = com.example.settings.VaultAutoLockTimeout.ONE_MIN
+                                                )
+                                            },
+                                            onChangeAccount = performChangeAccount,
+                                            onScheduleDeleteAccount = performScheduleDeleteAccount,
+                                            onSignOut = performSignOut,
+                                            openAppUpdatesTrigger = pendingOpenAppUpdates,
+                                            onConsumedOpenAppUpdates = onConsumedOpenAppUpdatesIntent
+                                        )
+                                    }
                                 }
                             }
                         }
+                        }
                     }
+                }
+            }
+        }
+
+        // Single 5-second auto-dismissing mini notification pill (strictly one per action)
+        AnimatedVisibility(
+            visible = activeMiniNotice != null,
+            enter = fadeIn() + slideInVertically { it / 2 },
+            exit = fadeOut() + slideOutVertically { it / 2 },
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .padding(
+                    start = 16.dp,
+                    end = 16.dp,
+                    bottom = if (!useNavRail && showChrome) 92.dp else 20.dp
+                )
+        ) {
+            val notice = activeMiniNotice
+            if (notice != null) {
+                Surface(
+                    shape = RoundedCornerShape(999.dp),
+                    color = if (notice.isError) {
+                        MaterialTheme.colorScheme.errorContainer
+                    } else {
+                        MaterialTheme.colorScheme.inverseSurface
+                    },
+                    contentColor = if (notice.isError) {
+                        MaterialTheme.colorScheme.onErrorContainer
+                    } else {
+                        MaterialTheme.colorScheme.inverseOnSurface
+                    },
+                    shadowElevation = 6.dp,
+                    border = BorderStroke(
+                        width = 1.dp,
+                        color = if (notice.isError) {
+                            MaterialTheme.colorScheme.error.copy(alpha = 0.35f)
+                        } else {
+                            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f)
+                        }
+                    ),
+                    modifier = Modifier
+                        .widthIn(max = 420.dp)
+                        .clickable { activeMiniNotice = null }
+                        .testTag("mini_action_notification")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = if (notice.isError) {
+                                Icons.Filled.ErrorOutline
+                            } else {
+                                Icons.Filled.CheckCircle
+                            },
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Text(
+                            text = notice.message,
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     }
                 }
             }
@@ -1075,47 +1238,10 @@ private fun AuthenticatedWorkspace(
         )
     }
 
-    if (editorOpen) {
-        val projects = (projectsState as? UiState.Success)?.data?.map { it.project }.orEmpty()
-        TaskEditorSheet(
-            editingTask = editingTask,
-            projects = projects,
-            defaultProjectId = selectedProjectId,
-            isOffline = !syncStatus.isEffectivelyOnline,
-            onDismiss = {
-                editorOpen = false
-                editingTask = null
-            },
-            onSave = { title, description, completed, priority, projectId, dueDateMillis, tags, checklist, ringAlarm ->
-                val current = editingTask?.task
-                if (current == null) {
-                    viewModel.createTask(
-                        title = title,
-                        description = description,
-                        priority = priority,
-                        projectId = projectId,
-                        dueDateMillis = dueDateMillis,
-                        tags = tags,
-                        checklist = checklist,
-                        ringAlarm = ringAlarm
-                    )
-                } else {
-                    viewModel.updateTask(
-                        taskId = current.id,
-                        title = title,
-                        description = description,
-                        completed = completed,
-                        priority = priority,
-                        projectId = projectId,
-                        dueDateMillis = dueDateMillis,
-                        tags = tags,
-                        checklist = checklist,
-                        ringAlarm = ringAlarm
-                    )
-                }
-                editorOpen = false
-                editingTask = null
-            }
+    storageLimitPopup?.let { alert ->
+        ServerStorageLimitDialog(
+            alert = alert,
+            onDismiss = friendsViewModel::dismissStorageLimitPopup
         )
     }
 }

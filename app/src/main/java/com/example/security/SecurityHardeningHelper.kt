@@ -59,19 +59,56 @@ object SecurityHardeningHelper {
         }
     }
 
+    fun getVaultPreviewUri(
+        context: Context,
+        previewFile: File
+    ): Uri {
+        val previewDir = File(context.cacheDir, "vault_preview")
+        val verifiedFile = ensureInsideDirectory(previewDir, previewFile)
+        val authority = "${context.packageName}.vaultprovider"
+        return FileProvider.getUriForFile(context, authority, verifiedFile)
+    }
+
     fun buildStrictPreviewIntent(
         context: Context,
         previewFile: File,
         mimeType: String
     ): Intent {
-        val previewDir = File(context.cacheDir, "vault_preview")
-        val verifiedFile = ensureInsideDirectory(previewDir, previewFile)
-        val authority = "${context.packageName}.vaultprovider"
-        val contentUri = FileProvider.getUriForFile(context, authority, verifiedFile)
+        val contentUri = getVaultPreviewUri(context, previewFile)
         return Intent(Intent.ACTION_VIEW).apply {
             setDataAndType(contentUri, mimeType.ifBlank { "*/*" })
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+    }
+
+    fun buildVaultShareIntent(
+        context: Context,
+        filesWithMime: List<Pair<File, String>>
+    ): Intent {
+        val uris = ArrayList<Uri>(filesWithMime.size)
+        filesWithMime.forEach { (file, _) ->
+            uris.add(getVaultPreviewUri(context, file))
+        }
+        if (uris.size == 1) {
+            val mime = filesWithMime.first().second.ifBlank { "*/*" }
+            return Intent(Intent.ACTION_SEND).apply {
+                type = mime
+                putExtra(Intent.EXTRA_STREAM, uris.first())
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+        }
+        val commonType = filesWithMime
+            .map { it.second.substringBefore('/') }
+            .distinct()
+            .singleOrNull()
+            ?.takeIf { it.isNotBlank() && it != "*" }
+            ?.let { "$it/*" }
+            ?: "*/*"
+        return Intent(Intent.ACTION_SEND_MULTIPLE).apply {
+            type = commonType
+            putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
     }
 

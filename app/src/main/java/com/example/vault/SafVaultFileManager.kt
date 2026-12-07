@@ -11,8 +11,13 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.util.UUID
+import java.util.zip.ZipEntry
+import java.util.zip.ZipInputStream
+import java.util.zip.ZipOutputStream
 
 enum class VaultStorageMode {
     UNCONFIGURED,
@@ -225,13 +230,8 @@ class SafVaultFileManager(
                 }
                 val sourceRoot = DocumentFile.fromTreeUri(appContext, sourceFolderTreeUri)
                     ?: error("Could not read selected folder.")
-                val fileUris = sourceRoot.listFiles()
-                    .filter { doc ->
-                        doc.isFile &&
-                            doc.name?.endsWith(".enc", ignoreCase = true) != true &&
-                            doc.name != ".nomedia"
-                    }
-                    .map { it.uri }
+                val fileUris = mutableListOf<Uri>()
+                collectFolderFileUris(sourceRoot, depth = 0, limit = 200, out = fileUris)
                 if (fileUris.isEmpty()) {
                     return@runCatching VaultImportSummary(
                         importedCount = 0,
@@ -243,6 +243,26 @@ class SafVaultFileManager(
                 importAndEncryptFiles(fileUris).getOrThrow()
             }
         }
+
+    private fun collectFolderFileUris(
+        dir: DocumentFile,
+        depth: Int,
+        limit: Int,
+        out: MutableList<Uri>
+    ) {
+        if (depth > 3 || out.size >= limit) return
+        val children = runCatching { dir.listFiles() }.getOrNull().orEmpty()
+        for (doc in children) {
+            if (out.size >= limit) break
+            val name = doc.name ?: continue
+            if (name.startsWith(".") || name.endsWith(".enc", ignoreCase = true)) continue
+            if (doc.isDirectory) {
+                collectFolderFileUris(doc, depth + 1, limit, out)
+            } else if (doc.isFile) {
+                out.add(doc.uri)
+            }
+        }
+    }
 
     suspend fun importAndEncryptFiles(sourceUris: List<Uri>): Result<VaultImportSummary> =
         withContext(Dispatchers.IO) {
@@ -433,6 +453,103 @@ class SafVaultFileManager(
             }
         }
 
+    /**
+     * Decrypts a copy of the vault item directly to a user-selected SAF destination URI
+     * without removing the encrypted file from the vault.
+     */
+    suspend fun exportDecryptedCopyToUri(item: VaultFileItem, destinationUri: Uri): Result<Unit> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                if (!cryptoManager.isUnlocked()) error("Storage index is locked.")
+                require(SecurityHardeningHelper.isValidContentUri(destinationUri)) { "Invalid destination URI." }
+
+                val persistentDoc = findPersistentDocument(item)
+                val internalFile = findInternalVaultFile(item)
+
+                when {
+                    persistentDoc != null -> {
+                        appContext.contentResolver.openInputStream(persistentDoc.uri)?.use { input ->
+                            appContext.contentResolver.openOutputStream(destinationUri)?.use { output ->
+                                cryptoManager.decryptStream(input, output)
+                            } ?: error("Unable to write downloaded file.")
+                        } ?: error("Unable to read encrypted file.")
+                    }
+                    internalFile != null -> {
+                        internalFile.inputStream().use { input ->
+                            appContext.contentResolver.openOutputStream(destinationUri)?.use { output ->
+                                cryptoManager.decryptStream(input, output)
+                            } ?: error("Unable to write downloaded file.")
+                        }
+                    }
+                    else -> {
+                        val legacyDoc = findLegacySafDocument(item)
+                            ?: error("Encrypted file missing from app storage.")
+                        appContext.contentResolver.openInputStream(legacyDoc.uri)?.use { input ->
+                            appContext.contentResolver.openOutputStream(destinationUri)?.use { output ->
+                                cryptoManager.decryptStream(input, output)
+                            } ?: error("Unable to write downloaded file.")
+                        } ?: error("Unable to read encrypted file.")
+                    }
+                }
+            }
+        }
+
+    /**
+     * Renames a vault item inside the encrypted index while preserving its encrypted blob
+     * and keeping its file extension if the user didn't provide one.
+     */
+    suspend fun renameVaultItem(item: VaultFileItem, requestedName: String): Result<VaultFileItem> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                if (!cryptoManager.isUnlocked()) error("Storage index is locked.")
+                val trimmed = requestedName.trim()
+                require(trimmed.isNotBlank()) { "File name cannot be empty." }
+
+                val originalExt = item.originalName.substringAfterLast('.', "")
+                val finalRaw = if ('.' !in trimmed && originalExt.isNotBlank()) {
+                    "$trimmed.$originalExt"
+                } else {
+                    trimmed
+                }
+                val cleanName = SecurityHardeningHelper.sanitizeFileName(finalRaw, item.originalName)
+                val updatedMime = resolveMimeTypeFromName(cleanName, item.mimeType)
+                val updatedCategory = VaultCategory.fromMime(updatedMime)
+
+                val currentItems = readEncryptedIndex()
+                var renamedItem: VaultFileItem? = null
+                val updatedItems = currentItems.map { existing ->
+                    if (existing.id == item.id) {
+                        existing.copy(
+                            originalName = cleanName,
+                            mimeType = updatedMime,
+                            category = updatedCategory
+                        ).also { renamedItem = it }
+                    } else {
+                        existing
+                    }
+                }
+                val resultItem = renamedItem ?: error("Item not found in vault index.")
+                writeEncryptedIndex(updatedItems)
+                resultItem
+            }
+        }
+
+    private fun resolveMimeTypeFromName(fileName: String, fallbackMime: String): String {
+        val ext = fileName.substringAfterLast('.', "").lowercase()
+        return when (ext) {
+            "mp4", "mkv", "mov", "avi", "webm", "3gp" -> "video/$ext"
+            "jpg", "jpeg" -> "image/jpeg"
+            "png" -> "image/png"
+            "webp" -> "image/webp"
+            "gif" -> "image/gif"
+            "mp3", "m4a", "wav", "ogg", "flac", "aac" -> "audio/$ext"
+            "pdf" -> "application/pdf"
+            "doc", "docx" -> "application/msword"
+            "txt" -> "text/plain"
+            else -> fallbackMime.ifBlank { "application/octet-stream" }
+        }
+    }
+
     suspend fun deleteVaultItem(item: VaultFileItem): Result<Unit> = withContext(Dispatchers.IO) {
         runCatching {
             if (!cryptoManager.isUnlocked()) error("Storage index is locked.")
@@ -486,6 +603,211 @@ class SafVaultFileManager(
 
     fun purgeDecryptedCache() {
         SecurityHardeningHelper.purgeDirectorySafely(previewCacheDir)
+    }
+
+    /**
+     * Packages the already AES-256-GCM encrypted Vault files, encrypted index, and zero-knowledge
+     * wrapped Vault key metadata into a ZIP archive ready for Google Drive backup.
+     * Works safely whether the Vault is currently locked or unlocked — zero plaintext is exposed.
+     */
+    suspend fun exportEncryptedVaultArchiveBytes(
+        cryptoBackup: VaultKeyBackup?
+    ): Result<Pair<ByteArray, Int>> = withContext(Dispatchers.IO) {
+        runCatching {
+            val persistentDir = getActivePersistentDataDir()
+            val indexBytes: ByteArray? = runCatching {
+                val doc = persistentDir?.findFile(indexFileName)
+                if (doc != null) {
+                    appContext.contentResolver.openInputStream(doc.uri)?.use { it.readBytes() }
+                } else {
+                    null
+                }
+            }.getOrNull() ?: if (internalIndexFile.exists()) {
+                runCatching { internalIndexFile.readBytes() }.getOrNull()
+            } else {
+                null
+            }
+
+            val exportedFileNames = LinkedHashSet<String>()
+            var fileCount = 0
+            val baos = ByteArrayOutputStream()
+            ZipOutputStream(baos).use { zos ->
+                if (cryptoBackup != null) {
+                    val keyJson = JSONObject().apply {
+                        put("pbkdf2Salt", cryptoBackup.pbkdf2Salt)
+                        put("wrappedMaster", cryptoBackup.wrappedMaster)
+                        put("recoverySalt", cryptoBackup.recoverySalt)
+                        put("recoveryWrappedMaster", cryptoBackup.recoveryWrappedMaster)
+                    }.toString().toByteArray(Charsets.UTF_8)
+                    zos.putNextEntry(ZipEntry(ZIP_ENTRY_KEY_BACKUP))
+                    zos.write(keyJson)
+                    zos.closeEntry()
+                }
+
+                if (indexBytes != null && indexBytes.isNotEmpty()) {
+                    zos.putNextEntry(ZipEntry(ZIP_ENTRY_INDEX))
+                    zos.write(indexBytes)
+                    zos.closeEntry()
+                }
+
+                // Include encrypted segments from persistent SAF TaskSyncData folder
+                persistentDir?.listFiles()?.forEach { doc ->
+                    val name = doc.name ?: return@forEach
+                    if (doc.isFile &&
+                        name.endsWith(".enc", ignoreCase = true) &&
+                        name != indexFileName &&
+                        exportedFileNames.add(name)
+                    ) {
+                        val bytes = runCatching {
+                            appContext.contentResolver.openInputStream(doc.uri)?.use { it.readBytes() }
+                        }.getOrNull()
+                        if (bytes != null && bytes.isNotEmpty()) {
+                            zos.putNextEntry(ZipEntry("$ZIP_ENTRY_FILES_PREFIX$name"))
+                            zos.write(bytes)
+                            zos.closeEntry()
+                            fileCount++
+                        }
+                    }
+                }
+
+                // Include encrypted segments from internal app-private vault folder
+                internalVaultDir.listFiles()?.forEach { file ->
+                    val name = file.name
+                    if (file.isFile &&
+                        name.endsWith(".enc", ignoreCase = true) &&
+                        name != indexFileName &&
+                        exportedFileNames.add(name)
+                    ) {
+                        val bytes = runCatching { file.readBytes() }.getOrNull()
+                        if (bytes != null && bytes.isNotEmpty()) {
+                            zos.putNextEntry(ZipEntry("$ZIP_ENTRY_FILES_PREFIX$name"))
+                            zos.write(bytes)
+                            zos.closeEntry()
+                            fileCount++
+                        }
+                    }
+                }
+            }
+
+            if (cryptoBackup == null && indexBytes == null && fileCount == 0) {
+                error("Your Vault has no encrypted files or keys to back up yet.")
+            }
+
+            baos.toByteArray() to fileCount
+        }
+    }
+
+    /**
+     * Restores an encrypted Vault ZIP backup from Google Drive into the device's Vault storage
+     * (TaskSyncData persistent folder if configured, plus internal app-private Vault mirror).
+     */
+    suspend fun importEncryptedVaultArchiveBytes(
+        zipBytes: ByteArray
+    ): Result<Pair<VaultKeyBackup?, Int>> = withContext(Dispatchers.IO) {
+        runCatching {
+            require(zipBytes.isNotEmpty()) { "Selected Vault backup archive is empty." }
+            val persistentDir = getActivePersistentDataDir()
+            val vaultDir = internalVaultDir
+
+            var restoredKeyBackup: VaultKeyBackup? = null
+            var restoredIndex = false
+            var restoredFileCount = 0
+
+            ZipInputStream(ByteArrayInputStream(zipBytes)).use { zis ->
+                var entry = zis.nextEntry
+                while (entry != null) {
+                    if (!entry.isDirectory) {
+                        val entryName = entry.name.trimStart('/')
+                        val entryBytes = zis.readBytes()
+                        when {
+                            entryName == ZIP_ENTRY_KEY_BACKUP -> {
+                                val obj = runCatching {
+                                    JSONObject(String(entryBytes, Charsets.UTF_8))
+                                }.getOrNull()
+                                if (obj != null) {
+                                    val salt = obj.optString("pbkdf2Salt")
+                                    val wrapped = obj.optString("wrappedMaster")
+                                    if (salt.isNotBlank() && wrapped.isNotBlank()) {
+                                        restoredKeyBackup = VaultKeyBackup(
+                                            pbkdf2Salt = salt,
+                                            wrappedMaster = wrapped,
+                                            recoverySalt = obj.optString("recoverySalt", ""),
+                                            recoveryWrappedMaster = obj.optString("recoveryWrappedMaster", "")
+                                        )
+                                    }
+                                }
+                            }
+
+                            entryName == ZIP_ENTRY_INDEX && entryBytes.isNotEmpty() -> {
+                                runCatching { internalIndexFile.writeBytes(entryBytes) }
+                                if (persistentDir != null && persistentDir.canWrite()) {
+                                    runCatching {
+                                        val existing = persistentDir.findFile(indexFileName)
+                                        val target = existing
+                                            ?: persistentDir.createFile("application/octet-stream", indexFileName)
+                                        if (target != null) {
+                                            appContext.contentResolver.openOutputStream(target.uri, "wt")?.use { out ->
+                                                out.write(entryBytes)
+                                            }
+                                        }
+                                    }
+                                }
+                                restoredIndex = true
+                            }
+
+                            entryName.startsWith(ZIP_ENTRY_FILES_PREFIX) && entryBytes.isNotEmpty() -> {
+                                val rawFileName = entryName.removePrefix(ZIP_ENTRY_FILES_PREFIX)
+                                    .substringAfterLast('/')
+                                if (rawFileName.endsWith(".enc", ignoreCase = true) &&
+                                    rawFileName != indexFileName
+                                ) {
+                                    val safeFileName = SecurityHardeningHelper.sanitizeFileName(
+                                        rawFileName,
+                                        "restored_${System.currentTimeMillis()}.enc"
+                                    )
+                                    var wrotePersistent = false
+                                    if (persistentDir != null && persistentDir.canWrite()) {
+                                        wrotePersistent = runCatching {
+                                            val existing = persistentDir.findFile(safeFileName)
+                                            val target = existing
+                                                ?: persistentDir.createFile("application/octet-stream", safeFileName)
+                                            if (target != null) {
+                                                appContext.contentResolver.openOutputStream(target.uri, "wt")?.use { out ->
+                                                    out.write(entryBytes)
+                                                }
+                                                true
+                                            } else {
+                                                false
+                                            }
+                                        }.getOrDefault(false)
+                                    }
+                                    if (!wrotePersistent) {
+                                        val internalTarget = SecurityHardeningHelper.ensureInsideDirectory(
+                                            vaultDir,
+                                            File(vaultDir, safeFileName)
+                                        )
+                                        internalTarget.writeBytes(entryBytes)
+                                    }
+                                    restoredFileCount++
+                                }
+                            }
+                        }
+                    }
+                    zis.closeEntry()
+                    entry = zis.nextEntry
+                }
+            }
+
+            require(restoredKeyBackup != null || restoredIndex || restoredFileCount > 0) {
+                "This file is not a valid MediaChat Vault backup archive."
+            }
+
+            if (autoDetectStorageLocation() == VaultStorageMode.UNCONFIGURED) {
+                configureAppPrivateStorage()
+            }
+
+            restoredKeyBackup to restoredFileCount
+        }
     }
 
     private fun getActivePersistentDataDir(): DocumentFile? {
@@ -697,5 +1019,8 @@ class SafVaultFileManager(
         const val KEY_TREE_URI = "saf_tree_uri"
         const val KEY_STORAGE_MODE = "vault_storage_mode"
         const val APP_DATA_SUBFOLDER = "TaskSyncData"
+        const val ZIP_ENTRY_KEY_BACKUP = "vault_key_backup.json"
+        const val ZIP_ENTRY_INDEX = "vault_index.enc"
+        const val ZIP_ENTRY_FILES_PREFIX = "files/"
     }
 }

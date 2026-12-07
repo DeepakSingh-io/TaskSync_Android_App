@@ -2,49 +2,48 @@
   "entities": {
     "UserProfile": {
       "title": "UserProfile",
-      "description": "Private per-user profile storing unique handle, ECDH chat public key, avatar, online visibility preference, and UI theme accent.",
+      "description": "Private per-user profile storing unique pure 8-digit numeric ID (upgraded automatically from legacy ID-XXXXXX / ID-XXXXXXXX handles), ECDH chat public key, and online visibility preference. Profile photo and theme accent are stored locally and in user Google Drive.",
       "type": "object",
       "properties": {
         "userId": { "type": "string" },
-        "handle": { "type": "string", "description": "Unique ID-XXXXXX handle" },
+        "handle": { "type": "string", "description": "Unique 8-digit numeric ID (XXXXXXXX, e.g. 12345678; reserved 00000000 for migrated ID-E6DP7X / ID-00000000)" },
         "displayName": { "type": "string" },
         "chatPublicKey": { "type": "string" },
-        "avatarBase64": { "type": "string" },
         "showOnlineStatus": { "type": "boolean" },
-        "themeAccent": { "type": "string", "enum": ["TEAL", "INDIGO", "OCEAN", "CORAL", "AMBER", "VIOLET"] },
         "deletionScheduledAtMillis": { "type": "integer", "description": "Epoch millis when scheduled account deletion takes effect (7-day grace period); 0 or omitted when active." },
-        "createdAt": { "type": "string", "format": "date-time" },
-        "updatedAt": { "type": "string", "format": "date-time" }
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp (FieldValue.serverTimestamp())" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp (FieldValue.serverTimestamp())" }
       },
       "required": ["userId", "handle", "displayName", "createdAt", "updatedAt"]
     },
     "UserDirectoryEntry": {
       "title": "UserDirectoryEntry",
-      "description": "PII-free exact-ID lookup entry mapping ID-XXXXXX to user UID, display name, avatar, and ECDH chat public key (get only, no list).",
+      "description": "PII-free exact-ID lookup entry mapping an 8-digit numeric handle (or unmigrated legacy ID-XXXXXX / ID-XXXXXXXX handle) to user UID, display name, and ECDH chat public key (get only, no list).",
       "type": "object",
       "properties": {
         "uid": { "type": "string" },
-        "handle": { "type": "string" },
+        "handle": { "type": "string", "description": "Unique 8-digit numeric ID matching the document ID" },
         "displayName": { "type": "string" },
         "chatPublicKey": { "type": "string" },
-        "avatarBase64": { "type": "string" },
-        "createdAt": { "type": "string", "format": "date-time" },
-        "updatedAt": { "type": "string", "format": "date-time" }
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp (FieldValue.serverTimestamp())" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp (FieldValue.serverTimestamp())" }
       },
       "required": ["uid", "handle", "displayName", "createdAt", "updatedAt"]
     },
     "UserPresence": {
       "title": "UserPresence",
-      "description": "Real-time online presence and synced profile avatar scoped to the user and their mutual friends.",
+      "description": "Real-time online presence, live handle, and ECDH chat public key scoped to the user and their viewerUids.",
       "type": "object",
       "properties": {
         "uid": { "type": "string" },
         "online": { "type": "boolean" },
         "showOnlineStatus": { "type": "boolean" },
         "lastSeenMillis": { "type": "integer" },
-        "avatarBase64": { "type": "string" },
+        "displayName": { "type": "string" },
+        "handle": { "type": "string", "description": "Current 8-digit numeric ID (or legacy handle prior to upgrade)" },
+        "chatPublicKey": { "type": "string" },
         "viewerUids": { "type": "array", "items": { "type": "string" } },
-        "updatedAt": { "type": "string", "format": "date-time" }
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp (FieldValue.serverTimestamp())" }
       },
       "required": ["uid", "online", "showOnlineStatus", "lastSeenMillis", "viewerUids", "updatedAt"]
     },
@@ -57,10 +56,23 @@
         "wrappedMaster": { "type": "string" },
         "recoverySalt": { "type": "string" },
         "recoveryWrappedMaster": { "type": "string" },
-        "createdAt": { "type": "string", "format": "date-time" },
-        "updatedAt": { "type": "string", "format": "date-time" }
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp (FieldValue.serverTimestamp())" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp (FieldValue.serverTimestamp())" }
       },
       "required": ["pbkdf2Salt", "wrappedMaster", "recoverySalt", "recoveryWrappedMaster", "createdAt", "updatedAt"]
+    },
+    "ChatKeyBackup": {
+      "title": "ChatKeyBackup",
+      "description": "Persistent account-bound AES-256-GCM wrapped backup of the user's ECDH P-256 identity keypair (prevents key rotation on app updates/reinstalls).",
+      "type": "object",
+      "properties": {
+        "publicKeyB64": { "type": "string" },
+        "encryptedPrivateKeyB64": { "type": "string" },
+        "saltB64": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp (FieldValue.serverTimestamp())" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp (FieldValue.serverTimestamp())" }
+      },
+      "required": ["publicKeyB64", "encryptedPrivateKeyB64", "saltB64", "createdAt", "updatedAt"]
     },
     "ChatReadMarker": {
       "title": "ChatReadMarker",
@@ -69,13 +81,13 @@
       "properties": {
         "chatId": { "type": "string" },
         "lastReadAtMillis": { "type": "integer" },
-        "updatedAt": { "type": "string", "format": "date-time" }
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp (FieldValue.serverTimestamp())" }
       },
       "required": ["chatId", "lastReadAtMillis", "updatedAt"]
     },
     "ChatThreadSummary": {
       "title": "ChatThreadSummary",
-      "description": "Lightweight chat summary tracking last sender and timestamp for unread counts and notifications.",
+      "description": "Lightweight chat summary tracking last sender, timestamp, and per-participant delivered/read receipt watermarks.",
       "type": "object",
       "properties": {
         "chatId": { "type": "string" },
@@ -84,7 +96,11 @@
         "lastMessageSenderName": { "type": "string" },
         "lastMessageAtMillis": { "type": "integer" },
         "lastMessageType": { "type": "string", "enum": ["TEXT", "IMAGE", "VIDEO", "AUDIO", "DOCUMENT", "DELETED"] },
-        "updatedAt": { "type": "string", "format": "date-time" }
+        "uid0DeliveredAtMillis": { "type": "integer" },
+        "uid1DeliveredAtMillis": { "type": "integer" },
+        "uid0ReadAtMillis": { "type": "integer" },
+        "uid1ReadAtMillis": { "type": "integer" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp (FieldValue.serverTimestamp())" }
       },
       "required": ["chatId", "participants", "lastMessageSenderUid", "lastMessageSenderName", "lastMessageAtMillis", "lastMessageType", "updatedAt"]
     },
@@ -100,20 +116,22 @@
         "toHandle": { "type": "string" },
         "toName": { "type": "string" },
         "status": { "type": "string", "enum": ["PENDING", "ACCEPTED", "REJECTED"] },
-        "createdAt": { "type": "string", "format": "date-time" },
-        "updatedAt": { "type": "string", "format": "date-time" }
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp (FieldValue.serverTimestamp())" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp (FieldValue.serverTimestamp())" }
       },
       "required": ["fromUid", "fromHandle", "fromName", "toUid", "toHandle", "toName", "status", "createdAt", "updatedAt"]
     },
     "FriendRecord": {
       "title": "FriendRecord",
-      "description": "Mutually accepted friend stored under /users/{userId}/friends/{friendUid}.",
+      "description": "Server-persisted accepted contact stored under /users/{userId}/friends/{friendUid} (synced across devices, never stored on Google Drive).",
       "type": "object",
       "properties": {
         "friendUid": { "type": "string" },
         "friendHandle": { "type": "string" },
         "friendName": { "type": "string" },
-        "createdAt": { "type": "string", "format": "date-time" }
+        "customNickname": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp (FieldValue.serverTimestamp())" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp (FieldValue.serverTimestamp())" }
       },
       "required": ["friendUid", "friendHandle", "friendName", "createdAt"]
     },
@@ -125,15 +143,14 @@
         "blockedUid": { "type": "string" },
         "blockedHandle": { "type": "string" },
         "blockedName": { "type": "string" },
-        "avatarBase64": { "type": "string" },
         "blockedAtMillis": { "type": "integer" },
-        "createdAt": { "type": "string", "format": "date-time" }
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp (FieldValue.serverTimestamp())" }
       },
       "required": ["blockedUid", "blockedHandle", "blockedName", "blockedAtMillis", "createdAt"]
     },
     "SharedItem": {
       "title": "SharedItem",
-      "description": "Normal or alarm task assigned exclusively between mutually accepted friends, with delete-for-me and delete-for-everyone support.",
+      "description": "Legacy shared task document (feature removed; server create/update disabled, participant read/delete only for cleanup).",
       "type": "object",
       "properties": {
         "senderUid": { "type": "string" },
@@ -179,8 +196,8 @@
         "deletedByUid": { "type": "string" },
         "deletedByName": { "type": "string" },
         "deletedForUids": { "type": "array", "items": { "type": "string" } },
-        "createdAt": { "type": "string", "format": "date-time" },
-        "updatedAt": { "type": "string", "format": "date-time" }
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp (FieldValue.serverTimestamp())" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp (FieldValue.serverTimestamp())" }
       },
       "required": ["chatId", "senderUid", "senderName", "recipientUid", "participants", "ciphertext", "encryptionMode", "createdAt"]
     },
@@ -193,41 +210,9 @@
         "senderUid": { "type": "string" },
         "participants": { "type": "array", "items": { "type": "string" } },
         "ciphertext": { "type": "string" },
-        "createdAt": { "type": "string", "format": "date-time" }
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp (FieldValue.serverTimestamp())" }
       },
       "required": ["chunkIndex", "senderUid", "participants", "ciphertext", "createdAt"]
-    },
-    "Task": {
-      "title": "Task",
-      "description": "An offline-first task owned by a signed-in user.",
-      "type": "object",
-      "properties": {
-        "title": { "type": "string" },
-        "description": { "type": "string" },
-        "completed": { "type": "boolean" },
-        "priority": { "type": "string", "enum": ["LOW", "MEDIUM", "HIGH", "URGENT"] },
-        "projectId": { "type": "string" },
-        "dueDateMillis": { "type": "integer" },
-        "tags": { "type": "array", "items": { "type": "string" } },
-        "checklist": { "type": "array", "items": { "type": "string" } },
-        "sortOrder": { "type": "integer" },
-        "createdAt": { "type": "string", "format": "date-time" },
-        "updatedAt": { "type": "string", "format": "date-time" }
-      },
-      "required": ["title", "description", "completed", "priority", "projectId", "tags", "checklist", "sortOrder", "createdAt", "updatedAt"]
-    },
-    "Project": {
-      "title": "Project",
-      "description": "A project folder owned by a signed-in user.",
-      "type": "object",
-      "properties": {
-        "name": { "type": "string" },
-        "colorKey": { "type": "string", "enum": ["TEAL", "CORAL", "AMBER", "INDIGO", "EMERALD", "SLATE"] },
-        "iconKey": { "type": "string", "enum": ["INBOX", "WORK", "HOME", "BOLT", "STAR", "FOLDER"] },
-        "createdAt": { "type": "string", "format": "date-time" },
-        "updatedAt": { "type": "string", "format": "date-time" }
-      },
-      "required": ["name", "colorKey", "iconKey", "createdAt", "updatedAt"]
     },
     "FriendStatus": {
       "title": "FriendStatus",
@@ -246,9 +231,10 @@
         "mediaBase64": { "type": "string" },
         "thumbnailBase64": { "type": "string" },
         "mediaDurationSec": { "type": "integer" },
+        "mediaSizeBytes": { "type": "integer" },
         "mediaChunkCount": { "type": "integer" },
         "expiresAtMillis": { "type": "integer" },
-        "createdAt": { "type": "string", "format": "date-time" }
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp (FieldValue.serverTimestamp())" }
       },
       "required": ["authorUid", "authorName", "authorHandle", "viewerUids", "text", "bgColorKey", "moodEmoji", "expiresAtMillis", "createdAt"]
     },
@@ -261,9 +247,26 @@
         "authorUid": { "type": "string" },
         "viewerUids": { "type": "array", "items": { "type": "string" } },
         "dataBase64": { "type": "string" },
-        "createdAt": { "type": "string", "format": "date-time" }
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp (FieldValue.serverTimestamp())" }
       },
       "required": ["chunkIndex", "authorUid", "viewerUids", "dataBase64", "createdAt"]
+    },
+    "StatusInteraction": {
+      "title": "StatusInteraction",
+      "description": "Per-viewer status view timestamp and like toggle readable by the viewer and the status author.",
+      "type": "object",
+      "properties": {
+        "statusId": { "type": "string" },
+        "authorUid": { "type": "string" },
+        "viewerUid": { "type": "string" },
+        "viewerName": { "type": "string" },
+        "viewerHandle": { "type": "string" },
+        "liked": { "type": "boolean" },
+        "viewedAtMillis": { "type": "integer" },
+        "likedAtMillis": { "type": "integer" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp (FieldValue.serverTimestamp())" }
+      },
+      "required": ["statusId", "authorUid", "viewerUid", "viewerName", "viewerHandle", "liked", "viewedAtMillis", "likedAtMillis", "updatedAt"]
     },
     "CallSession": {
       "title": "CallSession",
@@ -283,8 +286,8 @@
         "answeredAtMillis": { "type": "integer" },
         "endedAtMillis": { "type": "integer" },
         "talkDurationSec": { "type": "integer" },
-        "createdAt": { "type": "string", "format": "date-time" },
-        "updatedAt": { "type": "string", "format": "date-time" }
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp (FieldValue.serverTimestamp())" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp (FieldValue.serverTimestamp())" }
       },
       "required": ["callerUid", "callerName", "callerHandle", "calleeUid", "calleeName", "calleeHandle", "participants", "callType", "status", "createdAt", "updatedAt"]
     },
@@ -302,7 +305,7 @@
         "iceCandidate": { "type": "string" },
         "iceSdpMid": { "type": "string" },
         "iceSdpMLineIndex": { "type": "integer" },
-        "createdAt": { "type": "string", "format": "date-time" }
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp (FieldValue.serverTimestamp())" }
       },
       "required": ["callId", "senderUid", "recipientUid", "participants", "signalType", "createdAt"]
     },
@@ -315,34 +318,93 @@
         "senderUid": { "type": "string" },
         "participants": { "type": "array", "items": { "type": "string" } },
         "frameBase64": { "type": "string" },
-        "resolution": { "type": "string", "enum": ["LOW", "MEDIUM", "HIGH"] },
+        "resolution": { "type": "string", "enum": ["LOW", "MEDIUM", "HIGH", "AUTO"] },
         "cameraEnabled": { "type": "boolean" },
         "seq": { "type": "integer" },
-        "updatedAt": { "type": "string", "format": "date-time" }
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp (FieldValue.serverTimestamp())" }
       },
       "required": ["callId", "senderUid", "participants", "frameBase64", "resolution", "cameraEnabled", "seq", "updatedAt"]
+    },
+    "CallMediaSettings": {
+      "title": "CallMediaSettings",
+      "description": "Owner-only server-synced call and media sharing preferences (stored on Firestore; never backed up to Google Drive).",
+      "type": "object",
+      "properties": {
+        "videoResolution": { "type": "string", "enum": ["LOW", "MEDIUM", "HIGH", "AUTO"] },
+        "noiseCancellationDefault": { "type": "boolean" },
+        "startAudioOnSpeaker": { "type": "boolean" },
+        "allowIncomingCalls": { "type": "boolean" },
+        "vibrateOnIncomingCall": { "type": "boolean" },
+        "silenceUnknownCallers": { "type": "boolean" },
+        "mediaShareQuality": { "type": "string", "enum": ["DATA_SAVER", "STANDARD", "HIGH"] },
+        "autoCompressVideos": { "type": "boolean" },
+        "preserveOriginalFilenames": { "type": "boolean" },
+        "callLowDataMode": { "type": "boolean" },
+        "autoDownloadWifi": { "type": "string", "enum": ["ALL", "PHOTOS_ONLY", "NEVER"] },
+        "autoDownloadMobile": { "type": "string", "enum": ["ALL", "PHOTOS_ONLY", "NEVER"] },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp (FieldValue.serverTimestamp())" }
+      },
+      "required": [
+        "videoResolution",
+        "noiseCancellationDefault",
+        "startAudioOnSpeaker",
+        "allowIncomingCalls",
+        "vibrateOnIncomingCall",
+        "silenceUnknownCallers",
+        "mediaShareQuality",
+        "autoCompressVideos",
+        "preserveOriginalFilenames",
+        "callLowDataMode",
+        "autoDownloadWifi",
+        "autoDownloadMobile",
+        "updatedAt"
+      ]
+    },
+    "AccountPreferences": {
+      "title": "AccountPreferences",
+      "description": "Owner-only server-synced account privacy and security preferences (stored on Firestore; never backed up to Google Drive).",
+      "type": "object",
+      "properties": {
+        "profileVisibility": { "type": "string", "enum": ["EVERYONE", "MUTUAL_FRIENDS", "SELECTED_FRIENDS"] },
+        "readReceiptsEnabled": { "type": "boolean" },
+        "vaultAutoLockTimeout": { "type": "string", "enum": ["THIRTY_SEC", "ONE_MIN", "TWO_MIN", "FIVE_MIN"] },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp (FieldValue.serverTimestamp())" }
+      },
+      "required": ["profileVisibility", "readReceiptsEnabled", "vaultAutoLockTimeout", "updatedAt"]
     }
   },
   "firestore": {
     "/users/{userId}": {
       "schema": { "$ref": "#/entities/UserProfile" },
-      "description": "Owner-only user profile with unique handle, ECDH chat public key, avatar, online visibility toggle, and theme accent."
+      "description": "Owner-only user profile with unique 8-digit numeric handle, ECDH chat public key, and online visibility toggle."
     },
     "/users/{userId}/vault_config/{configId}": {
       "schema": { "$ref": "#/entities/VaultCloudConfig" },
       "description": "Owner-only zero-knowledge wrapped vault key blobs preserved across reinstalls."
     },
+    "/users/{userId}/chat_keys/{keyId}": {
+      "schema": { "$ref": "#/entities/ChatKeyBackup" },
+      "description": "Owner-only wrapped ECDH P-256 identity keypair backup preserved across app updates and reinstalls."
+    },
     "/users/{userId}/chat_reads/{chatId}": {
       "schema": { "$ref": "#/entities/ChatReadMarker" },
       "description": "Owner-only per-chat last-read timestamps."
     },
+    "/users/{userId}/call_media_settings/{configId}": {
+      "schema": { "$ref": "#/entities/CallMediaSettings" },
+      "description": "Owner-only server-persisted call and media preferences (synced across devices; never backed up to Google Drive)."
+    },
+    "/users/{userId}/account_preferences/{configId}": {
+      "schema": { "$ref": "#/entities/AccountPreferences" },
+      "description": "Owner-only server-persisted account privacy and vault auto-lock preferences (synced across devices; never backed up to Google Drive)."
+    },
     "/user_directory/{handle}": {
       "schema": { "$ref": "#/entities/UserDirectoryEntry" },
-      "description": "Exact-ID lookup directory (get only, list denied)."
+      "description": "Exact-ID lookup directory keyed by 8-digit numeric ID (get only, list denied)."
     },
     "/user_presence/{userId}": {
       "schema": { "$ref": "#/entities/UserPresence" },
-      "description": "Real-time online presence and profile avatar visible to the user and mutual friends."
+      "description": "Real-time online presence, live handle, and ECDH public key visible to the user and viewerUids."
     },
     "/friend_requests/{requestId}": {
       "schema": { "$ref": "#/entities/FriendRequest" },
@@ -350,7 +412,7 @@
     },
     "/users/{userId}/friends/{friendUid}": {
       "schema": { "$ref": "#/entities/FriendRecord" },
-      "description": "Accepted friends list for a user."
+      "description": "Owner-only server-persisted contacts list (synced across devices; never backed up to Google Drive)."
     },
     "/users/{userId}/blocked_users/{blockedUid}": {
       "schema": { "$ref": "#/entities/BlockedUserRecord" },
@@ -358,11 +420,11 @@
     },
     "/shared_items/{shareId}": {
       "schema": { "$ref": "#/entities/SharedItem" },
-      "description": "Tasks and notes shared between mutually accepted friends."
+      "description": "Legacy shared tasks (feature removed; server create/update disabled, participant read/delete only)."
     },
     "/friend_chats/{chatId}": {
       "schema": { "$ref": "#/entities/ChatThreadSummary" },
-      "description": "Chat thread summary for unread counts and notifications."
+      "description": "Chat thread summary for unread counts, delivered/read receipts, and notifications."
     },
     "/friend_chats/{chatId}/messages/{messageId}": {
       "schema": { "$ref": "#/entities/EncryptedChatMessage" },
@@ -380,6 +442,10 @@
       "schema": { "$ref": "#/entities/StatusMediaChunk" },
       "description": "Media chunks for video/audio status updates."
     },
+    "/friend_statuses/{statusId}/interactions/{viewerUid}": {
+      "schema": { "$ref": "#/entities/StatusInteraction" },
+      "description": "Per-viewer status views and likes readable by the author and the viewer."
+    },
     "/friend_calls/{callId}": {
       "schema": { "$ref": "#/entities/CallSession" },
       "description": "Audio/video call signaling sessions strictly between mutually accepted friends."
@@ -391,14 +457,6 @@
     "/friend_calls/{callId}/video_frames/{frameOwnerUid}": {
       "schema": { "$ref": "#/entities/CallVideoFrame" },
       "description": "Cloud-relayed live video frames per call participant (overwritten in place)."
-    },
-    "/users/{userId}/tasks/{taskId}": {
-      "schema": { "$ref": "#/entities/Task" },
-      "description": "User-scoped offline-first tasks collection."
-    },
-    "/users/{userId}/projects/{projectId}": {
-      "schema": { "$ref": "#/entities/Project" },
-      "description": "User-scoped projects collection."
     }
   }
 }

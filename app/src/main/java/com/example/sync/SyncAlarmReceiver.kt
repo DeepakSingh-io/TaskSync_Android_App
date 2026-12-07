@@ -4,9 +4,6 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import androidx.core.content.ContextCompat
-import androidx.work.ExistingWorkPolicy
-import androidx.work.OneTimeWorkRequestBuilder
-import androidx.work.WorkManager
 import com.example.notifications.NotificationSettingsStore
 
 class SyncAlarmReceiver : BroadcastReceiver() {
@@ -49,22 +46,17 @@ class SyncAlarmReceiver : BroadcastReceiver() {
 
             SyncAlarmScheduler.ACTION_SCHEDULED_SYNC_ALARM -> {
                 val isSnooze = intent.getBooleanExtra(SyncAlarmScheduler.EXTRA_IS_SNOOZE, false)
+                val alarmId = intent.getStringExtra(SyncAlarmScheduler.EXTRA_ALARM_ID).orEmpty()
+                val alarmItem = if (alarmId.isNotBlank()) prefs.getAlarm(alarmId) else null
 
-                // 1. Enqueue background cloud sync via WorkManager
-                val workRequest = OneTimeWorkRequestBuilder<SyncWorker>().build()
-                WorkManager.getInstance(context.applicationContext).enqueueUniqueWork(
-                    "tasksync_scheduled_sync",
-                    ExistingWorkPolicy.REPLACE,
-                    workRequest
-                )
-
-                // 2. Start Foreground Alarm Ringing Service
+                // 1. Start Foreground Alarm Ringing Service
                 val shouldRing = intent.getBooleanExtra(SyncAlarmScheduler.EXTRA_RING_ALARM, true)
+                val resolvedToneUri = alarmItem?.toneUri ?: config.toneUri
                 if (shouldRing && notifPrefs.taskAlarmsEnabled) {
                     val serviceIntent = Intent(context.applicationContext, AlarmRingingService::class.java).apply {
                         this.action = AlarmRingingService.ACTION_START_RINGING
-                        putExtra(AlarmRingingService.EXTRA_TONE_URI, config.toneUri)
-                        putExtra(AlarmRingingService.EXTRA_ALARM_TITLE, "TaskSync Alarm")
+                        putExtra(AlarmRingingService.EXTRA_TONE_URI, resolvedToneUri)
+                        putExtra(AlarmRingingService.EXTRA_ALARM_TITLE, "MediaChat Alarm")
                         putExtra(
                             AlarmRingingService.EXTRA_ALARM_SUBTITLE,
                             "Scheduled alarm ringing. Tap Dismiss or Snooze."
@@ -73,8 +65,52 @@ class SyncAlarmReceiver : BroadcastReceiver() {
                     ContextCompat.startForegroundService(context.applicationContext, serviceIntent)
                 }
 
-                // 3. Auto-reschedule if Daily, Weekly, or custom Minutes/Hours/Day repeat is active
-                if (!isSnooze && config.enabled) {
+                // 2. Auto-reschedule multi-alarm entry if Daily, Weekly, or Custom repeat is active
+                if (!isSnooze && alarmItem != null && alarmItem.enabled) {
+                    val now = System.currentTimeMillis()
+                    when (alarmItem.repeatMode) {
+                        SyncRepeatMode.ONCE -> {
+                            prefs.upsertAlarm(alarmItem.copy(enabled = false))
+                        }
+                        SyncRepeatMode.DAILY -> {
+                            var nextTrigger = alarmItem.triggerAtMillis + 24L * 60L * 60_000L
+                            while (nextTrigger <= now) {
+                                nextTrigger += 24L * 60L * 60_000L
+                            }
+                            SyncAlarmScheduler.scheduleAlarm(
+                                context,
+                                alarmItem.copy(triggerAtMillis = nextTrigger)
+                            )
+                        }
+                        SyncRepeatMode.WEEKLY -> {
+                            var nextTrigger = alarmItem.triggerAtMillis + 7L * 24L * 60L * 60_000L
+                            while (nextTrigger <= now) {
+                                nextTrigger += 7L * 24L * 60L * 60_000L
+                            }
+                            SyncAlarmScheduler.scheduleAlarm(
+                                context,
+                                alarmItem.copy(triggerAtMillis = nextTrigger)
+                            )
+                        }
+                        SyncRepeatMode.EVERY_N_DAYS -> {
+                            val anchor = alarmItem.effectiveAnchorMillis()
+                            val nextTrigger = SyncScheduleConfig.computeNextCustomOccurrence(
+                                anchorMillis = anchor,
+                                count = alarmItem.clampedIntervalValue(),
+                                unit = alarmItem.repeatIntervalUnit,
+                                nowMillis = now + 1_000L
+                            )
+                            SyncAlarmScheduler.scheduleAlarm(
+                                context,
+                                alarmItem.copy(
+                                    triggerAtMillis = nextTrigger,
+                                    anchorTriggerMillis = anchor
+                                )
+                            )
+                        }
+                    }
+                } else if (!isSnooze && alarmId.isBlank() && config.enabled) {
+                    // Legacy single-alarm fallback
                     when (config.repeatMode) {
                         SyncRepeatMode.ONCE -> {
                             prefs.save(config.copy(enabled = false))
@@ -88,14 +124,20 @@ class SyncAlarmReceiver : BroadcastReceiver() {
                             SyncAlarmScheduler.scheduleSync(context, config.copy(triggerAtMillis = nextTrigger))
                         }
                         SyncRepeatMode.EVERY_N_DAYS -> {
-                            val count = config.clampedIntervalValue().toLong()
-                            val deltaMs = when (config.repeatIntervalUnit) {
-                                SyncRepeatUnit.MINUTES -> count * 60_000L
-                                SyncRepeatUnit.HOURS -> count * 60L * 60_000L
-                                SyncRepeatUnit.DAYS -> count * 24L * 60L * 60_000L
-                            }
-                            val nextTrigger = System.currentTimeMillis() + deltaMs
-                            SyncAlarmScheduler.scheduleSync(context, config.copy(triggerAtMillis = nextTrigger))
+                            val anchor = config.effectiveAnchorMillis()
+                            val nextTrigger = SyncScheduleConfig.computeNextCustomOccurrence(
+                                anchorMillis = anchor,
+                                count = config.clampedIntervalValue(),
+                                unit = config.repeatIntervalUnit,
+                                nowMillis = System.currentTimeMillis() + 1_000L
+                            )
+                            SyncAlarmScheduler.scheduleSync(
+                                context,
+                                config.copy(
+                                    triggerAtMillis = nextTrigger,
+                                    anchorTriggerMillis = anchor
+                                )
+                            )
                         }
                     }
                 }

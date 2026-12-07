@@ -1,6 +1,6 @@
 {
-  "name": "Task Sync",
-  "description": "Offline-first task manager with real-time cloud synchronization, priority organization, subtasks, and sync status visibility.",
+  "name": "MediaChat",
+  "description": "Encrypted chats, voice/video calls, built-in media & documents hub, private encrypted vault, and cloud-synced tasks & alarms.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

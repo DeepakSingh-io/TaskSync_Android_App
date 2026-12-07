@@ -12,19 +12,25 @@ import android.media.MediaPlayer
 import android.media.RingtoneManager
 import android.net.Uri
 import android.os.Build
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
 import androidx.core.app.NotificationCompat
 import com.example.MainActivity
 import com.example.R
+import com.example.settings.AppSettingsStore
+import com.example.settings.MissedAlarmAction
 
 class AlarmRingingService : Service() {
 
     private var mediaPlayer: MediaPlayer? = null
     private var vibrator: Vibrator? = null
     private var currentSnoozeTaskTitle: String? = null
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private var missedAlarmRunnable: Runnable? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -36,9 +42,10 @@ class AlarmRingingService : Service() {
             }
             ACTION_SNOOZE -> {
                 val snoozeTitle = intent.getStringExtra(EXTRA_SNOOZE_TASK_TITLE) ?: currentSnoozeTaskTitle
+                val snoozeMin = AppSettingsStore.current(applicationContext).snoozeDurationMinutes.coerceIn(1, 60)
                 SyncAlarmScheduler.scheduleSnooze(
                     context = applicationContext,
-                    delayMillis = 5 * 60_000L,
+                    delayMillis = snoozeMin * 60_000L,
                     alarmTitle = snoozeTitle
                 )
                 stopAlarmAndSelf()
@@ -48,15 +55,17 @@ class AlarmRingingService : Service() {
                 val toneUriStr = intent.getStringExtra(EXTRA_TONE_URI)
                 val title = intent.getStringExtra(EXTRA_ALARM_TITLE)
                     ?.takeIf { it.isNotBlank() }
-                    ?: "TaskSync Alarm"
+                    ?: "MediaChat Alarm"
                 val subtitle = intent.getStringExtra(EXTRA_ALARM_SUBTITLE)
                     ?.takeIf { it.isNotBlank() }
                     ?: "Scheduled alarm triggered. Tap Dismiss or Snooze."
                 currentSnoozeTaskTitle = intent.getStringExtra(EXTRA_SNOOZE_TASK_TITLE)
 
-                startForegroundAlarmNotification(title, subtitle, currentSnoozeTaskTitle)
+                val appSettings = AppSettingsStore.current(applicationContext)
+                startForegroundAlarmNotification(title, subtitle, currentSnoozeTaskTitle, appSettings.snoozeDurationMinutes)
                 startAlarmAudio(toneUriStr)
                 startAlarmVibration()
+                scheduleMissedAlarmTimeout(appSettings.missedAlarmAction, appSettings.snoozeDurationMinutes)
             }
             else -> {
                 stopAlarmAndSelf()
@@ -68,18 +77,20 @@ class AlarmRingingService : Service() {
     private fun startForegroundAlarmNotification(
         title: String,
         subtitle: String,
-        snoozeTaskTitle: String?
+        snoozeTaskTitle: String?,
+        snoozeMinutes: Int
     ) {
         val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val channel = NotificationChannel(
                 CHANNEL_ALARM_RINGING,
-                "TaskSync Alarms",
+                "MediaChat Alarms",
                 NotificationManager.IMPORTANCE_HIGH
             ).apply {
-                description = "Rings for scheduled task due times and cloud sync alarms."
+                description = "Rings for scheduled alarms."
                 setSound(null, null)
                 enableVibration(false)
+                setShowBadge(false)
             }
             manager.createNotificationChannel(channel)
         }
@@ -121,7 +132,7 @@ class AlarmRingingService : Service() {
             .setOngoing(true)
             .setContentIntent(openAppIntent)
             .addAction(0, "Dismiss", dismissIntent)
-            .addAction(0, "Snooze 5m", snoozeIntent)
+            .addAction(0, "Snooze ${snoozeMinutes}m", snoozeIntent)
             .build()
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -193,7 +204,36 @@ class AlarmRingingService : Service() {
         mediaPlayer = null
     }
 
+    private fun scheduleMissedAlarmTimeout(action: MissedAlarmAction, snoozeMinutes: Int) {
+        missedAlarmRunnable?.let { mainHandler.removeCallbacks(it) }
+        missedAlarmRunnable = null
+        if (action == MissedAlarmAction.KEEP_RINGING) return
+
+        val runnable = Runnable {
+            when (action) {
+                MissedAlarmAction.AUTO_SNOOZE -> {
+                    SyncAlarmScheduler.scheduleSnooze(
+                        context = applicationContext,
+                        delayMillis = snoozeMinutes.coerceIn(1, 60) * 60_000L,
+                        alarmTitle = currentSnoozeTaskTitle
+                    )
+                    stopAlarmAndSelf()
+                }
+                MissedAlarmAction.SILENT_NOTIFICATION -> {
+                    stopAudio()
+                    runCatching { vibrator?.cancel() }
+                    vibrator = null
+                }
+                MissedAlarmAction.KEEP_RINGING -> Unit
+            }
+        }
+        missedAlarmRunnable = runnable
+        mainHandler.postDelayed(runnable, 120_000L)
+    }
+
     private fun stopAlarmAndSelf() {
+        missedAlarmRunnable?.let { mainHandler.removeCallbacks(it) }
+        missedAlarmRunnable = null
         stopAudio()
         runCatching { vibrator?.cancel() }
         vibrator = null
@@ -203,6 +243,8 @@ class AlarmRingingService : Service() {
     }
 
     override fun onDestroy() {
+        missedAlarmRunnable?.let { mainHandler.removeCallbacks(it) }
+        missedAlarmRunnable = null
         stopAudio()
         runCatching { vibrator?.cancel() }
         super.onDestroy()

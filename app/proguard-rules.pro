@@ -10,10 +10,12 @@
 # Preserve generic signatures for Firestore CustomClassMapper
 -keepattributes Signature,InnerClasses,EnclosingMethod,RuntimeVisibleAnnotations
 
-# WorkManager Workers
+# WorkManager Workers & Update Receivers
 -keep class * extends androidx.work.CoroutineWorker {
     public <init>(android.content.Context, androidx.work.WorkerParameters);
 }
+-keep class com.example.update.UpdateInstallResultReceiver { *; }
+-keep class com.example.update.UpdateDownloadCancelReceiver { *; }
 
 # Keep WebRTC native JNI classes
 -keep class org.webrtc.** { *; }

@@ -100,7 +100,7 @@ private fun AuthBrandEmblem(
 ) {
     Surface(
         shape = RoundedCornerShape(16.dp),
-        color = Color(0xFF2CCB67),
+        color = Color(0xFF2CC962),
         border = BorderStroke(1.dp, Color.White.copy(alpha = 0.24f)),
         shadowElevation = 4.dp,
         modifier = modifier.size(52.dp)

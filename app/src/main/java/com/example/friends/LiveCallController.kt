@@ -3,8 +3,6 @@ package com.example.friends
 import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
-import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import android.media.AudioAttributes
 import android.media.AudioFocusRequest
 import android.media.AudioManager
@@ -14,7 +12,6 @@ import android.os.Build
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
-import android.util.Base64
 import android.util.Log
 import androidx.core.content.ContextCompat
 import com.example.R
@@ -22,7 +19,6 @@ import com.example.notifications.NotificationSettingsStore
 import com.example.notifications.PushRoutingStateStore
 import com.example.settings.AppSettingsStore
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
@@ -35,9 +31,6 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
-import java.util.concurrent.atomic.AtomicBoolean
-import java.util.concurrent.atomic.AtomicLong
 
 data class LiveCallUiState(
     val callId: String? = null,
@@ -56,18 +49,15 @@ data class LiveCallUiState(
     val webRtcStarted: Boolean = false,
     val hasAudioPermission: Boolean = false,
     val hasCameraPermission: Boolean = false,
-    val videoResolution: CallVideoResolution = CallVideoResolution.AUTO,
-    val remoteCloudVideoBitmap: Bitmap? = null,
-    val isPeerCloudCameraOn: Boolean = false,
-    val peerCloudResolutionLabel: String? = null
+    val videoResolution: CallVideoResolution = CallVideoResolution.AUTO
 )
 
 /**
- * Persistent ViewModel-scoped Call Controller.
+ * Persistent Process-scoped Call Controller.
  *
- * Keeps WebRTC peer connections, Cloud Video Relay (Low/Medium/High resolution), microphone noise
- * cancellation, camera streams, audio focus, call recording, ringing tones, and OngoingCallService
- * alive independently of Compose UI — allowing calls to stay active while minimized or backgrounded.
+ * Keeps WebRTC peer connections, microphone noise cancellation, camera streams, audio focus,
+ * ringing tones, and OngoingCallService alive independently of Compose UI — allowing both
+ * audio and video calls to stay connected smoothly while minimized or backgrounded.
  */
 class LiveCallController(
     private val appContext: Context,
@@ -78,16 +68,6 @@ class LiveCallController(
     private val sendOffer: (callId: String, peerUid: String, sdp: String) -> Unit,
     private val sendAnswer: (callId: String, peerUid: String, sdp: String) -> Unit,
     private val sendIceCandidate: (callId: String, peerUid: String, candidate: String, sdpMid: String, sdpMLineIndex: Int) -> Unit,
-    private val observeVideoFrames: (String) -> Flow<List<CallVideoFrame>>,
-    private val publishVideoFrame: suspend (
-        callId: String,
-        peerUid: String,
-        frameBase64: String,
-        resolution: CallVideoResolution,
-        cameraEnabled: Boolean,
-        seq: Long
-    ) -> Unit,
-    private val clearVideoFrame: suspend (callId: String) -> Unit,
     private val onRingingTimeout: (CallSession) -> Unit,
     private val onFeedback: (String) -> Unit
 ) {
@@ -99,16 +79,11 @@ class LiveCallController(
 
     private var activeSession: CallSession? = null
     private var signalCollectorJob: Job? = null
-    private var cloudVideoCollectorJob: Job? = null
     private var managerObserversJob: Job? = null
     private var elapsedTimerJob: Job? = null
     private var ringingTimeoutJob: Job? = null
     private var iceWatchdogJob: Job? = null
-    private var cloudFallbackWatchdogJob: Job? = null
     private val processedSignalIds = LinkedHashSet<String>()
-    private val cloudFrameSeq = AtomicLong(0L)
-    private val isPublishingCloudFrame = AtomicBoolean(false)
-    private var lastDecodedPeerSeq: Long = -1L
 
     // Ringing tone & vibration state
     private var ringingCallKey: String? = null
@@ -149,8 +124,6 @@ class LiveCallController(
         if (isNewCall) {
             tearDownResourcesOnly()
             processedSignalIds.clear()
-            cloudFrameSeq.set(0L)
-            lastDecodedPeerSeq = -1L
             val appSettings = AppSettingsStore.current(appContext)
             val preferredRes = getPreferredVideoResolution()
             val selectedRes = if (appSettings.callLowDataMode || appSettings.dataSaverEnabled) {
@@ -168,12 +141,7 @@ class LiveCallController(
                 initialVideoResolution = selectedRes,
                 onLocalOfferCreated = { sdp -> sendOffer(session.id, peerUid, sdp) },
                 onLocalAnswerCreated = { sdp -> sendAnswer(session.id, peerUid, sdp) },
-                onLocalIceCandidate = { cand, mid, idx -> sendIceCandidate(session.id, peerUid, cand, mid, idx) },
-                onCloudVideoFrameReady = if (isVideo) {
-                    { frameB64 -> enqueueCloudFrameUpload(session.id, peerUid, frameB64) }
-                } else {
-                    null
-                }
+                onLocalIceCandidate = { cand, mid, idx -> sendIceCandidate(session.id, peerUid, cand, mid, idx) }
             )
             _webRtcManager.value = manager
             _uiState.value = LiveCallUiState(
@@ -190,12 +158,9 @@ class LiveCallController(
                 videoResolution = selectedRes
             )
             attachManagerObservers(manager)
-            startSignalCollection(session.id, isCaller, manager)
-            if (isVideo) {
-                startCloudVideoCollection(session.id)
-            }
+            startSignalCollection(session.id, manager)
 
-            // Immediately start local camera preview for outgoing video call when camera starts enabled
+            // Immediately start local camera preview for outgoing video calls when camera starts enabled
             if (initialCameraEnabled && !isIncoming && hasCamera) {
                 manager.startLocalCameraPreviewIfNeeded(hasCamera)
             }
@@ -208,8 +173,7 @@ class LiveCallController(
             }
         }
 
-        // Manage ringing tune & vibration + promote foreground service EARLY during outgoing ringing
-        // so backgrounding the app while dialing never blocks Android 12+/14+ mic/network connection!
+        // Manage ringing tune & vibration + promote foreground service early during outgoing ringing
         if (isRinging) {
             val isUnknownCaller = isIncoming && !PushRoutingStateStore.isKnownFriend(appContext, currentUserId, session.callerUid)
             ensureRinging(session.id, isIncoming, isUnknownCaller)
@@ -236,9 +200,6 @@ class LiveCallController(
             ensureElapsedTimerRunning()
             maybeStartWebRtcEngine()
             ensureIceWatchdogRunning()
-            if (isVideo) {
-                ensureCloudVideoFallbackGate()
-            }
             if (hasAudio) {
                 updateOngoingServiceNotification()
             }
@@ -247,8 +208,7 @@ class LiveCallController(
 
     /**
      * Immediately promotes OngoingCallService while the Activity is still in foreground right
-     * when the user taps Accept, ensuring audio/video connects reliably even if the app is
-     * immediately backgrounded or swiped away.
+     * when the user taps Accept, ensuring audio/video connects reliably even if backgrounded.
      */
     fun prepareForImmediateAccept(session: CallSession) {
         if (!hasPermission(Manifest.permission.RECORD_AUDIO)) return
@@ -279,7 +239,7 @@ class LiveCallController(
         val isVideo = session.callTypeEnum == CallType.VIDEO
         val isIncoming = session.calleeUid == currentUserId
 
-        if (isVideo && hasCamera && (!isIncoming || session.statusEnum == CallStatus.ACTIVE)) {
+        if (isVideo && hasCamera && _uiState.value.isCameraEnabled && (!isIncoming || session.statusEnum == CallStatus.ACTIVE)) {
             val manager = _webRtcManager.value
             if (_uiState.value.webRtcStarted) {
                 manager?.attachLocalCameraIfReady(true)
@@ -293,7 +253,6 @@ class LiveCallController(
         if (session.statusEnum == CallStatus.ACTIVE) {
             maybeStartWebRtcEngine()
             ensureIceWatchdogRunning()
-            if (isVideo) ensureCloudVideoFallbackGate()
             if (hasAudio) {
                 updateOngoingServiceNotification()
             }
@@ -306,8 +265,7 @@ class LiveCallController(
         val manager = _webRtcManager.value ?: return
         val state = _uiState.value
         if (state.webRtcStarted) {
-            // If WebRTC is already running and camera permission just arrived, bind camera track now
-            if (state.isVideoCall && hasPermission(Manifest.permission.CAMERA)) {
+            if (state.isVideoCall && state.isCameraEnabled && hasPermission(Manifest.permission.CAMERA)) {
                 manager.attachLocalCameraIfReady(true)
             }
             return
@@ -315,15 +273,16 @@ class LiveCallController(
 
         val hasAudio = hasPermission(Manifest.permission.RECORD_AUDIO)
         val hasCamera = hasPermission(Manifest.permission.CAMERA)
-        // Start WebRTC as soon as audio permission is granted (never stall peer video waiting for camera permission!)
+        // Start WebRTC as soon as audio permission is granted (never stall peer video waiting for camera permission)
         if (!hasAudio) return
 
-        manager.start(hasAudioPermission = hasAudio, hasCameraPermission = hasCamera)
+        // Apply initial mute/camera/noise flags before PeerConnection starts
         manager.setAudioMuted(state.isMuted)
         if (state.isVideoCall) {
             manager.setVideoEnabled(state.isCameraEnabled)
         }
         manager.setNoiseCancellationEnabled(state.isNoiseCancellationOn)
+        manager.start(hasAudioPermission = hasAudio, hasCameraPermission = hasCamera)
         _uiState.update {
             it.copy(
                 webRtcStarted = true,
@@ -350,9 +309,6 @@ class LiveCallController(
             launch {
                 manager.hasRemoteVideoFrames.collect { hasFrames ->
                     _uiState.update { it.copy(hasRemoteVideoFrames = hasFrames) }
-                    if (hasFrames) {
-                        manager.setCloudRelayEnabled(false)
-                    }
                 }
             }
             launch {
@@ -374,14 +330,14 @@ class LiveCallController(
     }
 
     /**
-     * Automatically recovers calls that stall in CONNECTING (>7s) or RECONNECTING (>4s),
-     * such as when the app is backgrounded during dial/accept or switches networks.
+     * Gentle caller-only ICE recovery watchdog when a call remains stuck in CONNECTING (>10s),
+     * RECONNECTING (>5s), or FAILED (>3s). Never disrupts an already CONNECTED call and never
+     * triggers bilateral SDP glare.
      */
     private fun ensureIceWatchdogRunning() {
         if (iceWatchdogJob?.isActive == true) return
         iceWatchdogJob = scope.launch {
             var stuckSeconds = 0
-            var remoteVideoStallSeconds = 0
             while (isActive) {
                 delay(1000L)
                 val session = activeSession ?: break
@@ -390,35 +346,13 @@ class LiveCallController(
                 if (!state.webRtcStarted) continue
                 val manager = _webRtcManager.value ?: continue
 
-                // Auto-heal local camera stalls so video never freezes requiring manual flips
-                if (state.isVideoCall && state.isCameraEnabled && state.hasCameraPermission && state.hasLocalVideo) {
-                    if (!manager.hasFreshLocalFrames(3_500L)) {
-                        manager.recoverCameraIfStalled(force = false)
-                    }
-                }
-
                 when (state.connectionStatus) {
                     WebRtcConnectionStatus.CONNECTED -> {
                         stuckSeconds = 0
-                        if (state.isVideoCall) {
-                            if (manager.hasFreshRemoteFrames(4_500L)) {
-                                remoteVideoStallSeconds = 0
-                                manager.setCloudRelayEnabled(false)
-                            } else {
-                                remoteVideoStallSeconds++
-                                if (remoteVideoStallSeconds == 5) {
-                                    manager.nudgeRemoteVideoIfStalled()
-                                } else if (remoteVideoStallSeconds == 9) {
-                                    manager.nudgeRemoteVideoIfStalled()
-                                    manager.triggerIceRestartIfStuck(forceEvenIfConnected = true)
-                                }
-                            }
-                        }
                     }
                     WebRtcConnectionStatus.RECONNECTING -> {
-                        remoteVideoStallSeconds = 0
                         stuckSeconds++
-                        if (stuckSeconds >= 4) {
+                        if (stuckSeconds >= 5) {
                             stuckSeconds = 0
                             configureAudioRoutingForCall()
                             manager.triggerIceRestartIfStuck()
@@ -426,16 +360,14 @@ class LiveCallController(
                     }
                     WebRtcConnectionStatus.CONNECTING,
                     WebRtcConnectionStatus.IDLE -> {
-                        remoteVideoStallSeconds = 0
                         stuckSeconds++
-                        if (stuckSeconds >= 7) {
+                        if (stuckSeconds >= 10) {
                             stuckSeconds = 0
                             configureAudioRoutingForCall()
                             manager.triggerIceRestartIfStuck()
                         }
                     }
                     WebRtcConnectionStatus.FAILED -> {
-                        remoteVideoStallSeconds = 0
                         stuckSeconds++
                         if (stuckSeconds >= 3) {
                             stuckSeconds = 0
@@ -447,25 +379,7 @@ class LiveCallController(
         }
     }
 
-    /**
-     * Keeps cloud JPEG relay OFF while direct P2P WebRTC video frames are flowing smoothly.
-     * Waits 7 seconds after ACTIVE so P2P ICE/DTLS completes without any camera-thread toI420()
-     * interference, and automatically disables cloud relay as soon as real WebRTC remote frames arrive.
-     */
-    private fun ensureCloudVideoFallbackGate() {
-        if (cloudFallbackWatchdogJob?.isActive == true) return
-        cloudFallbackWatchdogJob = scope.launch {
-            delay(7_000L)
-            val session = activeSession ?: return@launch
-            if (session.statusEnum != CallStatus.ACTIVE) return@launch
-            val manager = _webRtcManager.value ?: return@launch
-            if (!manager.hasFreshRemoteFrames(5_000L)) {
-                manager.setCloudRelayEnabled(true)
-            }
-        }
-    }
-
-    private fun startSignalCollection(callId: String, isCaller: Boolean, manager: WebRtcCallManager) {
+    private fun startSignalCollection(callId: String, manager: WebRtcCallManager) {
         signalCollectorJob?.cancel()
         signalCollectorJob = scope.launch {
             val webRtcReadyFlow = _uiState.map { it.webRtcStarted && it.callId == callId }.distinctUntilChanged()
@@ -505,72 +419,6 @@ class LiveCallController(
         }
     }
 
-    private fun enqueueCloudFrameUpload(callId: String, peerUid: String, frameBase64: String) {
-        val session = activeSession ?: return
-        if (session.id != callId || session.statusEnum != CallStatus.ACTIVE) return
-        if (!_uiState.value.isCameraEnabled) return
-        if (!isPublishingCloudFrame.compareAndSet(false, true)) return
-
-        val estimatedBytes = frameBase64.length.toLong()
-        if (!ServerStorageQuotaManager.recordCallRelayBytes(callId, estimatedBytes)) {
-            isPublishingCloudFrame.set(false)
-            onFeedback("Call reached the 500 MB reserved relay limit.")
-            return
-        }
-
-        val seq = cloudFrameSeq.incrementAndGet()
-        val res = _uiState.value.videoResolution
-        scope.launch(Dispatchers.IO) {
-            try {
-                publishVideoFrame(callId, peerUid, frameBase64, res, true, seq)
-            } finally {
-                isPublishingCloudFrame.set(false)
-            }
-        }
-    }
-
-    private fun startCloudVideoCollection(callId: String) {
-        cloudVideoCollectorJob?.cancel()
-        cloudVideoCollectorJob = scope.launch {
-            observeVideoFrames(callId).collect { frames ->
-                if (activeSession?.id != callId) return@collect
-                // Skip CPU JPEG decoding ONLY when live P2P WebRTC remote video frames are actually flowing
-                if (_uiState.value.hasRemoteVideoFrames) return@collect
-                val peerFrame = frames.firstOrNull { it.senderUid != currentUserId }
-                if (peerFrame == null || !peerFrame.cameraEnabled || peerFrame.frameBase64.isBlank()) {
-                    _uiState.update {
-                        it.copy(
-                            remoteCloudVideoBitmap = null,
-                            isPeerCloudCameraOn = false,
-                            peerCloudResolutionLabel = null
-                        )
-                    }
-                    return@collect
-                }
-                if (peerFrame.seq == lastDecodedPeerSeq && _uiState.value.remoteCloudVideoBitmap != null) {
-                    return@collect
-                }
-                lastDecodedPeerSeq = peerFrame.seq
-                val decoded = withContext(Dispatchers.Default) {
-                    runCatching {
-                        val bytes = Base64.decode(peerFrame.frameBase64, Base64.NO_WRAP)
-                        BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
-                    }.getOrNull()
-                }
-                if (decoded != null && activeSession?.id == callId) {
-                    val peerResLabel = CallVideoResolution.fromRaw(peerFrame.resolution).shortLabel
-                    _uiState.update {
-                        it.copy(
-                            remoteCloudVideoBitmap = decoded,
-                            isPeerCloudCameraOn = true,
-                            peerCloudResolutionLabel = peerResLabel
-                        )
-                    }
-                }
-            }
-        }
-    }
-
     fun updateVideoResolution(resolution: CallVideoResolution) {
         _uiState.update { it.copy(videoResolution = resolution) }
         _webRtcManager.value?.updateVideoResolution(resolution)
@@ -604,15 +452,6 @@ class LiveCallController(
         val next = !_uiState.value.isCameraEnabled
         _uiState.update { it.copy(isCameraEnabled = next) }
         _webRtcManager.value?.setVideoEnabled(next)
-        val session = activeSession
-        if (!next && session != null && session.statusEnum == CallStatus.ACTIVE) {
-            val peerUid = if (session.calleeUid == currentUserId) session.callerUid else session.calleeUid
-            val seq = cloudFrameSeq.incrementAndGet()
-            val res = _uiState.value.videoResolution
-            scope.launch(Dispatchers.IO) {
-                publishVideoFrame(session.id, peerUid, "", res, false, seq)
-            }
-        }
     }
 
     fun switchCamera() {
@@ -628,19 +467,16 @@ class LiveCallController(
     }
 
     fun tearDownImmediately() {
-        val endedCallId = activeSession?.id
         activeSession = null
-        tearDownResourcesOnly(endedCallId)
+        tearDownResourcesOnly()
         _uiState.value = LiveCallUiState(videoResolution = getPreferredVideoResolution())
     }
 
-    private fun tearDownResourcesOnly(endedCallId: String? = null) {
+    private fun tearDownResourcesOnly() {
         stopRinging()
         OngoingCallService.stop(appContext)
         signalCollectorJob?.cancel()
         signalCollectorJob = null
-        cloudVideoCollectorJob?.cancel()
-        cloudVideoCollectorJob = null
         managerObserversJob?.cancel()
         managerObserversJob = null
         elapsedTimerJob?.cancel()
@@ -649,17 +485,7 @@ class LiveCallController(
         ringingTimeoutJob = null
         iceWatchdogJob?.cancel()
         iceWatchdogJob = null
-        cloudFallbackWatchdogJob?.cancel()
-        cloudFallbackWatchdogJob = null
         processedSignalIds.clear()
-        lastDecodedPeerSeq = -1L
-
-        if (!endedCallId.isNullOrBlank()) {
-            ServerStorageQuotaManager.clearCallRelayUsage(endedCallId)
-            scope.launch(Dispatchers.IO) {
-                runCatching { clearVideoFrame(endedCallId) }
-            }
-        }
 
         val manager = _webRtcManager.value
         _webRtcManager.value = null

@@ -4,7 +4,7 @@ import android.content.Context
 
 /**
  * User-configurable video call resolution preset.
- * Tuned for smooth 24–30 FPS rendering on both local preview and remote WebRTC stream.
+ * Tuned for smooth, low-latency hardware-accelerated WebRTC streaming across Wi-Fi and cellular.
  */
 enum class CallVideoResolution(
     val label: String,
@@ -15,9 +15,7 @@ enum class CallVideoResolution(
     val captureFps: Int,
     val maxBitrateBps: Int,
     val minBitrateBps: Int,
-    val cloudMaxDim: Int,
-    val cloudJpegQuality: Int,
-    val cloudIntervalMs: Long
+    val preferSmoothFramerate: Boolean
 ) {
     LOW(
         label = "Data Saver",
@@ -27,10 +25,8 @@ enum class CallVideoResolution(
         captureHeight = 360,
         captureFps = 24,
         maxBitrateBps = 450_000,
-        minBitrateBps = 120_000,
-        cloudMaxDim = 180,
-        cloudJpegQuality = 45,
-        cloudIntervalMs = 550L
+        minBitrateBps = 80_000,
+        preferSmoothFramerate = true
     ),
     MEDIUM(
         label = "Standard",
@@ -40,10 +36,8 @@ enum class CallVideoResolution(
         captureHeight = 480,
         captureFps = 30,
         maxBitrateBps = 900_000,
-        minBitrateBps = 200_000,
-        cloudMaxDim = 240,
-        cloudJpegQuality = 52,
-        cloudIntervalMs = 600L
+        minBitrateBps = 150_000,
+        preferSmoothFramerate = false
     ),
     HIGH(
         label = "High Quality",
@@ -52,11 +46,9 @@ enum class CallVideoResolution(
         captureWidth = 1280,
         captureHeight = 720,
         captureFps = 30,
-        maxBitrateBps = 2_200_000,
-        minBitrateBps = 400_000,
-        cloudMaxDim = 320,
-        cloudJpegQuality = 58,
-        cloudIntervalMs = 700L
+        maxBitrateBps = 2_000_000,
+        minBitrateBps = 300_000,
+        preferSmoothFramerate = false
     ),
     AUTO(
         label = "Auto",
@@ -66,10 +58,8 @@ enum class CallVideoResolution(
         captureHeight = 480,
         captureFps = 30,
         maxBitrateBps = 1_200_000,
-        minBitrateBps = 180_000,
-        cloudMaxDim = 220,
-        cloudJpegQuality = 50,
-        cloudIntervalMs = 600L
+        minBitrateBps = 100_000,
+        preferSmoothFramerate = true
     );
 
     companion object {

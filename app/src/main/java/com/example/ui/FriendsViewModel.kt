@@ -19,7 +19,6 @@ import com.example.friends.CallSettingsStore
 import com.example.friends.CallSignal
 import com.example.friends.CallStatus
 import com.example.friends.CallType
-import com.example.friends.CallVideoFrame
 import com.example.friends.CallVideoResolution
 import com.example.friends.ChatCryptoManager
 import com.example.friends.ChatMessageEnvelope
@@ -3256,10 +3255,6 @@ class FriendsViewModel(
     fun observeCallSignals(callId: String): Flow<List<CallSignal>> =
         repository.observeCallSignals(callId, currentUserId)
             .catch { err -> handleStreamError(err, "callSignals"); emit(emptyList()) }
-
-    fun observeCallVideoFrames(callId: String): Flow<List<CallVideoFrame>> =
-        repository.observeCallVideoFrames(callId, currentUserId)
-            .catch { err -> handleStreamError(err, "callVideoFrames"); emit(emptyList()) }
 
     fun sendCallOffer(callId: String, peerUid: String, sdp: String) {
         viewModelScope.launch {

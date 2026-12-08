@@ -16,8 +16,8 @@ android {
     applicationId = "com.aistudio.tasksync.vqkrmx"
     minSdk = 24
     targetSdk = 36
-    versionCode = 2
-    versionName = "1.1"
+    versionCode = 3
+    versionName = "1.2"
 
     val updateManifestUrl = (System.getenv("UPDATE_MANIFEST_URL")
       ?: (project.findProperty("updateManifestUrl") as? String)
@@ -28,6 +28,19 @@ android {
       ?: "").trim().replace("\\", "\\\\").replace("\"", "\\\"")
     buildConfigField("String", "UPDATE_MANIFEST_URL", "\"$updateManifestUrl\"")
     buildConfigField("String", "UPDATE_PINNED_CERT_SHA256", "\"$updatePinnedCertSha256\"")
+
+    val turnUrls = (System.getenv("WEBRTC_TURN_URLS")
+      ?: (project.findProperty("webrtcTurnUrls") as? String)
+      ?: "").trim().replace("\\", "\\\\").replace("\"", "\\\"")
+    val turnUsername = (System.getenv("WEBRTC_TURN_USERNAME")
+      ?: (project.findProperty("webrtcTurnUsername") as? String)
+      ?: "").trim().replace("\\", "\\\\").replace("\"", "\\\"")
+    val turnCredential = (System.getenv("WEBRTC_TURN_CREDENTIAL")
+      ?: (project.findProperty("webrtcTurnCredential") as? String)
+      ?: "").trim().replace("\\", "\\\\").replace("\"", "\\\"")
+    buildConfigField("String", "WEBRTC_TURN_URLS", "\"$turnUrls\"")
+    buildConfigField("String", "WEBRTC_TURN_USERNAME", "\"$turnUsername\"")
+    buildConfigField("String", "WEBRTC_TURN_CREDENTIAL", "\"$turnCredential\"")
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }

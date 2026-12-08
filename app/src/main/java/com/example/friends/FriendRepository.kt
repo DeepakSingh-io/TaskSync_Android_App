@@ -2465,85 +2465,13 @@ class FriendRepository(
                                         "ANSWER" -> 1
                                         else -> 2
                                     }
-                                }
+                                },
+                                { it.id }
                             )
                         )
                 }
                 .catch { error -> logFlowError(error, currentUserId, path); throw error }
         )
-    }
-
-    suspend fun publishCallVideoFrame(
-        callId: String,
-        peerUid: String,
-        frameBase64: String,
-        resolution: CallVideoResolution,
-        cameraEnabled: Boolean,
-        seq: Long
-    ): Result<Unit> {
-        val uid = auth.currentUser?.uid
-            ?: return Result.failure(IllegalStateException("Not signed in"))
-        val docRef = db.collection("friend_calls")
-            .document(callId)
-            .collection("video_frames")
-            .document(uid)
-        return try {
-            val normalizedResolution = if (resolution == CallVideoResolution.AUTO) {
-                CallVideoResolution.MEDIUM.name
-            } else {
-                resolution.name
-            }
-            val payload = mapOf<String, Any>(
-                "callId" to callId,
-                "senderUid" to uid,
-                "participants" to listOf(uid, peerUid),
-                "frameBase64" to frameBase64.take(88_000),
-                "resolution" to normalizedResolution,
-                "cameraEnabled" to cameraEnabled,
-                "seq" to seq.coerceAtLeast(0L),
-                "updatedAt" to FieldValue.serverTimestamp()
-            )
-            docRef.set(payload).await()
-            Result.success(Unit)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            // Do not spam error logs on transient frame upload failure during call teardown
-            Result.failure(e)
-        }
-    }
-
-    fun observeCallVideoFrames(callId: String, currentUserId: String): Flow<List<CallVideoFrame>> = flow {
-        require(callId.isNotBlank() && currentUserId.isNotBlank())
-        val path = "friend_calls/$callId/video_frames"
-        emitAll(
-            db.collection("friend_calls")
-                .document(callId)
-                .collection("video_frames")
-                .whereArrayContains("participants", currentUserId)
-                .snapshots()
-                .map { snap ->
-                    snap.toObjects(CallVideoFrame::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
-                }
-                .catch { error -> logFlowError(error, currentUserId, path); throw error }
-        )
-    }
-
-    suspend fun clearCallVideoFrame(callId: String): Result<Unit> {
-        val uid = auth.currentUser?.uid ?: return Result.success(Unit)
-        return try {
-            db.collection("friend_calls")
-                .document(callId)
-                .collection("video_frames")
-                .document(uid)
-                .delete()
-                .await()
-            Result.success(Unit)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            Result.failure(e)
-        }
     }
 
     suspend fun updateCallStatus(

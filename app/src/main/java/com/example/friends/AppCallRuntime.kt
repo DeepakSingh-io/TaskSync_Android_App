@@ -122,22 +122,6 @@ object AppCallRuntime {
                     )
                 }
             },
-            observeVideoFrames = { callId ->
-                repo.observeCallVideoFrames(callId, userId).catch { emit(emptyList()) }
-            },
-            publishVideoFrame = { callId, peerUid, frameB64, resolution, cameraEnabled, seq ->
-                repo.publishCallVideoFrame(
-                    callId = callId,
-                    peerUid = peerUid,
-                    frameBase64 = frameB64,
-                    resolution = resolution,
-                    cameraEnabled = cameraEnabled,
-                    seq = seq
-                )
-            },
-            clearVideoFrame = { callId ->
-                repo.clearCallVideoFrame(callId)
-            },
             onRingingTimeout = { timedOutSession ->
                 handleRingingTimeout(timedOutSession, userId)
             },

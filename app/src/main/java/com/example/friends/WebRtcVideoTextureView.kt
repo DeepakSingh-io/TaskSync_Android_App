@@ -9,19 +9,20 @@ import android.view.TextureView
 import org.webrtc.EglBase
 import org.webrtc.EglRenderer
 import org.webrtc.GlRectDrawer
-import org.webrtc.ThreadUtils
 import org.webrtc.VideoFrame
 import org.webrtc.VideoSink
-import java.util.concurrent.CountDownLatch
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * Hardware-accelerated TextureView-backed WebRTC VideoSink using EglRenderer.
+ * Hardware-composited TextureView-backed WebRTC VideoSink using EglRenderer.
  *
- * Ideal for rounded Picture-in-Picture (PiP) previews and Compose-clipped containers:
- * participates seamlessly in Compose rounded clipping and animations without SurfaceView
- * z-order fighting. Explicitly pumps TextureView invalidation on frame updates so Jetpack
- * Compose RenderNodes continuously composite every incoming video frame without stalling.
+ * Designed for rounded Picture-in-Picture (PiP) previews inside Jetpack Compose:
+ * - Participates seamlessly in Compose rounded clipping without SurfaceView z-order fighting.
+ * - Releases the EGL surface asynchronously in [onSurfaceTextureDestroyed] (returning `false`
+ *   and releasing the SurfaceTexture in the completion callback) so the main UI thread never
+ *   blocks or freezes during PiP swaps or call teardown.
+ * - Lets Android's HardwareLayer compositor handle SurfaceTexture frame updates natively
+ *   without redundant per-frame `postInvalidate()` / `invalidate()` UI-thread churn.
  */
 class WebRtcVideoTextureView @JvmOverloads constructor(
     context: Context,
@@ -89,14 +90,6 @@ class WebRtcVideoTextureView @JvmOverloads constructor(
         }
     }
 
-    fun updateFirstFrameCallback(onFirstFrame: (() -> Unit)?) {
-        onFirstFrameRendered = onFirstFrame
-    }
-
-    fun resetFirstFrameFlag() {
-        firstFrameReported = false
-    }
-
     fun setMirror(mirror: Boolean) {
         if (isInitialized) {
             eglRenderer.setMirror(mirror)
@@ -141,7 +134,6 @@ class WebRtcVideoTextureView @JvmOverloads constructor(
             mainHandler.post { updateLayoutAspectRatio(width, height) }
         }
         eglRenderer.onFrame(frame)
-        postInvalidate()
     }
 
     override fun onSurfaceTextureAvailable(surface: SurfaceTexture, width: Int, height: Int) {
@@ -155,30 +147,27 @@ class WebRtcVideoTextureView @JvmOverloads constructor(
             runCatching { eglRenderer.createEglSurface(surface) }.onFailure { hasEglSurface = false }
         }
         updateLayoutAspectRatio(width, height)
-        postInvalidate()
     }
 
     override fun onSurfaceTextureSizeChanged(surface: SurfaceTexture, width: Int, height: Int) {
         if (!isInitialized) return
         updateLayoutAspectRatio(width, height)
-        postInvalidate()
     }
 
     override fun onSurfaceTextureDestroyed(surface: SurfaceTexture): Boolean {
         pendingSurfaceTexture = null
         if (isInitialized && hasEglSurface) {
             hasEglSurface = false
-            val latch = CountDownLatch(1)
-            eglRenderer.releaseEglSurface { latch.countDown() }
-            ThreadUtils.awaitUninterruptibly(latch)
+            // Asynchronous EGL surface teardown: never block the UI thread; release SurfaceTexture after EGL unbinds
+            eglRenderer.releaseEglSurface {
+                runCatching { surface.release() }
+            }
+            return false
         }
         return true
     }
 
-    override fun onSurfaceTextureUpdated(surface: SurfaceTexture) {
-        // Keep Compose RenderNode continuously invalidating so PiP TextureView never stalls on one frame
-        invalidate()
-    }
+    override fun onSurfaceTextureUpdated(surface: SurfaceTexture) = Unit
 
     override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
         super.onLayout(changed, left, top, right, bottom)

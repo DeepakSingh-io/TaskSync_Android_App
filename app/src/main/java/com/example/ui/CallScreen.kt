@@ -11,7 +11,6 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -66,10 +65,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -225,11 +222,11 @@ fun CallScreen(
         )
     )
 
-    val remoteCloudBitmap = liveState.remoteCloudVideoBitmap
-    val hasRemoteCloudVideo = isVideoCall && isActive && liveState.isPeerCloudCameraOn && remoteCloudBitmap != null
-    val canShowRemoteVideo = isVideoCall && isActive && (hasRemoteCloudVideo || (liveState.webRtcStarted && webRtcManager != null))
+    val eglContext = webRtcManager?.eglBase?.eglBaseContext
+    val canShowRemoteVideo = isVideoCall && isActive && liveState.webRtcStarted && webRtcManager != null && eglContext != null
     val canShowLocalVideo = isVideoCall &&
         webRtcManager != null &&
+        eglContext != null &&
         liveState.isCameraEnabled &&
         liveState.hasCameraPermission &&
         (liveState.webRtcStarted || liveState.hasLocalVideo)
@@ -263,38 +260,25 @@ fun CallScreen(
                 )
             }
     ) {
-        // FULL-SCREEN PRIMARY VIDEO SURFACE (either Remote Peer WebRTC / Cloud Video OR Local Self when swapped)
-        // Uses native SurfaceViewRenderer (dedicated Hardware Composer plane) so full-screen frames
-        // stream continuously at 24-30 FPS without Compose RenderNode/TextureView invalidation stalls,
-        // while the rounded PiP overlay above uses TextureView cleanly on top.
-        if (primaryShowsRemote) {
-            if (webRtcManager != null && liveState.webRtcStarted) {
-                key("primary_remote_${call.id}") {
-                    WebRtcSurfaceView(
-                        eglContext = webRtcManager.eglBase.eglBaseContext,
-                        mirror = false,
-                        isPip = false,
-                        onAttach = { sink -> webRtcManager.attachRemoteSink(sink) },
-                        onDetach = { sink -> webRtcManager.detachRemoteSink(sink) },
-                        onFirstFrame = { remoteFirstFrameRendered = true },
-                        modifier = Modifier.fillMaxSize()
-                    )
-                }
-            }
-            if (!remoteFirstFrameRendered && !liveState.hasRemoteVideoFrames && remoteCloudBitmap != null && liveState.isPeerCloudCameraOn) {
-                Image(
-                    bitmap = remoteCloudBitmap.asImageBitmap(),
-                    contentDescription = "$peerName live cloud video",
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .testTag("call_remote_cloud_video")
+        // FULL-SCREEN PRIMARY VIDEO SURFACE (Remote Peer WebRTC OR Local Self when swapped)
+        // Uses native SurfaceViewRenderer with hardware scaler enabled so full-screen frames
+        // stream continuously at 24-30 FPS, while the rounded PiP overlay uses TextureView on top.
+        if (primaryShowsRemote && webRtcManager != null && eglContext != null) {
+            key("primary_remote_${call.id}") {
+                WebRtcSurfaceView(
+                    eglContext = eglContext,
+                    mirror = false,
+                    isPip = false,
+                    onAttach = { sink -> webRtcManager.attachRemoteSink(sink) },
+                    onDetach = { sink -> webRtcManager.detachRemoteSink(sink) },
+                    onFirstFrame = { remoteFirstFrameRendered = true },
+                    modifier = Modifier.fillMaxSize()
                 )
             }
-        } else if (webRtcManager != null && primaryShowsLocal) {
+        } else if (primaryShowsLocal && webRtcManager != null && eglContext != null) {
             key("primary_local_${call.id}") {
                 WebRtcSurfaceView(
-                    eglContext = webRtcManager.eglBase.eglBaseContext,
+                    eglContext = eglContext,
                     mirror = liveState.isFrontCamera,
                     isPip = false,
                     onAttach = { sink -> webRtcManager.attachLocalSink(sink) },
@@ -322,7 +306,7 @@ fun CallScreen(
         }
 
         // PICTURE-IN-PICTURE (PiP) VIDEO CARD — Tap to make THIS person Full Screen!
-        if (pipShowsLocal || pipShowsRemote) {
+        if ((pipShowsLocal || pipShowsRemote) && webRtcManager != null && eglContext != null) {
             Box(
                 modifier = Modifier
                     .align(Alignment.TopEnd)
@@ -337,10 +321,10 @@ fun CallScreen(
                     }
                     .testTag("call_pip_swap_button")
             ) {
-                if (pipShowsLocal && webRtcManager != null) {
+                if (pipShowsLocal) {
                     key("pip_local_${call.id}") {
                         WebRtcPipTextureView(
-                            eglContext = webRtcManager.eglBase.eglBaseContext,
+                            eglContext = eglContext,
                             mirror = liveState.isFrontCamera,
                             onAttach = { sink -> webRtcManager.attachLocalSink(sink) },
                             onDetach = { sink -> webRtcManager.detachLocalSink(sink) },
@@ -348,23 +332,13 @@ fun CallScreen(
                         )
                     }
                 } else if (pipShowsRemote) {
-                    if (webRtcManager != null && liveState.webRtcStarted) {
-                        key("pip_remote_${call.id}") {
-                            WebRtcPipTextureView(
-                                eglContext = webRtcManager.eglBase.eglBaseContext,
-                                mirror = false,
-                                onAttach = { sink -> webRtcManager.attachRemoteSink(sink) },
-                                onDetach = { sink -> webRtcManager.detachRemoteSink(sink) },
-                                onFirstFrame = { remoteFirstFrameRendered = true },
-                                modifier = Modifier.fillMaxSize()
-                            )
-                        }
-                    }
-                    if (!remoteFirstFrameRendered && !liveState.hasRemoteVideoFrames && remoteCloudBitmap != null && liveState.isPeerCloudCameraOn) {
-                        Image(
-                            bitmap = remoteCloudBitmap.asImageBitmap(),
-                            contentDescription = "$peerName cloud video preview",
-                            contentScale = ContentScale.Crop,
+                    key("pip_remote_${call.id}") {
+                        WebRtcPipTextureView(
+                            eglContext = eglContext,
+                            mirror = false,
+                            onAttach = { sink -> webRtcManager.attachRemoteSink(sink) },
+                            onDetach = { sink -> webRtcManager.detachRemoteSink(sink) },
+                            onFirstFrame = { remoteFirstFrameRendered = true },
                             modifier = Modifier.fillMaxSize()
                         )
                     }
@@ -556,11 +530,7 @@ fun CallScreen(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        val qualityText = if (hasRemoteCloudVideo && !remoteFirstFrameRendered) {
-                            "Cloud Video • ${liveState.peerCloudResolutionLabel ?: liveState.videoResolution.shortLabel}"
-                        } else {
-                            "Video • ${liveState.videoResolution.shortLabel}"
-                        }
+                        val qualityText = "Video • ${liveState.videoResolution.shortLabel}"
                         Surface(
                             color = Color(0xFF1E3A8A).copy(alpha = 0.74f),
                             shape = RoundedCornerShape(16.dp),
@@ -590,9 +560,10 @@ fun CallScreen(
 
                 Spacer(modifier = Modifier.height(18.dp))
 
-                // Peer Avatar & Identity (centered for audio calls or while waiting for primary video)
+                // Peer Avatar & Identity (centered for audio calls or while waiting for primary remote video frames)
+                val hasLiveRemoteVideo = liveState.hasRemoteVideoFrames || remoteFirstFrameRendered
                 val showCenterAvatar = !isVideoCall ||
-                    (!primaryShowsLocal && (!isActive || (!liveState.hasRemoteVideo && !remoteFirstFrameRendered && !hasRemoteCloudVideo)))
+                    (!primaryShowsLocal && (!isActive || !hasLiveRemoteVideo))
                 if (showCenterAvatar) {
                     Spacer(modifier = Modifier.weight(0.35f))
                     Box(
@@ -644,7 +615,7 @@ fun CallScreen(
                     fontWeight = FontWeight.Medium
                 )
 
-                if (isVideoCall && isActive && !primaryShowsLocal && !remoteFirstFrameRendered && !hasRemoteCloudVideo) {
+                if (isVideoCall && isActive && !primaryShowsLocal && !hasLiveRemoteVideo) {
                     Spacer(modifier = Modifier.height(6.dp))
                     Text(
                         text = "Tap video to full-screen • Tap preview corner to switch view",
@@ -786,19 +757,19 @@ fun CallScreen(
                                 }
                             }
 
-                            // Row 2: Cut button (+ Switch view when both video streams are active)
+                            // Row 2: Cut button (+ Noise Fix & Switch view for video calls)
                             Row(
                                 horizontalArrangement = Arrangement.SpaceEvenly,
                                 verticalAlignment = Alignment.CenterVertically,
                                 modifier = Modifier.fillMaxWidth()
                             ) {
-                                if (isVideoCall && canShowLocalVideo && canShowRemoteVideo) {
+                                if (isVideoCall) {
                                     CallToggleCircle(
-                                        icon = Icons.Filled.SwapHoriz,
-                                        label = "Switch",
-                                        active = isLocalVideoPrimary,
-                                        testTag = "call_swap_video_button",
-                                        onClick = { isLocalVideoPrimary = !isLocalVideoPrimary }
+                                        icon = Icons.Filled.GraphicEq,
+                                        label = "Noise Fix",
+                                        active = liveState.isNoiseCancellationOn,
+                                        testTag = "call_noise_cancel_button",
+                                        onClick = onToggleNoiseCancellation
                                     )
                                 }
                                 CallActionCircle(
@@ -809,6 +780,15 @@ fun CallScreen(
                                     testTag = "call_end_button",
                                     onClick = { onEnd(call.id) }
                                 )
+                                if (isVideoCall && canShowLocalVideo && canShowRemoteVideo) {
+                                    CallToggleCircle(
+                                        icon = Icons.Filled.SwapHoriz,
+                                        label = "Switch",
+                                        active = isLocalVideoPrimary,
+                                        testTag = "call_swap_video_button",
+                                        onClick = { isLocalVideoPrimary = !isLocalVideoPrimary }
+                                    )
+                                }
                             }
                         }
                     }
@@ -956,7 +936,7 @@ private fun WebRtcSurfaceView(
         SurfaceViewRenderer(context).apply {
             setZOrderMediaOverlay(isPip)
             setScalingType(RendererCommon.ScalingType.SCALE_ASPECT_FILL)
-            setEnableHardwareScaler(false)
+            setEnableHardwareScaler(true)
             setMirror(mirror)
             init(
                 eglContext,

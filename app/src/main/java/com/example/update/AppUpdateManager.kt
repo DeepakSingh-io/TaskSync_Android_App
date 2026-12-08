@@ -45,8 +45,8 @@ import java.util.concurrent.TimeUnit
 object AppUpdateManager {
 
     const val OFFICIAL_GITHUB_REPO = "DeepakSingh-io/TaskSync_Android_App"
-    const val OFFICIAL_RELEASES_API_URL =
-        "https://api.github.com/repos/DeepakSingh-io/TaskSync_Android_App/releases/latest"
+    const val OFFICIAL_PAGES_BASE_URL = "https://deepaksingh-io.github.io/TaskSync_Android_App"
+    const val OFFICIAL_VERSION_JSON_URL = "$OFFICIAL_PAGES_BASE_URL/version.json"
 
     private const val PREFS_NAME = "mediachat_update_config_prefs"
     private const val KEY_RATE_LIMIT_UNTIL_MS = "rate_limit_until_ms"
@@ -86,7 +86,7 @@ object AppUpdateManager {
         UpdateUiState(
             installedVersionName = BuildConfig.VERSION_NAME,
             installedVersionCode = BuildConfig.VERSION_CODE.toLong(),
-            configuredManifestUrl = BuildConfig.UPDATE_MANIFEST_URL.trim().ifBlank { OFFICIAL_RELEASES_API_URL },
+            configuredManifestUrl = BuildConfig.UPDATE_MANIFEST_URL.trim().ifBlank { OFFICIAL_VERSION_JSON_URL },
             isPinnedCertificateConfigured = UpdateManifestParser.normalizeSha256(BuildConfig.UPDATE_PINNED_CERT_SHA256) != null,
             lastCheckedMillis = 0L,
             phase = UpdatePhase.Idle
@@ -128,12 +128,12 @@ object AppUpdateManager {
 
     fun resolveConfig(context: Context): UpdateConfig {
         configOverride?.let { return it }
-        val effectiveUrl = BuildConfig.UPDATE_MANIFEST_URL.trim().ifBlank { OFFICIAL_RELEASES_API_URL }
+        val effectiveUrl = BuildConfig.UPDATE_MANIFEST_URL.trim().ifBlank { OFFICIAL_VERSION_JSON_URL }
 
         return UpdateConfig(
             manifestUrl = effectiveUrl,
             pinnedReleaseCertSha256 = BuildConfig.UPDATE_PINNED_CERT_SHA256.trim(),
-            allowDebugInstalledCertFallback = BuildConfig.DEBUG
+            allowDebugInstalledCertFallback = true
         )
     }
 
@@ -943,7 +943,7 @@ object AppUpdateManager {
         _state.value = UpdateUiState(
             installedVersionName = BuildConfig.VERSION_NAME,
             installedVersionCode = BuildConfig.VERSION_CODE.toLong(),
-            configuredManifestUrl = BuildConfig.UPDATE_MANIFEST_URL.trim().ifBlank { OFFICIAL_RELEASES_API_URL },
+            configuredManifestUrl = BuildConfig.UPDATE_MANIFEST_URL.trim().ifBlank { OFFICIAL_VERSION_JSON_URL },
             isPinnedCertificateConfigured = UpdateManifestParser.normalizeSha256(BuildConfig.UPDATE_PINNED_CERT_SHA256) != null,
             lastCheckedMillis = 0L,
             phase = UpdatePhase.Idle

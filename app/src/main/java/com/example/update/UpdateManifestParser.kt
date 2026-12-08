@@ -85,10 +85,11 @@ object UpdateManifestParser {
             val normalizedExtra = allowedExtraHost?.lowercase(Locale.US)?.trimEnd('.')
             val trusted = host in TRUSTED_GITHUB_HOSTS ||
                 host.endsWith(".githubusercontent.com") ||
+                host == "deepaksingh-io.github.io" ||
                 (normalizedExtra != null && host == normalizedExtra)
             if (!trusted) {
                 return Result.failure(
-                    IllegalArgumentException("APK download host '$host' is not a trusted GitHub or manifest host.")
+                    IllegalArgumentException("APK download host '$host' is not a trusted update host.")
                 )
             }
         }
@@ -210,8 +211,14 @@ object UpdateManifestParser {
         }
 
         val rawSha = obj.optString("sha256", "").trim()
-        val normalizedSha = normalizeSha256(rawSha)
-            ?: return Result.failure(IllegalArgumentException("Manifest 'sha256' must be a valid 64-character hex SHA-256 digest."))
+        val normalizedSha = if (rawSha.isEmpty()) {
+            ""
+        } else {
+            normalizeSha256(rawSha)
+                ?: return Result.failure(
+                    IllegalArgumentException("Manifest 'sha256' must be a valid 64-character hex SHA-256 digest.")
+                )
+        }
 
         val fileSizeBytes = if (obj.has("fileSizeBytes") && !obj.isNull("fileSizeBytes")) {
             when (val raw = obj.opt("fileSizeBytes")) {

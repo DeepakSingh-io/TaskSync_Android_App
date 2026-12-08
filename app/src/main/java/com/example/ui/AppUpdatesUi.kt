@@ -275,7 +275,7 @@ internal fun SettingsAppUpdatesPage(
                 SettingsToggleItem(
                     icon = Icons.Filled.SystemUpdate,
                     title = "Automatic Updates",
-                    subtitle = "Automatically check GitHub Releases on launch and in the background",
+                    subtitle = "Automatically check for updates on launch and in the background",
                     checked = appSettings.autoUpdateChecksEnabled,
                     testTag = "updates_auto_switch",
                     onCheckedChange = { enabled ->
@@ -314,7 +314,7 @@ internal fun SettingsAppUpdatesPage(
             ) {
                 BuildInfoRow("Version", updateState.installedVersionName)
                 BuildInfoRow("Build Number", "${updateState.installedVersionCode}")
-                BuildInfoRow("Release Channel", AppUpdateManager.OFFICIAL_GITHUB_REPO)
+                BuildInfoRow("Update Channel", "GitHub Pages (${AppUpdateManager.OFFICIAL_GITHUB_REPO})")
                 BuildInfoRow("First Installed", formatSettingsTimestamp(buildMeta.firstInstallMillis))
                 BuildInfoRow("Last Updated", formatSettingsTimestamp(buildMeta.lastUpdateMillis))
 
@@ -402,15 +402,15 @@ private fun UpdatePhaseStatusBanner(
         is UpdatePhase.Idle -> StatusQuad(
             icon = Icons.Filled.CheckCircle,
             tint = Color(0xFF4ADE80),
-            title = "Ready to check GitHub Releases",
+            title = "Ready to check for updates",
             detail = "Last checked: ${formatSettingsTimestamp(updateState.lastCheckedMillis)}"
         )
 
         is UpdatePhase.Checking -> StatusQuad(
             icon = Icons.Filled.Refresh,
             tint = accentColor,
-            title = "Checking GitHub Releases…",
-            detail = "Fetching and validating latest signed release manifest"
+            title = "Checking for updates…",
+            detail = "Fetching and validating version.json from GitHub Pages"
         )
 
         is UpdatePhase.UpToDate -> StatusQuad(
@@ -960,7 +960,7 @@ private fun buildSizeLabel(manifest: UpdateManifest): String {
     return if (manifest.fileSizeBytes > 0L) {
         "Signed APK • ${formatUpdateBytes(manifest.fileSizeBytes)}"
     } else {
-        "Signed GitHub Releases APK"
+        "Signed MediaChat APK"
     }
 }
 

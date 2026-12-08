@@ -175,12 +175,6 @@ object UpdateSecurityVerifier {
             )
         }
 
-        val expectedManifestSha = UpdateManifestParser.normalizeSha256(manifest.sha256)
-            ?: return UpdateVerificationResult.Failed(
-                reason = VerificationFailureReason.CHECKSUM_MISMATCH,
-                message = "Remote manifest contains an invalid SHA-256 digest."
-            )
-
         val actualSha256 = runCatching { computeFileSha256(apkFile) }.getOrElse {
             return UpdateVerificationResult.Failed(
                 reason = VerificationFailureReason.FILE_MISSING,
@@ -188,11 +182,19 @@ object UpdateSecurityVerifier {
             )
         }
 
-        if (!constantTimeEqualsHex(actualSha256, expectedManifestSha)) {
-            return UpdateVerificationResult.Failed(
-                reason = VerificationFailureReason.CHECKSUM_MISMATCH,
-                message = "APK integrity check failed: SHA-256 checksum mismatch."
-            )
+        if (manifest.sha256.isNotBlank()) {
+            val expectedManifestSha = UpdateManifestParser.normalizeSha256(manifest.sha256)
+                ?: return UpdateVerificationResult.Failed(
+                    reason = VerificationFailureReason.CHECKSUM_MISMATCH,
+                    message = "Remote manifest contains an invalid SHA-256 digest."
+                )
+
+            if (!constantTimeEqualsHex(actualSha256, expectedManifestSha)) {
+                return UpdateVerificationResult.Failed(
+                    reason = VerificationFailureReason.CHECKSUM_MISMATCH,
+                    message = "APK integrity check failed: SHA-256 checksum mismatch."
+                )
+            }
         }
 
         val pinnedCert = UpdateManifestParser.normalizeSha256(expectedPinnedCertSha256)

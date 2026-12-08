@@ -544,16 +544,16 @@ class AppUpdateFlowRobolectricTest {
     }
 
     // -------------------------------------------------------------------------
-    // Test 9: Official TaskSync_Android_App repository is locked as the sole update source
+    // Test 9: Official TaskSync_Android_App GitHub Pages version.json is locked as the sole update source
     // -------------------------------------------------------------------------
 
     @Test
-    fun `updater defaults to official TaskSync_Android_App repository and blocks user endpoint overrides`() {
+    fun `updater defaults to official GitHub Pages version json and blocks user endpoint overrides`() {
         AppUpdateManager.configOverride = null
 
         val resolved = AppUpdateManager.resolveConfig(context)
         assertEquals(
-            "https://api.github.com/repos/DeepakSingh-io/TaskSync_Android_App/releases/latest",
+            "https://deepaksingh-io.github.io/TaskSync_Android_App/version.json",
             resolved.manifestUrl
         )
         assertTrue(AppUpdateManager.isManifestUrlBuildTimeLocked())
@@ -561,8 +561,19 @@ class AppUpdateFlowRobolectricTest {
         val overrideAttempt = AppUpdateManager.saveCustomManifestUrl(context, "someoneelse/other-repo")
         assertTrue(overrideAttempt.isFailure)
         assertEquals(
-            "https://api.github.com/repos/DeepakSingh-io/TaskSync_Android_App/releases/latest",
+            "https://deepaksingh-io.github.io/TaskSync_Android_App/version.json",
             AppUpdateManager.resolveConfig(context).manifestUrl
         )
+    }
+
+    @Test
+    fun `handles invalid version json from GitHub Pages cleanly without crashing`() = runBlocking {
+        AppUpdateManager.transport = fakeTransport(
+            HttpFetchResult.Success("{not-valid-json", "https://deepaksingh-io.github.io/TaskSync_Android_App/version.json")
+        )
+
+        val result = AppUpdateManager.checkForUpdates(context, isManual = true)
+        assertTrue(result is UpdateCheckResult.InvalidManifest)
+        assertTrue(AppUpdateManager.state.value.phase is UpdatePhase.Error)
     }
 }

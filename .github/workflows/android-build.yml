@@ -1,14 +1,20 @@
-name: MediaChat Release APK Build
+name: MediaChat Release APK Build & Pages Deploy
 
 on:
   workflow_dispatch:
 
 permissions:
   contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: "pages"
+  cancel-in-progress: false
 
 jobs:
   build-release-apk:
-    name: Build Signed Release APK
+    name: Build Signed Release APK & Stage Pages
     runs-on: ubuntu-latest
 
     steps:
@@ -37,7 +43,11 @@ jobs:
       - name: Set up Gradle with caching
         uses: gradle/actions/setup-gradle@v4
 
-      - name: Decode production keystore
+      - name: Configure GitHub Pages
+        id: pages
+        uses: actions/configure-pages@v5
+
+      - name: Decode production keystore and extract public signing pin
         shell: bash
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
@@ -56,6 +66,14 @@ jobs:
             echo "::error::Decoded keystore file is empty."
             exit 1
           fi
+
+          CERT_SHA256="$(keytool -list -v -keystore "${KEYSTORE_FILE}" -alias upload -storepass:env STORE_PASSWORD \
+            | awk '/SHA-?256:/ { sub(/^.*SHA-?256:[[:space:]]*/, ""); gsub(/[^0-9A-Fa-f]/, ""); print tolower($0); exit }')"
+          if [[ ! "${CERT_SHA256}" =~ ^[0-9a-f]{64}$ ]]; then
+            echo "::error::Failed to extract public SHA-256 signing certificate fingerprint for alias 'upload'."
+            exit 1
+          fi
+          echo "UPDATE_PINNED_CERT_SHA256=${CERT_SHA256}" >> "${GITHUB_ENV}"
 
       - name: Configure and validate google-services.json
         shell: bash
@@ -99,8 +117,11 @@ jobs:
           KEYSTORE_PATH: ${{ runner.temp }}/my-upload-key.jks
           STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          PAGES_BASE_URL: ${{ steps.pages.outputs.base_url }}
         run: |
           set -euo pipefail
+          BASE_URL="${PAGES_BASE_URL:-https://deepaksingh-io.github.io/TaskSync_Android_App}"
+          export UPDATE_MANIFEST_URL="${BASE_URL%/}/version.json"
           chmod +x gradlew
           ./gradlew :app:assembleRelease --no-daemon
 
@@ -128,13 +149,127 @@ jobs:
           echo "=== Release APK SHA-256 Checksum ==="
           sha256sum "${APK_PATH}"
 
-      - name: Upload release APK artifact
+      - name: Upload release APK artifact (backup)
         uses: actions/upload-artifact@v4
         with:
           name: MediaChat-Release-APK
           path: app/build/outputs/apk/release/app-release.apk
           if-no-files-found: error
           retention-days: 14
+
+      - name: Prepare GitHub Pages update site (APK and version.json)
+        shell: bash
+        env:
+          PAGES_BASE_URL: ${{ steps.pages.outputs.base_url }}
+        run: |
+          set -euo pipefail
+          METADATA_PATH="app/build/outputs/apk/release/output-metadata.json"
+          APK_PATH="app/build/outputs/apk/release/app-release.apk"
+          SITE_DIR="_site"
+
+          if [[ ! -f "${METADATA_PATH}" ]]; then
+            echo "::error::Gradle output-metadata.json not found at ${METADATA_PATH}."
+            exit 1
+          fi
+          if [[ ! -f "${APK_PATH}" ]]; then
+            echo "::error::Signed release APK not found at ${APK_PATH}."
+            exit 1
+          fi
+
+          rm -rf "${SITE_DIR}"
+          mkdir -p "${SITE_DIR}"
+          cp "${APK_PATH}" "${SITE_DIR}/app-release.apk"
+          touch "${SITE_DIR}/.nojekyll"
+
+          BASE_URL="${PAGES_BASE_URL:-https://deepaksingh-io.github.io/TaskSync_Android_App}"
+          BASE_URL="${BASE_URL%/}"
+
+          python3 - "${METADATA_PATH}" "${SITE_DIR}/app-release.apk" "${SITE_DIR}/version.json" "${SITE_DIR}/index.html" "${BASE_URL}" <<'PY'
+          import datetime
+          import hashlib
+          import html
+          import json
+          import os
+          import sys
+
+          metadata_path, apk_path, version_json_path, index_html_path, base_url = sys.argv[1:6]
+
+          with open(metadata_path, "r", encoding="utf-8") as f:
+              meta = json.load(f)
+
+          app_id = meta.get("applicationId")
+          if app_id != "com.aistudio.tasksync.vqkrmx":
+              print(f"::error::Unexpected applicationId '{app_id}' in output-metadata.json.", file=sys.stderr)
+              sys.exit(1)
+
+          elements = meta.get("elements") or []
+          if not elements:
+              print("::error::No APK elements found in output-metadata.json.", file=sys.stderr)
+              sys.exit(1)
+
+          elem = elements[0]
+          version_code = elem.get("versionCode")
+          version_name = str(elem.get("versionName", "")).strip()
+          if not isinstance(version_code, int) or version_code <= 0 or not version_name:
+              print(f"::error::Invalid version metadata in output-metadata.json: versionCode={version_code}, versionName={version_name!r}", file=sys.stderr)
+              sys.exit(1)
+
+          sha = hashlib.sha256()
+          with open(apk_path, "rb") as f:
+              for chunk in iter(lambda: f.read(65536), b""):
+                  sha.update(chunk)
+          apk_sha256 = sha.hexdigest()
+          apk_size = os.path.getsize(apk_path)
+          apk_url = f"{base_url}/app-release.apk"
+          published_at = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+          manifest = {
+              "versionCode": version_code,
+              "versionName": version_name,
+              "apkUrl": apk_url,
+              "sha256": apk_sha256,
+              "fileSizeBytes": apk_size,
+              "minimumSupportedVersion": 1,
+              "mandatory": False,
+              "publishedAt": published_at,
+              "releaseNotes": f"MediaChat v{version_name} (Build {version_code})",
+          }
+
+          with open(version_json_path, "w", encoding="utf-8") as f:
+              json.dump(manifest, f, indent=2)
+              f.write("\n")
+
+          escaped_vname = html.escape(version_name)
+          escaped_pub = html.escape(published_at)
+          index_content = f"""<!doctype html>
+          <html lang="en">
+          <head>
+            <meta charset="utf-8" />
+            <meta name="viewport" content="width=device-width, initial-scale=1" />
+            <title>MediaChat Android Updates</title>
+          </head>
+          <body style="font-family: system-ui, sans-serif; max-width: 640px; margin: 48px auto; padding: 0 20px; line-height: 1.5;">
+            <h1>MediaChat Android Updates</h1>
+            <p>Latest signed release: <strong>v{escaped_vname}</strong> (Build {version_code})</p>
+            <p>Published: {escaped_pub}</p>
+            <ul>
+              <li><a href="app-release.apk">Download Signed APK (app-release.apk)</a></li>
+              <li><a href="version.json">View Update Manifest (version.json)</a></li>
+            </ul>
+          </body>
+          </html>
+          """
+          with open(index_html_path, "w", encoding="utf-8") as f:
+              f.write(index_content)
+
+          print("Generated GitHub Pages version.json:")
+          print(json.dumps(manifest, indent=2))
+          PY
+
+      - name: Upload GitHub Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
 
       - name: Clean up temporary keystore
         if: always()
@@ -147,3 +282,16 @@ jobs:
           if [[ "${GS_FROM_SECRET:-}" == "true" && -f "app/google-services.json" ]]; then
             rm -f "app/google-services.json"
           fi
+
+  deploy-pages:
+    name: Deploy APK & version.json to GitHub Pages
+    needs: build-release-apk
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4

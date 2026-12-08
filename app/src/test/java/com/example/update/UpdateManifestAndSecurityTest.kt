@@ -201,6 +201,29 @@ class UpdateManifestAndSecurityTest {
     }
 
     @Test
+    fun `parses GitHub Pages version json containing versionCode versionName and apkUrl`() {
+        val json = """
+            {
+              "versionCode": 3,
+              "versionName": "1.2.0",
+              "apkUrl": "https://deepaksingh-io.github.io/TaskSync_Android_App/app-release.apk"
+            }
+        """.trimIndent()
+
+        val parsed = UpdateManifestParser.parseDirectManifestJson(
+            rawJson = json,
+            sourceUrl = "https://deepaksingh-io.github.io/TaskSync_Android_App/version.json"
+        )
+
+        assertTrue(parsed.isSuccess)
+        val manifest = parsed.getOrThrow()
+        assertEquals(3L, manifest.versionCode)
+        assertEquals("1.2.0", manifest.versionName)
+        assertEquals("https://deepaksingh-io.github.io/TaskSync_Android_App/app-release.apk", manifest.apkUrl)
+        assertEquals("", manifest.sha256)
+    }
+
+    @Test
     fun `parses public GitHub Releases API payload with update-manifest json asset`() = runBlocking {
         val sha = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210"
         val releaseApiJson = """

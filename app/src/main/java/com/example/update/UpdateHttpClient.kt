@@ -82,12 +82,14 @@ class HttpUrlConnectionUpdateTransport(
 
                 val conn = (URL(currentUrl).openConnection() as HttpURLConnection).apply {
                     instanceFollowRedirects = false
+                    useCaches = false
                     requestMethod = "GET"
                     connectTimeout = CONNECT_TIMEOUT_MS
                     readTimeout = READ_TIMEOUT_MS
                     setRequestProperty("User-Agent", userAgent)
-                    setRequestProperty("Accept", "application/vnd.github+json, application/json")
+                    setRequestProperty("Accept", "application/json")
                     setRequestProperty("Cache-Control", "no-cache")
+                    setRequestProperty("Pragma", "no-cache")
                 }
 
                 try {
@@ -354,9 +356,9 @@ class HttpUrlConnectionUpdateTransport(
     }
 
     private fun friendlyHttpError(code: Int, errorBody: String): String = when (code) {
-        404 -> "No published GitHub release or manifest found (HTTP 404)."
-        403 -> "Access denied by release server (HTTP 403)."
-        in 500..599 -> "Release server temporarily unavailable (HTTP $code)."
+        404 -> "No published update manifest (version.json) found on GitHub Pages (HTTP 404)."
+        403 -> "Access denied by update server (HTTP 403)."
+        in 500..599 -> "Update server temporarily unavailable (HTTP $code)."
         else -> "Update server returned HTTP $code${errorBody.takeIf { it.isNotBlank() }?.let { "" } ?: ""}."
     }
 }

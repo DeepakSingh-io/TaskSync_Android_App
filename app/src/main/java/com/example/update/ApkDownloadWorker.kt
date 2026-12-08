@@ -81,7 +81,7 @@ class ApkDownloadWorker(
         val releaseNotes = inputData.getString(KEY_RELEASE_NOTES).orEmpty()
         val pinnedCertSha256 = inputData.getString(KEY_PINNED_CERT_SHA256).orEmpty()
 
-        if (apkUrl.isBlank() || versionCode <= 0L || versionName.isBlank() || sha256.isBlank()) {
+        if (apkUrl.isBlank() || versionCode <= 0L || versionName.isBlank()) {
             return Result.failure(
                 workDataOf(KEY_ERROR_MESSAGE to "Invalid update download parameters.")
             )

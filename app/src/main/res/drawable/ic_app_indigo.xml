@@ -2,7 +2,7 @@
 <layer-list xmlns:android="http://schemas.android.com/apk/res/android">
     <item android:drawable="@drawable/ic_launcher_bg_indigo" />
     <item
-        android:drawable="@drawable/ic_mediachat_logo_1795735632346"
+        android:drawable="@drawable/ic_mediachat_whatsapp_media"
         android:left="14dp"
         android:top="14dp"
         android:right="14dp"

@@ -3,7 +3,7 @@
     <background android:drawable="@drawable/ic_launcher_bg_emerald" />
     <foreground>
         <inset
-            android:drawable="@drawable/ic_tasksync_logo_1795477227479"
-            android:inset="26%" />
+            android:drawable="@drawable/ic_mediachat_whatsapp_media"
+            android:inset="22%" />
     </foreground>
 </adaptive-icon>

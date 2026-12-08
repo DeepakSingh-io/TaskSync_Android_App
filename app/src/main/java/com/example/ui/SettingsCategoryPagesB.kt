@@ -270,7 +270,7 @@ internal fun TaskSyncLauncherIconArtwork(
         } else {
             val innerPad = if (iconStyle == AppIconStyle.CLASSIC_TEAL) 0.dp else (sizeDp * 0.14f).dp
             Image(
-                painter = painterResource(id = R.drawable.ic_mediachat_logo_1795735632346),
+                painter = painterResource(id = R.drawable.ic_mediachat_whatsapp_media),
                 contentDescription = "${iconStyle.label} MediaChat icon",
                 contentScale = ContentScale.Crop,
                 modifier = Modifier

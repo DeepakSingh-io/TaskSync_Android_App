@@ -36,7 +36,6 @@ import androidx.compose.material.icons.automirrored.filled.Chat
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.filled.AccessibilityNew
-import androidx.compose.material.icons.filled.Alarm
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.filled.CloudUpload
@@ -114,7 +113,6 @@ private enum class SettingsSubPage {
     CHATS_COMMUNICATION,
     CALL_SETTINGS,
     BLOCKED_USERS,
-    ALARMS_SETTINGS,
     STORAGE,
     NOTIFICATIONS,
     APPEARANCE,
@@ -172,7 +170,6 @@ fun ProfileScreen(
     onDeleteCallRecordings: (List<CallRecordingItem>) -> Unit,
     onExportCallRecording: (CallRecordingItem, Uri) -> Unit,
     onUnblockUser: (BlockedUserRecord) -> Unit,
-    onOpenAlarms: () -> Unit,
     onOpenStorageTab: () -> Unit,
     onLockVaultNow: () -> Unit,
     onCopySuccess: (String) -> Unit,
@@ -271,7 +268,6 @@ fun ProfileScreen(
                     onViewAvatar = { showFullscreenAvatar = true },
                     onEditNameClick = { showEditNameDialog = true },
                     onOpenVaultTool = onOpenStorageTab,
-                    onOpenAlarmsTool = onOpenAlarms,
                     onCopyId = { handle ->
                         clipboard.setText(AnnotatedString(handle))
                         onCopySuccess("Copied ID $handle")
@@ -336,16 +332,6 @@ fun ProfileScreen(
                     blockedUsers = blockedUsers,
                     onUnblockUser = onUnblockUser,
                     onBack = { activeSubPage = SettingsSubPage.CHATS_COMMUNICATION },
-                    modifier = centeredMod.align(Alignment.TopCenter)
-                )
-            }
-
-            SettingsSubPage.ALARMS_SETTINGS -> {
-                SettingsTasksActionsPage(
-                    appSettings = appSettings,
-                    onUpdateSettings = onUpdateAppSettings,
-                    onFeedback = onCopySuccess,
-                    onBack = { activeSubPage = SettingsSubPage.MENU },
                     modifier = centeredMod.align(Alignment.TopCenter)
                 )
             }
@@ -1067,7 +1053,7 @@ fun ProfileScreen(
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Text(
-                            text = "Your Google Account, Chats, Alarms, and Encrypted Vault files will NOT be deleted.",
+                            text = "Your Google Account, Chats, and Encrypted Vault files will NOT be deleted.",
                             style = MaterialTheme.typography.bodySmall,
                             fontWeight = FontWeight.Medium,
                             color = Color.White.copy(alpha = 0.92f),
@@ -1131,7 +1117,6 @@ private fun SettingsMainMenu(
     onViewAvatar: () -> Unit,
     onEditNameClick: () -> Unit,
     onOpenVaultTool: () -> Unit,
-    onOpenAlarmsTool: () -> Unit,
     onCopyId: (String) -> Unit,
     onShareId: (String) -> Unit,
     onSelectPage: (SettingsSubPage) -> Unit,
@@ -1149,12 +1134,6 @@ private fun SettingsMainMenu(
             icon = Icons.AutoMirrored.Filled.Chat,
             title = "Chats",
             testTag = "settings_cat_chats"
-        ),
-        SettingsCategoryTile(
-            page = SettingsSubPage.ALARMS_SETTINGS,
-            icon = Icons.Filled.Alarm,
-            title = "Alarms",
-            testTag = "settings_cat_alarms"
         ),
         SettingsCategoryTile(
             page = SettingsSubPage.STORAGE,
@@ -1216,7 +1195,7 @@ private fun SettingsMainMenu(
             )
         }
 
-        // Workspace Apps centered horizontally (Vault & Alarms)
+        // Workspace App centered horizontally (Vault)
         item(key = "settings_workspace_tools_card") {
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
@@ -1241,15 +1220,6 @@ private fun SettingsMainMenu(
                         badgeText = if (vaultState.isUnlocked) "Open" else null,
                         testTag = "settings_tool_vault",
                         onClick = onOpenVaultTool
-                    )
-                    WorkspaceAppIconTile(
-                        label = "Alarms",
-                        icon = Icons.Filled.Alarm,
-                        containerColor = MaterialTheme.colorScheme.errorContainer,
-                        contentColor = MaterialTheme.colorScheme.onErrorContainer,
-                        badgeText = null,
-                        testTag = "settings_tool_alarms",
-                        onClick = onOpenAlarmsTool
                     )
                 }
 

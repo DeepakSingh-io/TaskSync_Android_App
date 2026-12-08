@@ -197,17 +197,6 @@ fun AuthScreen(
                     Triple(Icons.Filled.Security, "Instant lock when switching away or timing out", Color(0xFF93C5FD)),
                     Triple(Icons.Filled.FolderSpecial, "Private local storage with recovery key protection", Color(0xFFFBBF24))
                 )
-            ),
-            AuthTextSlide(
-                badge = "CUSTOM ALARMS",
-                headline = "Exact alarms that never miss a beat.",
-                subtitle = "Schedule reliable alarms with custom days, repeat schedules, and full control over snooze and alert sounds.",
-                badgeIcon = Icons.Filled.CloudSync,
-                highlights = listOf(
-                    Triple(Icons.Filled.CheckCircle, "Custom day & time schedules with reliable ringing", heroAccent),
-                    Triple(Icons.Filled.CloudOff, "Works reliably even without an internet connection", Color(0xFFFBBF24)),
-                    Triple(Icons.Filled.Lock, "Built directly into your private workspace", Color(0xFF93C5FD))
-                )
             )
         )
     }
@@ -336,7 +325,7 @@ fun AuthScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    val tabNames = listOf("Chat", "Vault", "Alarms")
+                    val tabNames = listOf("Chat", "Vault")
                     slides.forEachIndexed { index, _ ->
                         val selected = pagerState.currentPage == index
                         val pillWidth by animateDpAsState(

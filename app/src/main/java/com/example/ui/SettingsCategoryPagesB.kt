@@ -1287,7 +1287,7 @@ internal fun SettingsDataNetworksPage(
                 SettingsToggleItem(
                     icon = Icons.Filled.Sync,
                     title = "Background Data Usage",
-                    subtitle = "Allow scheduled sync alarms and live message checks in background",
+                    subtitle = "Allow live message and update checks in the background",
                     checked = appSettings.allowBackgroundData,
                     testTag = "net_bg_data_switch",
                     onCheckedChange = { onUpdateSettings { s -> s.copy(allowBackgroundData = it) } }
@@ -1541,7 +1541,7 @@ internal fun SettingsPrivacySecurityPage(
             val permissionsList = remember(context) {
                 buildList {
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                        add(Triple("Notifications", Manifest.permission.POST_NOTIFICATIONS, "Calls, chats & alarms"))
+                        add(Triple("Notifications", Manifest.permission.POST_NOTIFICATIONS, "Calls & chats"))
                     }
                     add(Triple("Microphone", Manifest.permission.RECORD_AUDIO, "Voice calls & voice notes"))
                     add(Triple("Camera", Manifest.permission.CAMERA, "Video calls"))

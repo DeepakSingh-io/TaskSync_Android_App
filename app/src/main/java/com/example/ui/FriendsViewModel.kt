@@ -59,7 +59,6 @@ import com.example.settings.AppSettingsStore
 import com.example.settings.MediaDownloadPolicy
 import com.example.settings.ProfileVisibility
 import com.example.settings.VaultAutoLockTimeout
-import com.example.sync.SyncAlarmScheduler
 import com.example.ui.theme.AppThemeAccent
 import com.example.ui.theme.ThemePreferenceStore
 import com.google.firebase.Firebase

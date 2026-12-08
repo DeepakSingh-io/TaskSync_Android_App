@@ -30,7 +30,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Chat
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
-import androidx.compose.material.icons.filled.Alarm
 import androidx.compose.material.icons.filled.Assignment
 import androidx.compose.material.icons.filled.Backup
 import androidx.compose.material.icons.filled.Block
@@ -51,7 +50,6 @@ import androidx.compose.material.icons.filled.NotificationsOff
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Restore
-import androidx.compose.material.icons.filled.Snooze
 import androidx.compose.material.icons.filled.Vibration
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.filled.Visibility
@@ -104,10 +102,8 @@ import com.example.notifications.NotificationPreferences
 import com.example.notifications.SocialNotificationHelper
 import com.example.settings.AppSettings
 import com.example.settings.AppSettingsStore
-import com.example.settings.MissedAlarmAction
 import com.example.settings.RestoredBackupPayload
 import com.example.settings.VaultAutoLockTimeout
-import com.example.sync.SyncSchedulePrefs
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -416,107 +412,6 @@ internal fun SettingsChatsCommunicationPage(
 // ============================================================================
 // Category 3: Tasks & Actions
 // ============================================================================
-
-@Composable
-internal fun SettingsTasksActionsPage(
-    appSettings: AppSettings,
-    onUpdateSettings: ((AppSettings) -> AppSettings) -> Unit,
-    onFeedback: (String) -> Unit,
-    onBack: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-
-    LazyColumn(
-        contentPadding = PaddingValues(bottom = 28.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
-        modifier = modifier
-    ) {
-        item(key = "header") {
-            SettingsSubPageHeader(title = "Alarms", onBack = onBack)
-        }
-
-        // Snooze Duration & Missed Alarm Handling
-        item(key = "alarm_settings_card") {
-            SettingsSectionCard(
-                title = "Snooze & Missed Alarms",
-                subtitle = "Configure snooze duration and missed alarm behavior"
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.Snooze,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Text(
-                        text = "Snooze Duration (${appSettings.snoozeDurationMinutes} min)",
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                }
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState())
-                ) {
-                    listOf(3, 5, 10, 15, 30).forEach { mins ->
-                        FilterChip(
-                            selected = appSettings.snoozeDurationMinutes == mins,
-                            onClick = {
-                                onUpdateSettings { it.copy(snoozeDurationMinutes = mins) }
-                                onFeedback("Alarm snooze set to $mins minutes")
-                            },
-                            label = { Text("${mins}m") },
-                            modifier = Modifier.testTag("alarm_snooze_${mins}m")
-                        )
-                    }
-                }
-
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-
-                Text(
-                    text = "Missed Alarm Handling",
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.SemiBold
-                )
-                MissedAlarmAction.entries.forEach { action ->
-                    val selected = appSettings.missedAlarmAction == action
-                    Surface(
-                        onClick = {
-                            onUpdateSettings { it.copy(missedAlarmAction = action) }
-                            onFeedback("Missed alarm action: ${action.label}")
-                        },
-                        shape = RoundedCornerShape(12.dp),
-                        color = if (selected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
-                        else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
-                        border = BorderStroke(
-                            width = if (selected) 1.5.dp else 1.dp,
-                            color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant
-                        ),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("missed_alarm_${action.name.lowercase()}")
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp)
-                        ) {
-                            Text(
-                                text = action.label,
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
-                            )
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
 
 // ============================================================================
 // Category 4: Private Vault (Replaces Storage: Auto-Lock, Read-Only Data Records,
@@ -839,15 +734,6 @@ internal fun SettingsNotificationsCategoryPage(
                     checked = preferences.chatMessageAlerts,
                     testTag = "notif_toggle_chats",
                     onCheckedChange = { onPreferencesChange(preferences.copy(chatMessageAlerts = it)) }
-                )
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                SettingsToggleItem(
-                    icon = Icons.Filled.Alarm,
-                    title = "Alarm Notifications",
-                    subtitle = "Scheduled alarm reminders",
-                    checked = preferences.taskAlarmsEnabled,
-                    testTag = "notif_toggle_alarms",
-                    onCheckedChange = { onPreferencesChange(preferences.copy(taskAlarmsEnabled = it)) }
                 )
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                 SettingsToggleItem(

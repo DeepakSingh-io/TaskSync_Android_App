@@ -785,9 +785,9 @@ internal fun SettingsNotificationsSubPage(
                             )
                             Text(
                                 text = if (hasPermission) {
-                                    "MediaChat can deliver incoming call rings, encrypted chat alerts, and scheduled alarms."
+                                    "MediaChat can deliver incoming call rings and encrypted chat alerts."
                                 } else {
-                                    "Allow Android notification permission so you never miss incoming calls, messages, or task alarms."
+                                    "Allow Android notification permission so you never miss incoming calls or messages."
                                 },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -858,19 +858,6 @@ internal fun SettingsNotificationsSubPage(
                         testTag = "notif_toggle_calls",
                         onCheckedChange = {
                             onPreferencesChange(preferences.copy(incomingCallAlerts = it))
-                        }
-                    )
-
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-
-                    NotificationToggleRow(
-                        icon = Icons.Filled.Alarm,
-                        title = "Task & Sync Alarms",
-                        subtitle = "Ring scheduled task reminder alarms and cloud sync alerts",
-                        checked = preferences.taskAlarmsEnabled,
-                        testTag = "notif_toggle_alarms",
-                        onCheckedChange = {
-                            onPreferencesChange(preferences.copy(taskAlarmsEnabled = it))
                         }
                     )
                 }
@@ -1225,11 +1212,7 @@ internal fun SettingsUpdatesSubPage(
                     )
                     ReleaseNoteBullet(
                         title = "Granular Notification Controls",
-                        body = "Toggle Chat Messages, Incoming Calls, Task Alarms, attachment previews, and sound/vibration independently from Settings > Notifications."
-                    )
-                    ReleaseNoteBullet(
-                        title = "Offline-First Cloud Sync & Alarms",
-                        body = "Create tasks, projects, checklists, and exact task alarms offline with automatic Cloud Firestore sync and separate Cloud Sync account support."
+                        body = "Toggle Chat Messages, Incoming Calls, attachment previews, and sound/vibration independently from Settings > Notifications."
                     )
                     ReleaseNoteBullet(
                         title = "Encrypted Chats & Local Storage Vault",
@@ -1399,7 +1382,6 @@ internal fun SettingsPrivacyPolicySubPage(
                 title = "1. Information We Collect",
                 items = listOf(
                     "Account & Identity: When you sign in with Google, we store your Google account UID, email address, display name, optional profile photo, and generated Unique Profile ID so friends can find and connect with you.",
-                    "Tasks, Projects & Alarms: Task titles, notes, checklists, due dates, priority levels, project names, and assigned task items you create or share are stored in Cloud Firestore to sync reliably across devices.",
                     "Social & Call Metadata: Friend lists, pending requests, blocked user records, optional online presence status, 24-hour status updates, and call history timestamps/durations."
                 )
             )
@@ -1423,9 +1405,9 @@ internal fun SettingsPrivacyPolicySubPage(
                 title = "3. Device Permissions & Purpose",
                 items = listOf(
                     "Microphone & Camera: Requested only when placing or answering voice/video calls, recording voice notes, or saving an optional call recording.",
-                    "Notifications: Used to alert you of incoming calls, new encrypted messages, and scheduled task alarms. Configurable anytime in Settings > Notifications.",
+                    "Notifications: Used to alert you of incoming calls and new encrypted messages. Configurable anytime in Settings > Notifications.",
                     "Photo Picker & Storage Access Framework (SAF): MediaChat uses Android's zero-permission system pickers so the app accesses only the specific photos, documents, program folders, or vault folder you explicitly select.",
-                    "Alarms & Foreground Services: Used solely to trigger scheduled task alarms accurately and keep active voice/video calls connected while minimized."
+                    "Foreground Services: Used to keep active voice/video calls connected while minimized and download verified app updates reliably."
                 )
             )
         }

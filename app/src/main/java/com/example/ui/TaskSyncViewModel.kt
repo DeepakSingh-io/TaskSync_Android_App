@@ -12,7 +12,6 @@ import com.example.data.SyncedTask
 import com.example.data.TaskFilter
 import com.example.data.TaskPriority
 import com.example.data.TaskSyncRepository
-import com.example.sync.SyncAlarmScheduler
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -42,7 +41,7 @@ class TaskSyncViewModel(
     private val currentUserId: String
 ) : ViewModel() {
 
-    private val _armedTaskAlarmIds = MutableStateFlow(SyncAlarmScheduler.getArmedTaskAlarmIds(appContext))
+    private val _armedTaskAlarmIds = MutableStateFlow<Set<String>>(emptySet())
     val armedTaskAlarmIds: StateFlow<Set<String>> = _armedTaskAlarmIds.asStateFlow()
 
     val tasksState: StateFlow<UiState<List<SyncedTask>>> = repository.observeTasks(currentUserId)
@@ -133,16 +132,8 @@ class TaskSyncViewModel(
                 tags = tags,
                 checklist = checklist
             )
-            result.onSuccess { taskId ->
-                val alarmScheduled = if (ringAlarm && dueDateMillis != null && dueDateMillis > System.currentTimeMillis()) {
-                    SyncAlarmScheduler.scheduleTaskAlarm(appContext, taskId, title.trim(), dueDateMillis)
-                    true
-                } else {
-                    false
-                }
-                refreshArmedAlarms()
-                val suffix = if (alarmScheduled) " (alarm armed)" else ""
-                _snackbarMessage.value = "Created \"${title.trim()}\"$suffix"
+            result.onSuccess {
+                _snackbarMessage.value = "Created \"${title.trim()}\""
             }.onFailure { err ->
                 handleWriteFailure("Couldn't create task", err)
             }
@@ -179,16 +170,7 @@ class TaskSyncViewModel(
                 sortOrder = existingSortOrder
             )
             result.onSuccess {
-                val alarmScheduled = if (!completed && ringAlarm && dueDateMillis != null && dueDateMillis > System.currentTimeMillis()) {
-                    SyncAlarmScheduler.scheduleTaskAlarm(appContext, taskId, title.trim(), dueDateMillis)
-                    true
-                } else {
-                    SyncAlarmScheduler.cancelTaskAlarm(appContext, taskId)
-                    false
-                }
-                refreshArmedAlarms()
-                val suffix = if (alarmScheduled) " (alarm armed)" else ""
-                _snackbarMessage.value = "Updated \"${title.trim()}\"$suffix"
+                _snackbarMessage.value = "Updated \"${title.trim()}\""
             }.onFailure { err ->
                 handleWriteFailure("Couldn't update task", err)
             }
@@ -202,12 +184,7 @@ class TaskSyncViewModel(
                 taskId = taskId,
                 completed = newCompleted
             )
-            result.onSuccess {
-                if (newCompleted) {
-                    SyncAlarmScheduler.cancelTaskAlarm(appContext, taskId)
-                    refreshArmedAlarms()
-                }
-            }.onFailure { err ->
+            result.onFailure { err ->
                 handleWriteFailure("Couldn't update status", err)
             }
         }
@@ -230,8 +207,6 @@ class TaskSyncViewModel(
         viewModelScope.launch {
             val result = repository.deleteTask(currentUserId, taskId)
             result.onSuccess {
-                SyncAlarmScheduler.cancelTaskAlarm(appContext, taskId)
-                refreshArmedAlarms()
                 _snackbarMessage.value = "Deleted \"$title\""
             }.onFailure { err ->
                 handleWriteFailure("Couldn't delete task", err)
@@ -239,38 +214,14 @@ class TaskSyncViewModel(
         }
     }
 
-    fun cancelTaskAlarm(taskId: String, title: String) {
-        SyncAlarmScheduler.cancelTaskAlarm(appContext, taskId)
-        refreshArmedAlarms()
-        _snackbarMessage.value = "Canceled alarm for \"$title\""
-    }
+    fun cancelTaskAlarm(taskId: String, title: String) = Unit
 
-    fun armAssignedAlarm(shareId: String, title: String, senderName: String, triggerAtMillis: Long) {
-        if (triggerAtMillis <= System.currentTimeMillis()) {
-            _snackbarMessage.value = "This assigned alarm time has already passed"
-            return
-        }
-        val key = assignedAlarmKey(shareId)
-        val alarmLabel = if (senderName.isNotBlank()) "$title (from $senderName)" else title
-        val exact = SyncAlarmScheduler.scheduleTaskAlarm(appContext, key, alarmLabel, triggerAtMillis)
-        refreshArmedAlarms()
-        _snackbarMessage.value = if (exact) {
-            "Exact alarm armed for \"$title\""
-        } else {
-            "Alarm armed for \"$title\""
-        }
-    }
+    fun armAssignedAlarm(shareId: String, title: String, senderName: String, triggerAtMillis: Long) = Unit
 
-    fun cancelAssignedAlarm(shareId: String, title: String, silent: Boolean = false) {
-        SyncAlarmScheduler.cancelTaskAlarm(appContext, assignedAlarmKey(shareId))
-        refreshArmedAlarms()
-        if (!silent) {
-            _snackbarMessage.value = "Canceled alarm for \"$title\""
-        }
-    }
+    fun cancelAssignedAlarm(shareId: String, title: String, silent: Boolean = false) = Unit
 
     fun refreshArmedAlarms() {
-        _armedTaskAlarmIds.value = SyncAlarmScheduler.getArmedTaskAlarmIds(appContext)
+        _armedTaskAlarmIds.value = emptySet()
     }
 
     fun createProject(name: String, color: ProjectColor, icon: ProjectIcon) {

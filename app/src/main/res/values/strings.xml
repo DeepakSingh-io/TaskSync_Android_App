@@ -17,7 +17,6 @@
     <!-- Navigation -->
     <string name="nav_tasks">Tasks</string>
     <string name="nav_media">Media</string>
-    <string name="nav_alarms">Alarms</string>
     <string name="nav_projects">Projects</string>
     <string name="nav_friends">Chats</string>
     <string name="nav_status">Status</string>

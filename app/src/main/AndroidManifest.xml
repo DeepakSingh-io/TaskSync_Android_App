@@ -7,9 +7,7 @@
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.VIBRATE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
-    <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
-    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CAMERA" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
@@ -121,17 +119,6 @@
         <activity-alias android:name=".LauncherMonoDailyHub" android:enabled="false" android:exported="true" android:icon="@drawable/ic_app_mono" android:roundIcon="@drawable/ic_app_mono" android:label="@string/app_name_daily_hub" android:targetActivity=".MainActivity">
             <intent-filter><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent-filter>
         </activity-alias>
-
-        <!-- Internal-only BroadcastReceiver for scheduled sync alarms -->
-        <receiver
-            android:name=".sync.SyncAlarmReceiver"
-            android:exported="false" />
-
-        <!-- Internal-only Foreground Service for alarm ringing with explicit mediaPlayback type -->
-        <service
-            android:name=".sync.AlarmRingingService"
-            android:exported="false"
-            android:foregroundServiceType="mediaPlayback" />
 
         <!-- Internal-only Foreground Service keeping live WebRTC audio & video calls active -->
         <service

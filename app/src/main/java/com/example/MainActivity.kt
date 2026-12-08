@@ -100,7 +100,6 @@ import com.example.friends.FriendRepository
 import com.example.friends.ServerStorageLimitDialog
 import com.example.media.MediaRepository
 import com.example.notifications.SocialNotificationHelper
-import com.example.ui.AlarmsScreen
 import com.example.ui.AppDestination
 import com.example.ui.AppLockOverlay
 import com.example.ui.AuthScreen
@@ -141,8 +140,7 @@ private data class MiniActionNotice(
 
 private enum class ProfileSubScreen {
     NONE,
-    VAULT,
-    ALARMS
+    VAULT
 }
 
 private tailrec fun Context.findActivity(): Activity? = when (this) {
@@ -1026,15 +1024,6 @@ private fun AuthenticatedWorkspace(
                                         )
                                     }
 
-                                    ProfileSubScreen.ALARMS -> {
-                                        AlarmsScreen(
-                                            onScheduleFeedback = { msg ->
-                                                showMiniNotice(msg, false)
-                                            },
-                                            onBack = { profileSubScreen = ProfileSubScreen.NONE }
-                                        )
-                                    }
-
                                     ProfileSubScreen.NONE -> {
                                         ProfileScreen(
                                             isActivePage = isActivePage,
@@ -1100,7 +1089,6 @@ private fun AuthenticatedWorkspace(
                                             onDeleteCallRecordings = friendsViewModel::deleteCallRecordings,
                                             onExportCallRecording = friendsViewModel::exportCallRecording,
                                             onUnblockUser = friendsViewModel::unblockUser,
-                                            onOpenAlarms = { profileSubScreen = ProfileSubScreen.ALARMS },
                                             onOpenStorageTab = { profileSubScreen = ProfileSubScreen.VAULT },
                                             onLockVaultNow = vaultViewModel::lockNow,
                                             onCopySuccess = { msg -> showMiniNotice(msg, false) },

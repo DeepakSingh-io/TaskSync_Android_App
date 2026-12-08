@@ -75,7 +75,6 @@ import com.example.data.ChecklistEntry
 import com.example.data.Project
 import com.example.data.SyncedTask
 import com.example.data.TaskPriority
-import com.example.sync.SyncAlarmScheduler
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
@@ -134,13 +133,7 @@ fun TaskEditorSheet(
     var dueMinute by remember(initial?.id) { mutableIntStateOf(initialCal.get(Calendar.MINUTE)) }
 
     var ringAlarm by remember(initial?.id, isAlarmedMode) {
-        mutableStateOf(
-            if (initial != null) {
-                SyncAlarmScheduler.isTaskAlarmArmed(context, initial.id)
-            } else {
-                isAlarmedMode
-            }
-        )
+        mutableStateOf(false)
     }
 
     val tags = remember(initial?.id) {
@@ -670,31 +663,69 @@ fun TaskEditorSheet(
     }
 
     if (showDatePicker) {
-        EnhancedAlarmDatePickerDialog(
-            initialDateMillis = dueDateMillis ?: System.currentTimeMillis(),
-            hour = dueHour,
-            minute = dueMinute,
-            onDismiss = { showDatePicker = false },
-            onConfirmDateMillis = { confirmed ->
-                dueDateMillis = confirmed
-                showDatePicker = false
-            }
+        val datePickerState = rememberDatePickerState(
+            initialSelectedDateMillis = dueDateMillis ?: System.currentTimeMillis()
         )
+        DatePickerDialog(
+            onDismissRequest = { showDatePicker = false },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val selected = datePickerState.selectedDateMillis
+                        if (selected != null) {
+                            dueDateMillis = applyTimeToDueDate(selected, dueHour, dueMinute)
+                        }
+                        showDatePicker = false
+                    }
+                ) { Text("OK") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDatePicker = false }) { Text("Cancel") }
+            }
+        ) {
+            DatePicker(state = datePickerState)
+        }
     }
 
     if (showTimePicker) {
-        EnhancedAlarmTimePickerDialog(
-            initialHour24 = dueHour,
+        val timePickerState = rememberTimePickerState(
+            initialHour = dueHour,
             initialMinute = dueMinute,
-            title = if (ringAlarm) "Task Alarm Time" else "Task Reminder Time",
-            onDismiss = { showTimePicker = false },
-            onConfirm = { hour24, minute ->
-                dueHour = hour24
-                dueMinute = minute
-                val base = dueDateMillis ?: startOfTodayMillis()
-                dueDateMillis = applyTimeToDueDate(base, dueHour, dueMinute)
-                showTimePicker = false
-            }
+            is24Hour = false
         )
+        Dialog(onDismissRequest = { showTimePicker = false }) {
+            Surface(
+                shape = RoundedCornerShape(24.dp),
+                color = MaterialTheme.colorScheme.surface
+            ) {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                    modifier = Modifier.padding(20.dp)
+                ) {
+                    Text(
+                        text = "Task Reminder Time",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    TimePicker(state = timePickerState)
+                    Row(
+                        horizontalArrangement = Arrangement.End,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        TextButton(onClick = { showTimePicker = false }) { Text("Cancel") }
+                        TextButton(
+                            onClick = {
+                                dueHour = timePickerState.hour
+                                dueMinute = timePickerState.minute
+                                val base = dueDateMillis ?: startOfTodayMillis()
+                                dueDateMillis = applyTimeToDueDate(base, dueHour, dueMinute)
+                                showTimePicker = false
+                            }
+                        ) { Text("OK") }
+                    }
+                }
+            }
+        }
     }
 }

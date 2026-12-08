@@ -44,8 +44,11 @@ import java.util.concurrent.TimeUnit
  */
 object AppUpdateManager {
 
+    const val OFFICIAL_GITHUB_REPO = "DeepakSingh-io/TaskSync_Android_App"
+    const val OFFICIAL_RELEASES_API_URL =
+        "https://api.github.com/repos/DeepakSingh-io/TaskSync_Android_App/releases/latest"
+
     private const val PREFS_NAME = "mediachat_update_config_prefs"
-    private const val KEY_CUSTOM_MANIFEST_URL = "custom_manifest_url"
     private const val KEY_RATE_LIMIT_UNTIL_MS = "rate_limit_until_ms"
     private const val KEY_LAST_AUTO_CHECK_SESSION_MS = "last_auto_check_session_ms"
 
@@ -83,7 +86,7 @@ object AppUpdateManager {
         UpdateUiState(
             installedVersionName = BuildConfig.VERSION_NAME,
             installedVersionCode = BuildConfig.VERSION_CODE.toLong(),
-            configuredManifestUrl = BuildConfig.UPDATE_MANIFEST_URL,
+            configuredManifestUrl = BuildConfig.UPDATE_MANIFEST_URL.trim().ifBlank { OFFICIAL_RELEASES_API_URL },
             isPinnedCertificateConfigured = UpdateManifestParser.normalizeSha256(BuildConfig.UPDATE_PINNED_CERT_SHA256) != null,
             lastCheckedMillis = 0L,
             phase = UpdatePhase.Idle
@@ -125,10 +128,7 @@ object AppUpdateManager {
 
     fun resolveConfig(context: Context): UpdateConfig {
         configOverride?.let { return it }
-        val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        val buildTimeUrl = BuildConfig.UPDATE_MANIFEST_URL.trim()
-        val storedUrl = prefs.getString(KEY_CUSTOM_MANIFEST_URL, "")?.trim().orEmpty()
-        val effectiveUrl = buildTimeUrl.ifBlank { storedUrl }
+        val effectiveUrl = BuildConfig.UPDATE_MANIFEST_URL.trim().ifBlank { OFFICIAL_RELEASES_API_URL }
 
         return UpdateConfig(
             manifestUrl = effectiveUrl,
@@ -137,9 +137,7 @@ object AppUpdateManager {
         )
     }
 
-    fun isManifestUrlBuildTimeLocked(): Boolean {
-        return BuildConfig.UPDATE_MANIFEST_URL.trim().isNotEmpty()
-    }
+    fun isManifestUrlBuildTimeLocked(): Boolean = true
 
     /**
      * Resolves the pinned signing certificate SHA-256.
@@ -158,26 +156,11 @@ object AppUpdateManager {
             ?.let { UpdateManifestParser.normalizeSha256(it) }
     }
 
+    @Suppress("UNUSED_PARAMETER")
     fun saveCustomManifestUrl(context: Context, rawInput: String): Result<String> {
-        if (isManifestUrlBuildTimeLocked()) {
-            return Result.failure(IllegalStateException("Update endpoint is locked by build configuration."))
-        }
-        val trimmed = rawInput.trim()
-        val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        if (trimmed.isEmpty()) {
-            prefs.edit().remove(KEY_CUSTOM_MANIFEST_URL).apply()
-            syncSnapshot(context)
-            return Result.success("")
-        }
-        val normalized = UpdateManifestParser.normalizeEndpointInput(trimmed)
-            ?: return Result.failure(
-                IllegalArgumentException(
-                    "Enter a valid HTTPS GitHub Releases URL or public repository (owner/repo)."
-                )
-            )
-        prefs.edit().putString(KEY_CUSTOM_MANIFEST_URL, normalized).apply()
-        syncSnapshot(context)
-        return Result.success(normalized)
+        return Result.failure(
+            IllegalStateException("Update source is locked to the official repository ($OFFICIAL_GITHUB_REPO).")
+        )
     }
 
     fun syncSnapshot(context: Context) {
@@ -269,7 +252,7 @@ object AppUpdateManager {
         val installedName = installedVersionNameProvider(app)
 
         if (cfg.manifestUrl.isBlank()) {
-            val msg = "Configure a GitHub repository (owner/repo) or HTTPS update manifest URL to check for updates."
+            val msg = "Update source is not configured."
             if (isManual) {
                 _state.update {
                     it.copy(
@@ -960,7 +943,7 @@ object AppUpdateManager {
         _state.value = UpdateUiState(
             installedVersionName = BuildConfig.VERSION_NAME,
             installedVersionCode = BuildConfig.VERSION_CODE.toLong(),
-            configuredManifestUrl = BuildConfig.UPDATE_MANIFEST_URL,
+            configuredManifestUrl = BuildConfig.UPDATE_MANIFEST_URL.trim().ifBlank { OFFICIAL_RELEASES_API_URL },
             isPinnedCertificateConfigured = UpdateManifestParser.normalizeSha256(BuildConfig.UPDATE_PINNED_CERT_SHA256) != null,
             lastCheckedMillis = 0L,
             phase = UpdatePhase.Idle

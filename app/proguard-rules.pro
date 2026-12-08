@@ -10,7 +10,10 @@
 # Preserve generic signatures for Firestore CustomClassMapper
 -keepattributes Signature,InnerClasses,EnclosingMethod,RuntimeVisibleAnnotations
 
-# WorkManager Workers & Update Receivers
+# WorkManager Workers, RoomDatabase Impl (fixes room-runtime 2.6.1 R8 full-mode launch crash), & Update Receivers
+-keep class * extends androidx.room.RoomDatabase {
+    <init>();
+}
 -keep class * extends androidx.work.CoroutineWorker {
     public <init>(android.content.Context, androidx.work.WorkerParameters);
 }

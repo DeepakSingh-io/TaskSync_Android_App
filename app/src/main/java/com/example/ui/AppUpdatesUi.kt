@@ -29,7 +29,6 @@ import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.GppBad
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.InstallMobile
-import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.SystemUpdate
@@ -39,22 +38,18 @@ import androidx.compose.material.icons.filled.Wifi
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -110,12 +105,6 @@ internal fun SettingsAppUpdatesPage(
     val updateHistory = remember(updateState.lastCheckedMillis, updateState.phase) {
         AppSettingsStore.loadUpdateHistory(context).take(10)
     }
-
-    val isSourceLocked = remember { AppUpdateManager.isManifestUrlBuildTimeLocked() }
-    var endpointDraft by remember(updateState.configuredManifestUrl) {
-        mutableStateOf(updateState.configuredManifestUrl)
-    }
-    var endpointError by remember { mutableStateOf<String?>(null) }
 
     val versionLabel = "v${updateState.installedVersionName} (Build ${updateState.installedVersionCode})"
 
@@ -214,7 +203,7 @@ internal fun SettingsAppUpdatesPage(
                                     is com.example.update.UpdateCheckResult.InvalidManifest ->
                                         onFeedback(res.reason)
                                     is com.example.update.UpdateCheckResult.NotConfigured ->
-                                        onFeedback("Configure a GitHub Releases endpoint below")
+                                        onFeedback("Update source unavailable")
                                 }
                             }
                         },
@@ -277,65 +266,6 @@ internal fun SettingsAppUpdatesPage(
             }
         }
 
-        // Release Source Configuration (GitHub Releases HTTPS Endpoint)
-        item(key = "release_source_config") {
-            SettingsSectionCard(
-                title = "GitHub Releases Source",
-                subtitle = if (isSourceLocked) {
-                    "Configured at build time over HTTPS"
-                } else {
-                    "Public GitHub repository (owner/repo) or HTTPS manifest URL"
-                }
-            ) {
-                if (isSourceLocked) {
-                    BuildInfoRow("Endpoint", updateState.configuredManifestUrl)
-                } else {
-                    OutlinedTextField(
-                        value = endpointDraft,
-                        onValueChange = {
-                            endpointDraft = it
-                            endpointError = null
-                        },
-                        label = { Text("GitHub owner/repo or HTTPS manifest URL") },
-                        placeholder = { Text("owner/mediachat or https://…/update-manifest.json") },
-                        singleLine = true,
-                        isError = endpointError != null,
-                        supportingText = endpointError?.let { err -> { Text(err) } },
-                        leadingIcon = {
-                            Icon(Icons.Filled.Link, contentDescription = null, modifier = Modifier.size(18.dp))
-                        },
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("updates_manifest_url_input")
-                    )
-                    FilledTonalButton(
-                        onClick = {
-                            AppUpdateManager.saveCustomManifestUrl(context, endpointDraft)
-                                .onSuccess { saved ->
-                                    endpointDraft = saved
-                                    endpointError = null
-                                    onFeedback(
-                                        if (saved.isBlank()) "Release source cleared"
-                                        else "Release source saved"
-                                    )
-                                }
-                                .onFailure { err ->
-                                    endpointError = err.message ?: "Invalid HTTPS endpoint"
-                                }
-                        },
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(48.dp)
-                            .testTag("updates_save_source_button")
-                    ) {
-                        Text("Save Release Source", fontWeight = FontWeight.SemiBold)
-                    }
-                }
-            }
-        }
-
         // Automatic Updates & Wi-Fi-Only Downloads
         item(key = "update_preferences") {
             SettingsSectionCard(
@@ -384,6 +314,7 @@ internal fun SettingsAppUpdatesPage(
             ) {
                 BuildInfoRow("Version", updateState.installedVersionName)
                 BuildInfoRow("Build Number", "${updateState.installedVersionCode}")
+                BuildInfoRow("Release Channel", AppUpdateManager.OFFICIAL_GITHUB_REPO)
                 BuildInfoRow("First Installed", formatSettingsTimestamp(buildMeta.firstInstallMillis))
                 BuildInfoRow("Last Updated", formatSettingsTimestamp(buildMeta.lastUpdateMillis))
 

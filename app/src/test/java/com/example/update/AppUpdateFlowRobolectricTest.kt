@@ -542,4 +542,27 @@ class AppUpdateFlowRobolectricTest {
         assertTrue(infos.isNotEmpty())
         assertTrue(infos.first().state in setOf(WorkInfo.State.ENQUEUED, WorkInfo.State.RUNNING, WorkInfo.State.SUCCEEDED))
     }
+
+    // -------------------------------------------------------------------------
+    // Test 9: Official TaskSync_Android_App repository is locked as the sole update source
+    // -------------------------------------------------------------------------
+
+    @Test
+    fun `updater defaults to official TaskSync_Android_App repository and blocks user endpoint overrides`() {
+        AppUpdateManager.configOverride = null
+
+        val resolved = AppUpdateManager.resolveConfig(context)
+        assertEquals(
+            "https://api.github.com/repos/DeepakSingh-io/TaskSync_Android_App/releases/latest",
+            resolved.manifestUrl
+        )
+        assertTrue(AppUpdateManager.isManifestUrlBuildTimeLocked())
+
+        val overrideAttempt = AppUpdateManager.saveCustomManifestUrl(context, "someoneelse/other-repo")
+        assertTrue(overrideAttempt.isFailure)
+        assertEquals(
+            "https://api.github.com/repos/DeepakSingh-io/TaskSync_Android_App/releases/latest",
+            AppUpdateManager.resolveConfig(context).manifestUrl
+        )
+    }
 }

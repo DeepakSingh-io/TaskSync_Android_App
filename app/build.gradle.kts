@@ -21,7 +21,8 @@ android {
 
     val updateManifestUrl = (System.getenv("UPDATE_MANIFEST_URL")
       ?: (project.findProperty("updateManifestUrl") as? String)
-      ?: "").trim().replace("\\", "\\\\").replace("\"", "\\\"")
+      ?: "https://api.github.com/repos/DeepakSingh-io/TaskSync_Android_App/releases/latest")
+      .trim().replace("\\", "\\\\").replace("\"", "\\\"")
     val updatePinnedCertSha256 = (System.getenv("UPDATE_PINNED_CERT_SHA256")
       ?: (project.findProperty("updatePinnedCertSha256") as? String)
       ?: "").trim().replace("\\", "\\\\").replace("\"", "\\\"")

@@ -132,7 +132,8 @@
         <service
             android:name=".notifications.IncomingCallRingingService"
             android:exported="false"
-            android:stopWithTask="false" />
+            android:stopWithTask="false"
+            android:foregroundServiceType="shortService" />
 
         <!-- Firebase Cloud Messaging service for background/closed-app messages & call signaling -->
         <service

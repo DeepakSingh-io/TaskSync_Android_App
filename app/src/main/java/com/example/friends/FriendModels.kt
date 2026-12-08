@@ -571,7 +571,7 @@ data class CallVideoFrame(
 @Keep
 @IgnoreExtraProperties
 data class CallMediaSettingsRecord(
-    val videoResolution: String = CallVideoResolution.AUTO.name,
+    val videoResolution: String = CallVideoResolution.MEDIUM.name,
     val noiseCancellationDefault: Boolean = true,
     val startAudioOnSpeaker: Boolean = false,
     val allowIncomingCalls: Boolean = true,

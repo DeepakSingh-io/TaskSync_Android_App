@@ -36,7 +36,8 @@ object SocialNotificationHelper {
     const val EXTRA_CALLER_NAME = "extra_caller_name"
     const val EXTRA_CALL_TYPE = "extra_call_type"
 
-    const val CHANNEL_CALLS = "tasksync_incoming_calls_v1"
+    private const val LEGACY_CHANNEL_CALLS_V1 = "tasksync_incoming_calls_v1"
+    const val CHANNEL_CALLS = "tasksync_incoming_calls_v2"
     const val CHANNEL_MISSED_CALLS = "tasksync_missed_calls_v1"
     const val CHANNEL_CHATS = "tasksync_chat_messages_v1"
     private const val CHANNEL_ASSIGNED_TASKS = "tasksync_assigned_tasks_v1"
@@ -60,6 +61,7 @@ object SocialNotificationHelper {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
         val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
 
+        runCatching { manager.deleteNotificationChannel(LEGACY_CHANNEL_CALLS_V1) }
         if (manager.getNotificationChannel(CHANNEL_CALLS) == null) {
             val ringtoneUri = Uri.parse("android.resource://${context.packageName}/${R.raw.incoming_call_tune}")
             val audioAttrs = AudioAttributes.Builder()

@@ -398,7 +398,7 @@ object AppSettingsStore {
         _settingsFlow.value = defaults
         NotificationSettingsStore.save(context, NotificationPreferences())
         CallSettingsStore.saveCommunicationPreferences(context, CommunicationPreferences())
-        CallSettingsStore.saveVideoResolution(context, CallVideoResolution.AUTO)
+        CallSettingsStore.saveVideoResolution(context, CallVideoResolution.MEDIUM)
         applyLauncherIconAndName(context, AppIconStyle.CLASSIC_TEAL, AppNamePreset.TASK_SYNC)
         return defaults
     }

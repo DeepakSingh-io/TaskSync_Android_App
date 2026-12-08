@@ -64,7 +64,7 @@ enum class CallVideoResolution(
 
     companion object {
         fun fromRaw(raw: String?): CallVideoResolution =
-            entries.firstOrNull { it.name.equals(raw, ignoreCase = true) } ?: AUTO
+            entries.firstOrNull { it.name.equals(raw, ignoreCase = true) } ?: MEDIUM
     }
 }
 
@@ -106,7 +106,7 @@ object CallSettingsStore {
 
     fun loadVideoResolution(context: Context): CallVideoResolution {
         val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        return CallVideoResolution.fromRaw(prefs.getString(KEY_VIDEO_RESOLUTION, CallVideoResolution.AUTO.name))
+        return CallVideoResolution.fromRaw(prefs.getString(KEY_VIDEO_RESOLUTION, CallVideoResolution.MEDIUM.name))
     }
 
     fun saveVideoResolution(context: Context, resolution: CallVideoResolution) {

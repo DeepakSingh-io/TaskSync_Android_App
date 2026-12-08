@@ -3,6 +3,7 @@ package com.example.notifications
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ServiceInfo
 import android.media.AudioAttributes
 import android.media.MediaPlayer
 import android.net.Uri
@@ -13,6 +14,7 @@ import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
 import android.util.Log
+import androidx.core.content.ContextCompat
 import com.example.R
 import com.example.data.TaskSyncRepository
 import com.example.friends.CallSettingsStore
@@ -76,9 +78,9 @@ class IncomingCallRingingService : Service() {
                 putExtra(EXTRA_IS_UNKNOWN_CALLER, isUnknownCaller)
             }
             runCatching {
-                appCtx.startService(intent)
+                ContextCompat.startForegroundService(appCtx, intent)
             }.onFailure { err ->
-                Log.w(TAG, "Background ringing service deferred by OS (notification still posted): ${err.message}")
+                Log.w(TAG, "Background ringing FGS deferred by OS (notification still posted): ${err.message}")
             }
         }
 
@@ -129,6 +131,17 @@ class IncomingCallRingingService : Service() {
                 }.getOrDefault(CallType.AUDIO)
                 val isUnknown = intent.getBooleanExtra(EXTRA_IS_UNKNOWN_CALLER, false)
 
+                val promoted = promoteToShortForeground(
+                    callId = callId,
+                    callerUid = callerUid,
+                    callerName = callerName,
+                    callType = callType,
+                    isUnknownCaller = isUnknown
+                )
+                if (!promoted) {
+                    stopSelf()
+                    return START_NOT_STICKY
+                }
                 startRingingSession(callId, callerUid, callerName, callType, isUnknown)
             }
             else -> {
@@ -136,6 +149,39 @@ class IncomingCallRingingService : Service() {
             }
         }
         return START_NOT_STICKY
+    }
+
+    override fun onTimeout(startId: Int) {
+        stopRingingAndSelf(cancelNotification = false)
+    }
+
+    private fun promoteToShortForeground(
+        callId: String,
+        callerUid: String,
+        callerName: String,
+        callType: CallType,
+        isUnknownCaller: Boolean
+    ): Boolean {
+        val notification = SocialNotificationHelper.buildIncomingCallNotification(
+            context = applicationContext,
+            callId = callId,
+            callerUid = callerUid,
+            callerName = callerName,
+            callType = callType,
+            isUnknownCaller = isUnknownCaller
+        ) ?: return false
+
+        return runCatching {
+            val notifId = SocialNotificationHelper.callNotificationId(callId)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                startForeground(notifId, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_SHORT_SERVICE)
+            } else {
+                startForeground(notifId, notification)
+            }
+            true
+        }.onFailure { err ->
+            Log.w(TAG, "Unable to promote IncomingCallRingingService to foreground: ${err.message}")
+        }.getOrDefault(false)
     }
 
     private fun startRingingSession(
@@ -306,6 +352,14 @@ class IncomingCallRingingService : Service() {
         val currentId = activeCallId
         activeCallId = null
         stopPlaybackAndListeners()
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                stopForeground(if (cancelNotification) STOP_FOREGROUND_REMOVE else STOP_FOREGROUND_DETACH)
+            } else {
+                @Suppress("DEPRECATION")
+                stopForeground(cancelNotification)
+            }
+        }
         if (cancelNotification && !currentId.isNullOrBlank()) {
             SocialNotificationHelper.cancelCallNotification(applicationContext, currentId)
         }

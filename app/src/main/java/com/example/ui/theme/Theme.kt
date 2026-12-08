@@ -298,7 +298,10 @@ fun TaskSyncTheme(
         animationSpec = if (appSettings.reducedAnimations) {
             androidx.compose.animation.core.snap()
         } else {
-            androidx.compose.animation.core.tween(durationMillis = 150)
+            androidx.compose.animation.core.spring(
+                dampingRatio = androidx.compose.animation.core.Spring.DampingRatioNoBouncy,
+                stiffness = androidx.compose.animation.core.Spring.StiffnessMediumLow
+            )
         },
         label = "smooth_font_scale"
     )

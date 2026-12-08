@@ -50,6 +50,7 @@ import com.example.friends.UserDirectoryEntry
 import com.example.friends.UserPresence
 import com.example.friends.UserProfile
 import com.example.friends.WebRtcCallManager
+import com.example.notifications.BackgroundNotificationSyncWorker
 import com.example.notifications.FcmTokenManager
 import com.example.notifications.IncomingCallRingingService
 import com.example.notifications.NotificationSettingsStore
@@ -71,6 +72,7 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -93,6 +95,8 @@ import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.util.Date
+import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 
 data class FriendsActionState(
     val profile: UserProfile? = null,
@@ -107,6 +111,19 @@ data class FriendsActionState(
     val error: String? = null
 )
 
+data class PendingMediaUpload(
+    val id: String,
+    val chatId: String,
+    val messageType: ChatMessageType,
+    val localUri: Uri? = null,
+    val fileName: String = "",
+    val caption: String = "",
+    val sizeBytes: Long = 0L,
+    val durationSec: Int = 0,
+    val progressPercent: Int = 0,
+    val timestampMillis: Long = System.currentTimeMillis()
+)
+
 data class EncryptedChatUiState(
     val friend: FriendRecord? = null,
     val chatId: String = "",
@@ -115,6 +132,7 @@ data class EncryptedChatUiState(
     val isLoadingKey: Boolean = false,
     val isSending: Boolean = false,
     val sendingProgressText: String? = null,
+    val pendingUploads: List<PendingMediaUpload> = emptyList(),
     val messages: List<DecryptedChatMessage> = emptyList(),
     val error: String? = null
 )
@@ -142,6 +160,8 @@ class FriendsViewModel(
 
     private var chatCollectJob: Job? = null
     private var presenceHeartbeatJob: Job? = null
+    private val activeMediaUploadJobs = ConcurrentHashMap<String, Job>()
+    private val _pendingUploadsByChat = MutableStateFlow<Map<String, List<PendingMediaUpload>>>(emptyMap())
     @Volatile
     private var isAppInForeground: Boolean = true
 
@@ -351,6 +371,7 @@ class FriendsViewModel(
     init {
         SocialNotificationHelper.ensureChannels(appContext)
         PushRoutingStateStore.setActiveSignedInUid(appContext, currentUserId)
+        BackgroundNotificationSyncWorker.schedule(appContext)
         AppCallRuntime.ensureBound(
             context = appContext,
             userId = currentUserId,
@@ -595,11 +616,15 @@ class FriendsViewModel(
         presenceHeartbeatJob = null
         chatCollectJob?.cancel()
         chatCollectJob = null
+        activeMediaUploadJobs.values.forEach { it.cancel() }
+        activeMediaUploadJobs.clear()
+        _pendingUploadsByChat.value = emptyMap()
         _chatState.value = EncryptedChatUiState()
         _lastMessagePreviews.value = emptyMap()
         _lastReactionPreviews.value = emptyMap()
         _actionState.value = FriendsActionState()
         PushRoutingStateStore.clearSessionRoutingStateOnLogout(appContext)
+        BackgroundNotificationSyncWorker.cancel(appContext)
         IncomingCallRingingService.stopRinging(appContext)
         SocialNotificationHelper.cancelAllSocialNotifications(appContext)
         AppCallRuntime.releaseForSignOut()
@@ -1483,6 +1508,19 @@ class FriendsViewModel(
             NotificationSettingsStore.markChatNotifiedUpTo(appContext, currentUserId, chatId, openedAt)
         }
         recordLocalChatRead(chatId, openedAt)
+
+        // If this exact chat is already open, preserve its live messages/state without resetting!
+        val existingState = _chatState.value
+        if (existingState.friend?.friendUid == friend.friendUid && existingState.chatId == chatId) {
+            _chatState.update {
+                it.copy(
+                    friend = friend,
+                    pendingUploads = _pendingUploadsByChat.value[chatId].orEmpty()
+                )
+            }
+            return
+        }
+
         chatCollectJob?.cancel()
 
         // Immediately resolve best locally-known peer key & local chat backup so chat opens instantaneously (never stuck on loading!)
@@ -1496,6 +1534,7 @@ class FriendsViewModel(
             chatId = chatId,
             peerPublicKeyB64 = immediateKey,
             hasCustomPassphrase = chatCrypto.getCustomPassphrase(chatId).isNotEmpty(),
+            pendingUploads = _pendingUploadsByChat.value[chatId].orEmpty(),
             messages = cachedMessages,
             isLoadingKey = false
         )
@@ -2179,10 +2218,69 @@ class FriendsViewModel(
         return segments
     }
 
+    private fun syncPendingUploadsToActiveChat(chatId: String) {
+        if (_chatState.value.chatId == chatId) {
+            _chatState.update {
+                it.copy(pendingUploads = _pendingUploadsByChat.value[chatId].orEmpty())
+            }
+        }
+    }
+
+    private fun upsertPendingUpload(upload: PendingMediaUpload) {
+        _pendingUploadsByChat.update { map ->
+            val list = map[upload.chatId].orEmpty().filterNot { it.id == upload.id } + upload
+            map + (upload.chatId to list)
+        }
+        syncPendingUploadsToActiveChat(upload.chatId)
+    }
+
+    private fun updatePendingUpload(
+        chatId: String,
+        uploadId: String,
+        transform: (PendingMediaUpload) -> PendingMediaUpload
+    ) {
+        _pendingUploadsByChat.update { map ->
+            val current = map[chatId] ?: return@update map
+            val updated = current.map { if (it.id == uploadId) transform(it) else it }
+            map + (chatId to updated)
+        }
+        syncPendingUploadsToActiveChat(chatId)
+    }
+
+    private fun removePendingUpload(chatId: String, uploadId: String) {
+        activeMediaUploadJobs.remove(uploadId)
+        _pendingUploadsByChat.update { map ->
+            val remaining = map[chatId].orEmpty().filterNot { it.id == uploadId }
+            if (remaining.isEmpty()) map - chatId else map + (chatId to remaining)
+        }
+        syncPendingUploadsToActiveChat(chatId)
+    }
+
+    fun cancelMediaUpload(uploadId: String) {
+        activeMediaUploadJobs.remove(uploadId)?.cancel()
+        var affectedChatId: String? = null
+        _pendingUploadsByChat.update { map ->
+            val next = mutableMapOf<String, List<PendingMediaUpload>>()
+            map.forEach { (cId, list) ->
+                val filtered = list.filterNot { it.id == uploadId }
+                if (filtered.size != list.size) {
+                    affectedChatId = cId
+                }
+                if (filtered.isNotEmpty()) {
+                    next[cId] = filtered
+                }
+            }
+            next
+        }
+        affectedChatId?.let { syncPendingUploadsToActiveChat(it) }
+    }
+
     fun sendMediaAttachment(type: ChatMessageType, uri: Uri, caption: String = "") {
         val myProfile = _actionState.value.profile ?: return
         val state = _chatState.value
         val friend = state.friend ?: return
+        val chatId = state.chatId
+        val peerPublicKeyB64 = state.peerPublicKeyB64
         if (blockedUsers.value.any { it.blockedUid == friend.friendUid }) {
             _chatState.update {
                 it.copy(error = "You blocked this contact. Unblock them in Privacy & Security to send media.")
@@ -2197,99 +2295,155 @@ class FriendsViewModel(
             commPrefs.mediaShareQuality
         }
 
-        viewModelScope.launch {
-            _chatState.update {
-                it.copy(isSending = true, sendingProgressText = "Encrypting ${type.name.lowercase()}…", error = null)
-            }
-            val payloadResult = withContext(Dispatchers.IO) {
-                when (type) {
-                    ChatMessageType.IMAGE -> MediaAttachmentHelper.prepareImagePayload(
-                        context = appContext,
-                        uri = uri,
-                        mediaQuality = effectiveQuality,
-                        autoCompress = commPrefs.autoCompressVideos,
-                        preserveOriginalFilename = commPrefs.preserveOriginalFilenames
-                    )
-                    ChatMessageType.VIDEO -> MediaAttachmentHelper.prepareBinaryPayload(
-                        context = appContext,
-                        uri = uri,
-                        fallbackMimeType = "video/mp4",
-                        extractVideoThumbnail = false,
-                        extractAudioOrVideoDuration = true,
-                        preserveOriginalFilename = commPrefs.preserveOriginalFilenames,
-                        autoCompressVideo = commPrefs.autoCompressVideos,
-                        mediaQuality = effectiveQuality
-                    )
-                    ChatMessageType.AUDIO -> MediaAttachmentHelper.prepareBinaryPayload(
-                        context = appContext,
-                        uri = uri,
-                        fallbackMimeType = "audio/mp4",
-                        extractVideoThumbnail = false,
-                        extractAudioOrVideoDuration = true,
-                        preserveOriginalFilename = commPrefs.preserveOriginalFilenames
-                    )
-                    else -> MediaAttachmentHelper.prepareBinaryPayload(
-                        context = appContext,
-                        uri = uri,
-                        fallbackMimeType = "application/octet-stream",
-                        preserveOriginalFilename = commPrefs.preserveOriginalFilenames
-                    )
-                }
-            }
-            payloadResult
-                .onSuccess { payload ->
-                    encryptAndSendMediaPayload(
-                        myProfile = myProfile,
-                        friend = friend,
-                        chatId = state.chatId,
-                        peerPublicKeyB64 = state.peerPublicKeyB64,
-                        type = type,
-                        payload = payload,
-                        caption = caption
-                    )
-                }
-                .onFailure { err ->
-                    val errMsg = err.localizedMessage ?: "Could not read selected file"
-                    _chatState.update {
-                        it.copy(
-                            isSending = false,
-                            sendingProgressText = null,
-                            error = if (errMsg.contains("50 MB", ignoreCase = true)) null else errMsg
-                        )
-                    }
-                    if (errMsg.contains("50 MB", ignoreCase = true)) {
-                        _storageLimitPopup.value = ServerStorageQuotaManager.validateChatMediaUpload(
-                            type = type,
-                            sizeBytes = ServerStorageQuotaManager.MAX_CHAT_MEDIA_BYTES,
-                            pendingCounts = PendingChatMediaCounts()
-                        )
-                    }
-                }
+        val uploadId = "upload_${UUID.randomUUID()}"
+        val defaultName = when (type) {
+            ChatMessageType.IMAGE -> "Photo"
+            ChatMessageType.VIDEO -> "Video"
+            ChatMessageType.AUDIO -> "Audio"
+            ChatMessageType.DOCUMENT -> "Document"
+            ChatMessageType.TEXT -> ""
         }
+        upsertPendingUpload(
+            PendingMediaUpload(
+                id = uploadId,
+                chatId = chatId,
+                messageType = type,
+                localUri = uri,
+                fileName = defaultName,
+                caption = caption,
+                progressPercent = 3
+            )
+        )
+
+        val job = viewModelScope.launch {
+            try {
+                _chatState.update { it.copy(error = null) }
+                val payloadResult = withContext(Dispatchers.IO) {
+                    when (type) {
+                        ChatMessageType.IMAGE -> MediaAttachmentHelper.prepareImagePayload(
+                            context = appContext,
+                            uri = uri,
+                            mediaQuality = effectiveQuality,
+                            autoCompress = commPrefs.autoCompressVideos,
+                            preserveOriginalFilename = commPrefs.preserveOriginalFilenames
+                        )
+                        ChatMessageType.VIDEO -> MediaAttachmentHelper.prepareBinaryPayload(
+                            context = appContext,
+                            uri = uri,
+                            fallbackMimeType = "video/mp4",
+                            extractVideoThumbnail = false,
+                            extractAudioOrVideoDuration = true,
+                            preserveOriginalFilename = commPrefs.preserveOriginalFilenames,
+                            autoCompressVideo = commPrefs.autoCompressVideos,
+                            mediaQuality = effectiveQuality
+                        )
+                        ChatMessageType.AUDIO -> MediaAttachmentHelper.prepareBinaryPayload(
+                            context = appContext,
+                            uri = uri,
+                            fallbackMimeType = "audio/mp4",
+                            extractVideoThumbnail = false,
+                            extractAudioOrVideoDuration = true,
+                            preserveOriginalFilename = commPrefs.preserveOriginalFilenames
+                        )
+                        else -> MediaAttachmentHelper.prepareBinaryPayload(
+                            context = appContext,
+                            uri = uri,
+                            fallbackMimeType = "application/octet-stream",
+                            preserveOriginalFilename = commPrefs.preserveOriginalFilenames
+                        )
+                    }
+                }
+                ensureActive()
+                payloadResult
+                    .onSuccess { payload ->
+                        updatePendingUpload(chatId, uploadId) {
+                            it.copy(
+                                fileName = payload.fileName.ifBlank { defaultName },
+                                sizeBytes = payload.sizeBytes,
+                                durationSec = payload.durationSec,
+                                progressPercent = 12
+                            )
+                        }
+                        encryptAndSendMediaPayload(
+                            uploadId = uploadId,
+                            myProfile = myProfile,
+                            friend = friend,
+                            chatId = chatId,
+                            peerPublicKeyB64 = peerPublicKeyB64,
+                            type = type,
+                            payload = payload,
+                            caption = caption
+                        )
+                    }
+                    .onFailure { err ->
+                        removePendingUpload(chatId, uploadId)
+                        val errMsg = err.localizedMessage ?: "Could not read selected file"
+                        _chatState.update {
+                            it.copy(
+                                error = if (errMsg.contains("50 MB", ignoreCase = true)) null else errMsg
+                            )
+                        }
+                        if (errMsg.contains("50 MB", ignoreCase = true)) {
+                            _storageLimitPopup.value = ServerStorageQuotaManager.validateChatMediaUpload(
+                                type = type,
+                                sizeBytes = ServerStorageQuotaManager.MAX_CHAT_MEDIA_BYTES,
+                                pendingCounts = PendingChatMediaCounts()
+                            )
+                        }
+                    }
+            } catch (ce: CancellationException) {
+                removePendingUpload(chatId, uploadId)
+                throw ce
+            }
+        }
+        activeMediaUploadJobs[uploadId] = job
     }
 
     fun sendPreparedAudioAttachment(payload: PreparedMediaPayload, caption: String = "") {
         val myProfile = _actionState.value.profile ?: return
         val state = _chatState.value
         val friend = state.friend ?: return
+        val chatId = state.chatId
+        val peerPublicKeyB64 = state.peerPublicKeyB64
+        val uploadId = "upload_${UUID.randomUUID()}"
 
-        viewModelScope.launch {
-            _chatState.update {
-                it.copy(isSending = true, sendingProgressText = "Encrypting voice note…", error = null)
-            }
-            encryptAndSendMediaPayload(
-                myProfile = myProfile,
-                friend = friend,
-                chatId = state.chatId,
-                peerPublicKeyB64 = state.peerPublicKeyB64,
-                type = ChatMessageType.AUDIO,
-                payload = payload,
-                caption = caption
+        upsertPendingUpload(
+            PendingMediaUpload(
+                id = uploadId,
+                chatId = chatId,
+                messageType = ChatMessageType.AUDIO,
+                localUri = null,
+                fileName = payload.fileName.ifBlank { "Voice note" },
+                caption = caption,
+                sizeBytes = payload.sizeBytes,
+                durationSec = payload.durationSec,
+                progressPercent = 12
             )
+        )
+
+        val job = viewModelScope.launch {
+            try {
+                _chatState.update { it.copy(error = null) }
+                encryptAndSendMediaPayload(
+                    uploadId = uploadId,
+                    myProfile = myProfile,
+                    friend = friend,
+                    chatId = chatId,
+                    peerPublicKeyB64 = peerPublicKeyB64,
+                    type = ChatMessageType.AUDIO,
+                    payload = payload,
+                    caption = caption
+                )
+            } catch (ce: CancellationException) {
+                removePendingUpload(chatId, uploadId)
+                throw ce
+            }
         }
+        activeMediaUploadJobs[uploadId] = job
     }
 
     private suspend fun encryptAndSendMediaPayload(
+        uploadId: String,
         myProfile: UserProfile,
         friend: FriendRecord,
         chatId: String,
@@ -2310,7 +2464,8 @@ class FriendsViewModel(
                 pendingCounts = pendingCounts
             )
             if (quotaAlert != null) {
-                _chatState.update { it.copy(isSending = false, sendingProgressText = null, error = null) }
+                removePendingUpload(chatId, uploadId)
+                _chatState.update { it.copy(error = null) }
                 _storageLimitPopup.value = quotaAlert
                 return
             }
@@ -2326,32 +2481,31 @@ class FriendsViewModel(
 
             val encTextResult = chatCrypto.encryptMessage(chatId, peerPublicKeyB64, textToEncrypt)
             if (encTextResult.isFailure) {
+                removePendingUpload(chatId, uploadId)
                 _chatState.update {
                     it.copy(
-                        isSending = false,
-                        sendingProgressText = null,
                         error = encTextResult.exceptionOrNull()?.localizedMessage ?: "Encryption failed"
                     )
                 }
                 return
             }
             val (textCipher, mode) = encTextResult.getOrThrow()
+            updatePendingUpload(chatId, uploadId) { it.copy(progressPercent = 20) }
 
             val sendResult: Result<String> = if (payload.isInlineEligible) {
                 val inlineCipherResult = withContext(Dispatchers.Default) {
                     chatCrypto.encryptBytes(chatId, peerPublicKeyB64, payload.bytes)
                 }
                 if (inlineCipherResult.isFailure) {
+                    removePendingUpload(chatId, uploadId)
                     _chatState.update {
                         it.copy(
-                            isSending = false,
-                            sendingProgressText = null,
                             error = inlineCipherResult.exceptionOrNull()?.localizedMessage ?: "Attachment encryption failed"
                         )
                     }
                     return
                 }
-                _chatState.update { it.copy(sendingProgressText = "Uploading encrypted attachment…") }
+                updatePendingUpload(chatId, uploadId) { it.copy(progressPercent = 65) }
                 repository.sendEncryptedMessage(
                     myProfile = myProfile,
                     friend = friend,
@@ -2366,9 +2520,6 @@ class FriendsViewModel(
                 )
             } else {
                 val expectedChunks = MediaAttachmentHelper.calculateChunkCount(payload.sizeBytes)
-                _chatState.update {
-                    it.copy(sendingProgressText = "Uploading encrypted file… (0/$expectedChunks)")
-                }
                 repository.sendEncryptedMessageStreaming(
                     myProfile = myProfile,
                     friend = friend,
@@ -2388,9 +2539,8 @@ class FriendsViewModel(
                         }
                         uploadChunk(idx, chunkCipher)
                         count++
-                        _chatState.update {
-                            it.copy(sendingProgressText = "Uploading encrypted file… ($count/$total)")
-                        }
+                        val pct = 20 + ((count * 76) / total.coerceAtLeast(1)).coerceIn(1, 76)
+                        updatePendingUpload(chatId, uploadId) { it.copy(progressPercent = pct) }
                     }
                     count
                 }
@@ -2398,6 +2548,7 @@ class FriendsViewModel(
 
             sendResult
                 .onSuccess { sentMsgId ->
+                    updatePendingUpload(chatId, uploadId) { it.copy(progressPercent = 100) }
                     // Persist a local copy on sender's device so it remains viewable after server relay cleanup
                     val localCopyPath = withContext(Dispatchers.IO) {
                         runCatching {
@@ -2436,17 +2587,19 @@ class FriendsViewModel(
                     withContext(Dispatchers.IO) {
                         LocalChatHistoryStore.upsertMessage(appContext, currentUserId, localSent)
                     }
-                    _chatState.update { it.copy(isSending = false, sendingProgressText = null) }
+                    removePendingUpload(chatId, uploadId)
                 }
                 .onFailure { err ->
+                    removePendingUpload(chatId, uploadId)
                     _chatState.update {
                         it.copy(
-                            isSending = false,
-                            sendingProgressText = null,
                             error = err.localizedMessage ?: "Failed to upload attachment"
                         )
                     }
                 }
+        } catch (ce: CancellationException) {
+            removePendingUpload(chatId, uploadId)
+            throw ce
         } finally {
             payload.cleanupTempFile()
         }
@@ -3191,6 +3344,10 @@ class FriendsViewModel(
         AppCallRuntime.toggleNoiseCancellation()
     }
 
+    fun toggleCallRecording() {
+        AppCallRuntime.toggleCallRecording()
+    }
+
     fun setCallVideoResolution(resolution: CallVideoResolution) {
         _callVideoResolution.value = resolution
         CallSettingsStore.saveVideoResolution(appContext, resolution)
@@ -3236,7 +3393,7 @@ class FriendsViewModel(
     }
 
     fun resetCallMediaSettingsToDefaults() {
-        val defaultRes = CallVideoResolution.AUTO
+        val defaultRes = CallVideoResolution.MEDIUM
         val defaultComm = CommunicationPreferences()
         _callVideoResolution.value = defaultRes
         _communicationPreferences.value = defaultComm

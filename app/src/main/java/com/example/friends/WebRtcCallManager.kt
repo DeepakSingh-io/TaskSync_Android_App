@@ -72,7 +72,8 @@ class WebRtcCallManager(
     context: Context,
     val isVideoCall: Boolean,
     private val isCaller: Boolean,
-    initialVideoResolution: CallVideoResolution = CallVideoResolution.AUTO,
+    initialVideoResolution: CallVideoResolution = CallVideoResolution.MEDIUM,
+    private val onAudioSamplesReady: ((sampleRate: Int, channelCount: Int, data: ByteArray) -> Unit)? = null,
     private val onLocalOfferCreated: (String) -> Unit,
     private val onLocalAnswerCreated: (String) -> Unit,
     private val onLocalIceCandidate: (candidate: String, sdpMid: String, sdpMLineIndex: Int) -> Unit
@@ -117,6 +118,19 @@ class WebRtcCallManager(
 
     @Volatile
     private var lastRemoteFrameAtMs: Long = 0L
+
+    @Volatile
+    private var lastLocalFrameAtMs: Long = 0L
+
+    @Volatile
+    private var cameraFreezeRecoveryCount: Int = 0
+
+    private val localFrameMonitorSink = VideoSink { _ ->
+        lastLocalFrameAtMs = System.currentTimeMillis()
+        if (!_hasLocalVideo.value) {
+            _hasLocalVideo.value = true
+        }
+    }
 
     private val remoteFrameMonitorSink = VideoSink { _ ->
         lastRemoteFrameAtMs = System.currentTimeMillis()
@@ -174,6 +188,36 @@ class WebRtcCallManager(
     fun hasFreshRemoteFrames(maxAgeMs: Long = 5_000L): Boolean {
         val last = lastRemoteFrameAtMs
         return last > 0L && (System.currentTimeMillis() - last) <= maxAgeMs
+    }
+
+    fun hasFreshLocalFrames(maxAgeMs: Long = 4_000L): Boolean {
+        val last = lastLocalFrameAtMs
+        return last > 0L && (System.currentTimeMillis() - last) <= maxAgeMs
+    }
+
+    /**
+     * Checks whether local camera capture stalled (e.g., OEM Camera2 pause or screen switch)
+     * and gently restarts capture if frames stopped arriving while camera should be active.
+     */
+    fun recoverCameraIfStalled() {
+        if (released || !isVideoCall || !videoEnabledState || !cameraPermissionGranted) return
+        if (hasFreshLocalFrames(maxAgeMs = 3_500L)) return
+        val cap = cameraCapturer ?: return
+        val w = activeCaptureWidth
+        val h = activeCaptureHeight
+        val fps = activeCaptureFps
+        Log.w(TAG, "Local camera frames stalled; restarting camera capture (${w}x${h}@${fps})")
+        runOnCamera {
+            if (released || !videoEnabledState) return@runOnCamera
+            runCatching { cap.stopCapture() }
+            runCatching {
+                cap.startCapture(w, h, fps)
+                isCameraCapturing = true
+                lastLocalFrameAtMs = System.currentTimeMillis()
+            }.onFailure { err ->
+                Log.w(TAG, "Camera stall restart failed", err)
+            }
+        }
     }
 
     /**
@@ -634,6 +678,7 @@ class WebRtcCallManager(
         released = true
         synchronized(sinkLock) {
             localSinks.forEach { sink -> runCatching { localVideoTrack?.removeSink(sink) } }
+            runCatching { localVideoTrack?.removeSink(localFrameMonitorSink) }
             remoteSinks.forEach { sink -> runCatching { remoteVideoTrack?.removeSink(sink) } }
             runCatching { remoteVideoTrack?.removeSink(remoteFrameMonitorSink) }
             localSinks.clear()
@@ -885,6 +930,13 @@ class WebRtcCallManager(
             .setUseHardwareNoiseSuppressor(
                 JavaAudioDeviceModule.isBuiltInNoiseSuppressorSupported()
             )
+            .setSamplesReadyCallback { audioSamples ->
+                onAudioSamplesReady?.invoke(
+                    audioSamples.sampleRate,
+                    audioSamples.channelCount,
+                    audioSamples.data
+                )
+            }
             .createAudioDeviceModule()
         audioDeviceModule = adm
 
@@ -893,12 +945,14 @@ class WebRtcCallManager(
 
         val eglCtx = eglBase?.eglBaseContext
         if (isVideoCall && eglCtx != null) {
-            // Hardware-first codecs (zero-copy GPU MediaCodec H.264/VP8/VP9) with automatic SW fallback
+            // Hardware-first codecs (zero-copy GPU MediaCodec Constrained Baseline H.264 + VP8/VP9)
+            // with automatic SW fallback. enableH264HighProfile=false avoids Android MediaCodec
+            // 1-frame freeze bugs on MediaTek/Exynos/Qualcomm chipsets.
             builder.setVideoEncoderFactory(
                 DefaultVideoEncoderFactory(
                     eglCtx,
                     /* enableIntelVp8Encoder = */ true,
-                    /* enableH264HighProfile = */ true
+                    /* enableH264HighProfile = */ false
                 )
             )
             builder.setVideoDecoderFactory(DefaultVideoDecoderFactory(eglCtx))
@@ -976,10 +1030,12 @@ class WebRtcCallManager(
         }
         synchronized(sinkLock) {
             localVideoTrack = vTrack
+            runCatching { vTrack.addSink(localFrameMonitorSink) }
             localSinks.forEach { sink -> runCatching { vTrack.addSink(sink) } }
         }
         surfaceTextureHelper = helper
         videoSource = vSource
+        lastLocalFrameAtMs = System.currentTimeMillis()
         _hasLocalVideo.value = true
     }
 
@@ -1045,7 +1101,8 @@ class WebRtcCallManager(
             }
             params.encodings?.forEach { encoding ->
                 encoding.maxBitrateBps = res.maxBitrateBps
-                encoding.minBitrateBps = res.minBitrateBps
+                // Keep minBitrateBps low (60 kbps) so congested cellular links scale smoothly instead of stalling
+                encoding.minBitrateBps = minOf(res.minBitrateBps, 60_000)
                 encoding.maxFramerate = res.captureFps
             }
             sender.parameters = params
@@ -1212,18 +1269,35 @@ class WebRtcCallManager(
     private fun buildCameraEventsHandler() = object : CameraVideoCapturer.CameraEventsHandler {
         override fun onCameraError(errorDescription: String?) {
             Log.w(TAG, "Camera error: $errorDescription")
+            if (!released && videoEnabledState && cameraFreezeRecoveryCount < 3) {
+                cameraFreezeRecoveryCount++
+                recoverCameraIfStalled()
+            }
         }
 
         override fun onCameraDisconnected() {
             Log.w(TAG, "Camera disconnected")
+            isCameraCapturing = false
+            if (!released && videoEnabledState && cameraFreezeRecoveryCount < 3) {
+                cameraFreezeRecoveryCount++
+                recoverCameraIfStalled()
+            }
         }
 
         override fun onCameraFreezed(errorDescription: String?) {
             Log.w(TAG, "Camera freeze reported: $errorDescription")
+            if (!released && videoEnabledState && cameraFreezeRecoveryCount < 3) {
+                cameraFreezeRecoveryCount++
+                lastLocalFrameAtMs = 0L
+                recoverCameraIfStalled()
+            }
         }
 
         override fun onCameraOpening(cameraName: String?) = Unit
-        override fun onFirstFrameAvailable() = Unit
+        override fun onFirstFrameAvailable() {
+            lastLocalFrameAtMs = System.currentTimeMillis()
+            cameraFreezeRecoveryCount = 0
+        }
         override fun onCameraClosed() = Unit
     }
 

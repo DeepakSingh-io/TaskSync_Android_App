@@ -193,6 +193,7 @@ fun EncryptedChatScreen(
     onReactToMessage: (String, String) -> Unit = { _, _ -> },
     onForwardMessages: (List<DecryptedChatMessage>, List<FriendRecord>) -> Unit = { _, _ -> },
     onSendMediaAttachment: (ChatMessageType, Uri, String) -> Unit,
+    onCancelMediaUpload: (String) -> Unit = {},
     onSendVoiceNote: (PreparedMediaPayload) -> Unit,
     onDecryptAttachmentFile: suspend (DecryptedChatMessage) -> Result<File>,
     onUpdatePassphrase: (String) -> Unit,
@@ -730,23 +731,6 @@ fun EncryptedChatScreen(
             }
         }
 
-        if (chatState.sendingProgressText != null) {
-            Surface(
-                color = MaterialTheme.colorScheme.primaryContainer,
-                contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
-                ) {
-                    CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
-                    Text(text = chatState.sendingProgressText, style = MaterialTheme.typography.bodySmall)
-                }
-            }
-        }
-
         // Scrollable Messages Canvas + Typing Composer sharing one continuous Chat Background
         val chatSettings = com.example.settings.LocalAppSettings.current
         val isDarkBg = MaterialTheme.colorScheme.background.red < 0.3f
@@ -769,6 +753,10 @@ fun EncryptedChatScreen(
             if (chatState.isLoadingKey) {
                 CircularProgressIndicator(modifier = Modifier.align(Alignment.Center))
             } else {
+                val pendingUploadsReversed = remember(chatState.pendingUploads) {
+                    chatState.pendingUploads.asReversed()
+                }
+                val isChatCompletelyEmpty = reversedMessages.isEmpty() && pendingUploadsReversed.isEmpty()
                 LazyColumn(
                     state = listState,
                     reverseLayout = true,
@@ -778,23 +766,17 @@ fun EncryptedChatScreen(
                     ),
                     modifier = Modifier.fillMaxSize()
                 ) {
-                    if (reversedMessages.isEmpty()) {
-                        item(key = "chat_empty") {
-                            Box(
-                                contentAlignment = Alignment.Center,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(vertical = 40.dp)
-                            ) {
-                                Text(
-                                    text = "Say hello or share encrypted audio, video, or DOCX files with $displayedFriendName",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.padding(horizontal = 24.dp)
-                                )
-                            }
+                    // Pending outgoing media uploads with WhatsApp-style circular % progress & cancel icon
+                    if (pendingUploadsReversed.isNotEmpty()) {
+                        items(pendingUploadsReversed, key = { it.id }) { upload ->
+                            PendingMediaUploadBubble(
+                                upload = upload,
+                                onCancel = { onCancelMediaUpload(upload.id) }
+                            )
                         }
-                    } else {
+                    }
+
+                    if (reversedMessages.isNotEmpty()) {
                         items(reversedMessages, key = { it.id }) { msg ->
                             // Auto-decrypt inline images for instant thumbnail preview (preferring local backup)
                             LaunchedEffect(msg.id, msg.messageType, msg.deletedForEveryone, msg.localFilePath) {
@@ -904,29 +886,43 @@ fun EncryptedChatScreen(
                             contentAlignment = Alignment.Center,
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(vertical = 6.dp)
+                                .padding(vertical = 8.dp)
                         ) {
                             Surface(
-                                color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.7f),
-                                shape = RoundedCornerShape(12.dp),
-                                modifier = Modifier.widthIn(max = 320.dp)
+                                color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.78f),
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier.widthIn(max = 330.dp)
                             ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                                Column(
+                                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
                                 ) {
-                                    Icon(
-                                        imageVector = Icons.Filled.EnhancedEncryption,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                    Text(
-                                        text = "Messages, audio, video & documents are end-to-end encrypted.",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSecondaryContainer
-                                    )
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Filled.EnhancedEncryption,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Text(
+                                            text = "Messages, audio, video & documents are end-to-end encrypted.",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSecondaryContainer
+                                        )
+                                    }
+                                    if (isChatCompletelyEmpty) {
+                                        HorizontalDivider(
+                                            color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.14f)
+                                        )
+                                        Text(
+                                            text = "Say hello or share encrypted audio, video, or documents with $displayedFriendName",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.88f)
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -1159,7 +1155,6 @@ fun EncryptedChatScreen(
                     ) {
                         IconButton(
                             onClick = { showAttachDialog = !showAttachDialog },
-                            enabled = !chatState.isSending,
                             modifier = Modifier.testTag("chat_attach_button")
                         ) {
                             Icon(
@@ -1222,7 +1217,6 @@ fun EncryptedChatScreen(
                             }
                         }
                     },
-                    enabled = !chatState.isSending,
                     shape = CircleShape,
                     color = MaterialTheme.colorScheme.primary,
                     modifier = Modifier
@@ -1230,20 +1224,12 @@ fun EncryptedChatScreen(
                         .testTag(if (hasText) "chat_send_button" else "chat_mic_button")
                 ) {
                     Box(contentAlignment = Alignment.Center) {
-                        if (chatState.isSending) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(20.dp),
-                                strokeWidth = 2.dp,
-                                color = MaterialTheme.colorScheme.onPrimary
-                            )
-                        } else {
-                            Icon(
-                                imageVector = if (hasText) Icons.AutoMirrored.Filled.Send else Icons.Filled.Mic,
-                                contentDescription = if (hasText) "Send encrypted message" else "Record voice note",
-                                tint = MaterialTheme.colorScheme.onPrimary,
-                                modifier = Modifier.size(22.dp)
-                            )
-                        }
+                        Icon(
+                            imageVector = if (hasText) Icons.AutoMirrored.Filled.Send else Icons.Filled.Mic,
+                            contentDescription = if (hasText) "Send encrypted message" else "Record voice note",
+                            tint = MaterialTheme.colorScheme.onPrimary,
+                            modifier = Modifier.size(22.dp)
+                        )
                     }
                 }
             }
@@ -2395,19 +2381,41 @@ private fun WhatsAppMessageBubble(
                     bottomStart = bubbleCorner,
                     bottomEnd = bubbleCorner
                 )
-                val useGradient = message.isMine && !message.deletedForEveryone && bubbleStyle.useGradientOutgoing
+                val hasCaptionText = when (message.messageType) {
+                    ChatMessageType.IMAGE -> message.plaintext.isNotBlank() && message.plaintext != "Photo"
+                    ChatMessageType.VIDEO -> message.plaintext.isNotBlank() && message.plaintext != "Video"
+                    ChatMessageType.DOCUMENT -> message.plaintext.isNotBlank() && message.plaintext != message.attachmentName
+                    else -> false
+                }
+                val hasHeaderMeta = !message.deletedForEveryone &&
+                    (message.isForwarded || !message.replyToPreview.isNullOrBlank())
+                val isBorderlessVisualMedia = !message.deletedForEveryone &&
+                    (message.messageType == ChatMessageType.IMAGE || message.messageType == ChatMessageType.VIDEO)
+                val isPureEdgeToEdgeMedia = isBorderlessVisualMedia && !hasCaptionText && !hasHeaderMeta
+                val isBorderlessDocument = !message.deletedForEveryone &&
+                    message.messageType == ChatMessageType.DOCUMENT
+                val useGradient = message.isMine &&
+                    !message.deletedForEveryone &&
+                    !isBorderlessVisualMedia &&
+                    !isBorderlessDocument &&
+                    bubbleStyle.useGradientOutgoing
                 Surface(
-                    color = if (useGradient) Color.Transparent else bubbleColor,
-                    contentColor = contentColor,
-                    shadowElevation = if (useGradient) 0.dp else 0.5.dp,
-                    border = if (isSelected) {
-                        BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary)
-                    } else if (message.isMine && !message.deletedForEveryone) {
-                        if (bubbleStyle.outlinedOutgoing) BorderStroke(1.2.dp, MaterialTheme.colorScheme.primary) else null
-                    } else {
-                        BorderStroke(if (bubbleStyle.outlinedOutgoing) 1.dp else 0.5.dp, MaterialTheme.colorScheme.outlineVariant)
+                    color = when {
+                        isPureEdgeToEdgeMedia -> Color.Transparent
+                        useGradient -> Color.Transparent
+                        else -> bubbleColor
                     },
-                    shape = bubbleShape,
+                    contentColor = contentColor,
+                    shadowElevation = if (useGradient || isPureEdgeToEdgeMedia) 0.dp else 0.5.dp,
+                    border = when {
+                        isSelected -> BorderStroke(1.8.dp, MaterialTheme.colorScheme.primary)
+                        isBorderlessVisualMedia || isBorderlessDocument -> null
+                        message.isMine && !message.deletedForEveryone ->
+                            if (bubbleStyle.outlinedOutgoing) BorderStroke(1.2.dp, MaterialTheme.colorScheme.primary) else null
+                        else ->
+                            BorderStroke(if (bubbleStyle.outlinedOutgoing) 1.dp else 0.5.dp, MaterialTheme.colorScheme.outlineVariant)
+                    },
+                    shape = if (isPureEdgeToEdgeMedia) RoundedCornerShape(14.dp) else bubbleShape,
                     modifier = Modifier
                         .widthIn(min = 96.dp, max = 304.dp)
                         .then(
@@ -2432,7 +2440,12 @@ private fun WhatsAppMessageBubble(
                             }
                         )
                 ) {
-                    Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+                    val outerPadding = when {
+                        isBorderlessVisualMedia -> PaddingValues(0.dp)
+                        isBorderlessDocument -> PaddingValues(horizontal = 10.dp, vertical = 8.dp)
+                        else -> PaddingValues(horizontal = 12.dp, vertical = 8.dp)
+                    }
+                    Column(modifier = Modifier.padding(outerPadding)) {
                         if (!message.deletedForEveryone && message.isForwarded) {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
@@ -2538,11 +2551,11 @@ private fun WhatsAppMessageBubble(
                             Box(
                                 contentAlignment = Alignment.Center,
                                 modifier = Modifier
-                                    .widthIn(min = 140.dp, max = 264.dp)
-                                    .heightIn(min = 110.dp, max = 340.dp)
+                                    .widthIn(min = 140.dp, max = 280.dp)
+                                    .heightIn(min = 110.dp, max = 360.dp)
                                     .aspectRatio(resolvedRatio)
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .background(Color.Black.copy(alpha = 0.14f))
+                                    .clip(if (hasCaptionText) RoundedCornerShape(topStart = 14.dp, topEnd = 14.dp) else RoundedCornerShape(14.dp))
+                                    .background(Color.Black.copy(alpha = 0.08f))
                                     .clickable {
                                         if (decryptedFile != null) onOpenImage(decryptedFile)
                                     }
@@ -2563,10 +2576,52 @@ private fun WhatsAppMessageBubble(
                                         Icon(Icons.Filled.Image, contentDescription = null, modifier = Modifier.size(34.dp))
                                     }
                                 }
+                                if (isPureEdgeToEdgeMedia) {
+                                    Surface(
+                                        color = Color.Black.copy(alpha = 0.52f),
+                                        shape = RoundedCornerShape(10.dp),
+                                        modifier = Modifier
+                                            .align(Alignment.BottomEnd)
+                                            .padding(7.dp)
+                                    ) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                        ) {
+                                            Text(
+                                                text = timeText,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = Color.White
+                                            )
+                                            if (message.isMine) {
+                                                Spacer(modifier = Modifier.width(3.dp))
+                                                val tickIcon = when (message.deliveryStatus) {
+                                                    MessageDeliveryStatus.DELIVERED,
+                                                    MessageDeliveryStatus.READ -> Icons.Filled.DoneAll
+                                                    else -> Icons.Filled.Done
+                                                }
+                                                val tickTint = if (message.deliveryStatus == MessageDeliveryStatus.READ) {
+                                                    Color(0xFF38BDF8)
+                                                } else {
+                                                    Color.White
+                                                }
+                                                Icon(
+                                                    imageVector = tickIcon,
+                                                    contentDescription = null,
+                                                    tint = tickTint,
+                                                    modifier = Modifier.size(14.dp)
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
                             }
-                            if (message.plaintext.isNotBlank() && message.plaintext != "Photo") {
-                                Spacer(modifier = Modifier.height(6.dp))
-                                Text(text = message.plaintext, style = MaterialTheme.typography.bodyMedium)
+                            if (hasCaptionText) {
+                                Text(
+                                    text = message.plaintext,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    modifier = Modifier.padding(start = 10.dp, end = 10.dp, top = 6.dp)
+                                )
                             }
                         }
 
@@ -2589,10 +2644,10 @@ private fun WhatsAppMessageBubble(
                                 Box(
                                     contentAlignment = Alignment.Center,
                                     modifier = Modifier
-                                        .widthIn(min = 160.dp, max = 264.dp)
-                                        .heightIn(min = 120.dp, max = 320.dp)
+                                        .widthIn(min = 160.dp, max = 280.dp)
+                                        .heightIn(min = 120.dp, max = 340.dp)
                                         .aspectRatio(videoRatio)
-                                        .clip(RoundedCornerShape(12.dp))
+                                        .clip(if (hasCaptionText) RoundedCornerShape(topStart = 14.dp, topEnd = 14.dp) else RoundedCornerShape(14.dp))
                                         .background(Color.Black)
                                         .clickable(onClick = onPlayVideo)
                                 ) {
@@ -2626,11 +2681,11 @@ private fun WhatsAppMessageBubble(
                                     }
                                     if (message.attachmentDurationSec > 0 || message.attachmentSizeBytes > 0L) {
                                         Surface(
-                                            color = Color.Black.copy(alpha = 0.65f),
+                                            color = Color.Black.copy(alpha = 0.60f),
                                             shape = RoundedCornerShape(8.dp),
                                             modifier = Modifier
                                                 .align(Alignment.BottomStart)
-                                                .padding(8.dp)
+                                                .padding(7.dp)
                                         ) {
                                             Text(
                                                 text = buildString {
@@ -2648,14 +2703,52 @@ private fun WhatsAppMessageBubble(
                                             )
                                         }
                                     }
+                                    if (isPureEdgeToEdgeMedia) {
+                                        Surface(
+                                            color = Color.Black.copy(alpha = 0.55f),
+                                            shape = RoundedCornerShape(10.dp),
+                                            modifier = Modifier
+                                                .align(Alignment.BottomEnd)
+                                                .padding(7.dp)
+                                        ) {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                            ) {
+                                                Text(
+                                                    text = timeText,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = Color.White
+                                                )
+                                                if (message.isMine) {
+                                                    Spacer(modifier = Modifier.width(3.dp))
+                                                    val tickIcon = when (message.deliveryStatus) {
+                                                        MessageDeliveryStatus.DELIVERED,
+                                                        MessageDeliveryStatus.READ -> Icons.Filled.DoneAll
+                                                        else -> Icons.Filled.Done
+                                                    }
+                                                    val tickTint = if (message.deliveryStatus == MessageDeliveryStatus.READ) {
+                                                        Color(0xFF38BDF8)
+                                                    } else {
+                                                        Color.White
+                                                    }
+                                                    Icon(
+                                                        imageVector = tickIcon,
+                                                        contentDescription = null,
+                                                        tint = tickTint,
+                                                        modifier = Modifier.size(14.dp)
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
                                 }
                             } else {
-                                Surface(
-                                    color = Color.Black.copy(alpha = 0.78f),
-                                    shape = RoundedCornerShape(12.dp),
+                                Box(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .clip(RoundedCornerShape(12.dp))
+                                        .clip(RoundedCornerShape(14.dp))
+                                        .background(Color.Black.copy(alpha = 0.78f))
                                         .clickable(onClick = onPlayVideo)
                                 ) {
                                     Row(
@@ -2686,7 +2779,7 @@ private fun WhatsAppMessageBubble(
                                         }
                                         Column(modifier = Modifier.weight(1f)) {
                                             Text(
-                                                text = message.attachmentName ?: "Encrypted Video",
+                                                text = message.attachmentName ?: "Video",
                                                 style = MaterialTheme.typography.labelLarge,
                                                 color = Color.White,
                                                 maxLines = 1,
@@ -2694,7 +2787,7 @@ private fun WhatsAppMessageBubble(
                                             )
                                             Text(
                                                 text = buildString {
-                                                    append("Tap to decrypt & play")
+                                                    append("Tap to play")
                                                     if (message.attachmentDurationSec > 0) {
                                                         append(" • ${MediaAttachmentHelper.formatSeconds(message.attachmentDurationSec)}")
                                                     }
@@ -2709,65 +2802,64 @@ private fun WhatsAppMessageBubble(
                                     }
                                 }
                             }
-                            if (message.plaintext.isNotBlank() && message.plaintext != "Video") {
-                                Spacer(modifier = Modifier.height(6.dp))
-                                Text(text = message.plaintext, style = MaterialTheme.typography.bodyMedium)
+                            if (hasCaptionText) {
+                                Text(
+                                    text = message.plaintext,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    modifier = Modifier.padding(start = 10.dp, end = 10.dp, top = 6.dp)
+                                )
                             }
                         }
 
                         ChatMessageType.AUDIO -> {
-                            Surface(
-                                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.55f),
-                                shape = RoundedCornerShape(12.dp),
-                                modifier = Modifier.fillMaxWidth()
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 2.dp)
                             ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                    modifier = Modifier.padding(10.dp)
+                                IconButton(
+                                    onClick = onToggleAudio,
+                                    modifier = Modifier
+                                        .size(40.dp)
+                                        .clip(CircleShape)
+                                        .background(MaterialTheme.colorScheme.primary)
                                 ) {
-                                    IconButton(
-                                        onClick = onToggleAudio,
-                                        modifier = Modifier
-                                            .size(40.dp)
-                                            .clip(CircleShape)
-                                            .background(MaterialTheme.colorScheme.primary)
-                                    ) {
-                                        if (isLoadingAttachment) {
-                                            CircularProgressIndicator(
-                                                color = MaterialTheme.colorScheme.onPrimary,
-                                                modifier = Modifier.size(18.dp),
-                                                strokeWidth = 2.dp
-                                            )
-                                        } else {
-                                            Icon(
-                                                imageVector = if (isPlayingAudio) Icons.Filled.Pause else Icons.Filled.PlayArrow,
-                                                contentDescription = if (isPlayingAudio) "Pause audio" else "Play audio",
-                                                tint = MaterialTheme.colorScheme.onPrimary
-                                            )
-                                        }
-                                    }
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            text = message.attachmentName ?: "Audio clip",
-                                            style = MaterialTheme.typography.labelLarge,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
+                                    if (isLoadingAttachment) {
+                                        CircularProgressIndicator(
+                                            color = MaterialTheme.colorScheme.onPrimary,
+                                            modifier = Modifier.size(18.dp),
+                                            strokeWidth = 2.dp
                                         )
-                                        Text(
-                                            text = buildString {
-                                                append(if (isPlayingAudio) "Playing…" else "Encrypted audio")
-                                                if (message.attachmentDurationSec > 0) {
-                                                    append(" • ${MediaAttachmentHelper.formatSeconds(message.attachmentDurationSec)}")
-                                                }
-                                                if (message.attachmentSizeBytes > 0L) {
-                                                    append(" • ${MediaAttachmentHelper.formatByteSize(message.attachmentSizeBytes)}")
-                                                }
-                                            },
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = contentColor.copy(alpha = 0.72f)
+                                    } else {
+                                        Icon(
+                                            imageVector = if (isPlayingAudio) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                                            contentDescription = if (isPlayingAudio) "Pause audio" else "Play audio",
+                                            tint = MaterialTheme.colorScheme.onPrimary
                                         )
                                     }
+                                }
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = message.attachmentName ?: "Audio clip",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = buildString {
+                                            append(if (isPlayingAudio) "Playing…" else "Voice note")
+                                            if (message.attachmentDurationSec > 0) {
+                                                append(" • ${MediaAttachmentHelper.formatSeconds(message.attachmentDurationSec)}")
+                                            }
+                                            if (message.attachmentSizeBytes > 0L) {
+                                                append(" • ${MediaAttachmentHelper.formatByteSize(message.attachmentSizeBytes)}")
+                                            }
+                                        },
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = contentColor.copy(alpha = 0.72f)
+                                    )
                                 }
                             }
                             if (message.plaintext.isNotBlank() && message.plaintext != "Audio") {
@@ -2777,75 +2869,60 @@ private fun WhatsAppMessageBubble(
                         }
 
                         ChatMessageType.DOCUMENT -> {
-                            Surface(
-                                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.65f),
-                                shape = RoundedCornerShape(12.dp),
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Column(modifier = Modifier.padding(10.dp)) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            Column(modifier = Modifier.fillMaxWidth()) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .clickable(onClick = onOpenDocument)
+                                        .padding(vertical = 2.dp)
+                                ) {
+                                    Box(
+                                        contentAlignment = Alignment.Center,
+                                        modifier = Modifier
+                                            .size(40.dp)
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.16f))
                                     ) {
-                                        Box(
-                                            contentAlignment = Alignment.Center,
-                                            modifier = Modifier
-                                                .size(38.dp)
-                                                .clip(RoundedCornerShape(10.dp))
-                                                .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.16f))
-                                        ) {
-                                            if (isLoadingAttachment) {
-                                                CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
-                                            } else {
-                                                Icon(
-                                                    imageVector = Icons.Filled.Description,
-                                                    contentDescription = null,
-                                                    tint = MaterialTheme.colorScheme.primary
-                                                )
-                                            }
-                                        }
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            Text(
-                                                text = message.attachmentName ?: "Document",
-                                                style = MaterialTheme.typography.labelLarge,
-                                                maxLines = 2,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                            Text(
-                                                text = MediaAttachmentHelper.formatByteSize(message.attachmentSizeBytes),
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = contentColor.copy(alpha = 0.7f)
+                                        if (isLoadingAttachment) {
+                                            CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                                        } else {
+                                            Icon(
+                                                imageVector = Icons.Filled.Description,
+                                                contentDescription = null,
+                                                tint = MaterialTheme.colorScheme.primary
                                             )
                                         }
                                     }
-                                    Spacer(modifier = Modifier.height(8.dp))
-                                    HorizontalDivider(color = contentColor.copy(alpha = 0.12f))
-                                    Row(
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                        modifier = Modifier.padding(top = 6.dp)
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = message.attachmentName ?: "Document",
+                                            style = MaterialTheme.typography.labelLarge,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = MediaAttachmentHelper.formatByteSize(message.attachmentSizeBytes),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = contentColor.copy(alpha = 0.7f)
+                                        )
+                                    }
+                                    IconButton(
+                                        onClick = onSaveDocument,
+                                        modifier = Modifier.size(36.dp)
                                     ) {
-                                        OutlinedButton(
-                                            onClick = onOpenDocument,
-                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                                            modifier = Modifier.weight(1f)
-                                        ) {
-                                            Icon(Icons.Filled.OpenInNew, contentDescription = null, modifier = Modifier.size(14.dp))
-                                            Spacer(modifier = Modifier.width(4.dp))
-                                            Text("Open", style = MaterialTheme.typography.labelSmall)
-                                        }
-                                        OutlinedButton(
-                                            onClick = onSaveDocument,
-                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                                            modifier = Modifier.weight(1f)
-                                        ) {
-                                            Icon(Icons.Filled.Download, contentDescription = null, modifier = Modifier.size(14.dp))
-                                            Spacer(modifier = Modifier.width(4.dp))
-                                            Text("Save", style = MaterialTheme.typography.labelSmall)
-                                        }
+                                        Icon(
+                                            imageVector = Icons.Filled.Download,
+                                            contentDescription = "Save document",
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(20.dp)
+                                        )
                                     }
                                 }
                             }
-                            if (message.plaintext.isNotBlank() && message.plaintext != message.attachmentName) {
+                            if (hasCaptionText) {
                                 Spacer(modifier = Modifier.height(6.dp))
                                 Text(text = message.plaintext, style = MaterialTheme.typography.bodyMedium)
                             }
@@ -2860,50 +2937,60 @@ private fun WhatsAppMessageBubble(
                     }
                 }
 
-                Spacer(modifier = Modifier.height(3.dp))
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.End,
-                    modifier = Modifier.align(Alignment.End)
-                ) {
-                    if (!message.deletedForEveryone && message.encryptionMode == ChatCryptoManager.MODE_PASSPHRASE) {
-                        Icon(
-                            imageVector = Icons.Filled.Key,
-                            contentDescription = null,
-                            tint = contentColor.copy(alpha = 0.65f),
-                            modifier = Modifier.size(11.dp)
+                if (!isPureEdgeToEdgeMedia) {
+                    Spacer(modifier = Modifier.height(3.dp))
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.End,
+                        modifier = Modifier
+                            .align(Alignment.End)
+                            .then(
+                                if (isBorderlessVisualMedia) {
+                                    Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                                } else {
+                                    Modifier
+                                }
+                            )
+                    ) {
+                        if (!message.deletedForEveryone && message.encryptionMode == ChatCryptoManager.MODE_PASSPHRASE) {
+                            Icon(
+                                imageVector = Icons.Filled.Key,
+                                contentDescription = null,
+                                tint = contentColor.copy(alpha = 0.65f),
+                                modifier = Modifier.size(11.dp)
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                        }
+                        Text(
+                            text = timeText,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = contentColor.copy(alpha = 0.68f)
                         )
-                        Spacer(modifier = Modifier.width(4.dp))
-                    }
-                    Text(
-                        text = timeText,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = contentColor.copy(alpha = 0.68f)
-                    )
-                    if (message.isMine && !message.deletedForEveryone) {
-                        Spacer(modifier = Modifier.width(4.dp))
-                        val tickIcon = when (message.deliveryStatus) {
-                            MessageDeliveryStatus.DELIVERED,
-                            MessageDeliveryStatus.READ -> Icons.Filled.DoneAll
-                            MessageDeliveryStatus.SENDING,
-                            MessageDeliveryStatus.SENT -> Icons.Filled.Done
+                        if (message.isMine && !message.deletedForEveryone) {
+                            Spacer(modifier = Modifier.width(4.dp))
+                            val tickIcon = when (message.deliveryStatus) {
+                                MessageDeliveryStatus.DELIVERED,
+                                MessageDeliveryStatus.READ -> Icons.Filled.DoneAll
+                                MessageDeliveryStatus.SENDING,
+                                MessageDeliveryStatus.SENT -> Icons.Filled.Done
+                            }
+                            val tickTint = when (message.deliveryStatus) {
+                                MessageDeliveryStatus.READ -> Color(0xFF38BDF8)
+                                else -> contentColor.copy(alpha = 0.68f)
+                            }
+                            val tickDesc = when (message.deliveryStatus) {
+                                MessageDeliveryStatus.READ -> "Read"
+                                MessageDeliveryStatus.DELIVERED -> "Delivered"
+                                MessageDeliveryStatus.SENT -> "Sent"
+                                MessageDeliveryStatus.SENDING -> "Sending"
+                            }
+                            Icon(
+                                imageVector = tickIcon,
+                                contentDescription = tickDesc,
+                                tint = tickTint,
+                                modifier = Modifier.size(15.dp)
+                            )
                         }
-                        val tickTint = when (message.deliveryStatus) {
-                            MessageDeliveryStatus.READ -> Color(0xFF38BDF8)
-                            else -> contentColor.copy(alpha = 0.68f)
-                        }
-                        val tickDesc = when (message.deliveryStatus) {
-                            MessageDeliveryStatus.READ -> "Read"
-                            MessageDeliveryStatus.DELIVERED -> "Delivered"
-                            MessageDeliveryStatus.SENT -> "Sent"
-                            MessageDeliveryStatus.SENDING -> "Sending"
-                        }
-                        Icon(
-                            imageVector = tickIcon,
-                            contentDescription = tickDesc,
-                            tint = tickTint,
-                            modifier = Modifier.size(15.dp)
-                        )
                     }
                 }
             }
@@ -2966,6 +3053,212 @@ private fun WhatsAppMessageBubble(
                                 }
                             }
                         }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * WhatsApp-style outgoing borderless media bubble shown while encrypting & uploading media.
+ * Displays a circular upload progress ring with exact percentage and a centered Cancel (X) button.
+ */
+@Composable
+private fun PendingMediaUploadBubble(
+    upload: PendingMediaUpload,
+    onCancel: () -> Unit
+) {
+    val context = LocalContext.current
+    val pct = upload.progressPercent.coerceIn(0, 100)
+    val animatedProgress by animateFloatAsState(
+        targetValue = pct / 100f,
+        animationSpec = tween(durationMillis = 220),
+        label = "media_upload_progress"
+    )
+    val timeText = remember(upload.timestampMillis) {
+        SimpleDateFormat("h:mm a", Locale.getDefault()).format(Date(upload.timestampMillis))
+    }
+
+    Row(
+        horizontalArrangement = Arrangement.End,
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 4.dp, vertical = 2.dp)
+            .testTag("pending_upload_${upload.id}")
+    ) {
+        when (upload.messageType) {
+            ChatMessageType.IMAGE, ChatMessageType.VIDEO -> {
+                val videoThumb by produceState<Bitmap?>(
+                    initialValue = null,
+                    key1 = upload.localUri,
+                    key2 = upload.messageType
+                ) {
+                    value = if (upload.messageType == ChatMessageType.VIDEO && upload.localUri != null) {
+                        withContext(Dispatchers.IO) {
+                            runCatching {
+                                val mmr = MediaMetadataRetriever()
+                                try {
+                                    mmr.setDataSource(context, upload.localUri)
+                                    mmr.getFrameAtTime(0L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                                } finally {
+                                    runCatching { mmr.release() }
+                                }
+                            }.getOrNull()
+                        }
+                    } else {
+                        null
+                    }
+                }
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .widthIn(min = 180.dp, max = 264.dp)
+                        .heightIn(min = 150.dp, max = 280.dp)
+                        .aspectRatio(4f / 3f)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(Color.Black.copy(alpha = 0.78f))
+                ) {
+                    if (upload.messageType == ChatMessageType.IMAGE && upload.localUri != null) {
+                        AsyncImage(
+                            model = upload.localUri,
+                            contentDescription = upload.fileName,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    } else if (videoThumb != null) {
+                        Image(
+                            bitmap = videoThumb!!.asImageBitmap(),
+                            contentDescription = upload.fileName,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    }
+                    // Subtle dim overlay so circular progress + cancel icon are crystal clear
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(Color.Black.copy(alpha = 0.34f))
+                    )
+                    // WhatsApp-style circular progress ring + Cancel (X) + percentage
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .size(56.dp)
+                                .clip(CircleShape)
+                                .background(Color.Black.copy(alpha = 0.64f))
+                                .clickable(onClick = onCancel)
+                                .testTag("cancel_upload_${upload.id}")
+                        ) {
+                            CircularProgressIndicator(
+                                progress = { animatedProgress },
+                                color = Color.White,
+                                trackColor = Color.White.copy(alpha = 0.25f),
+                                strokeWidth = 3.dp,
+                                modifier = Modifier.size(50.dp)
+                            )
+                            Icon(
+                                imageVector = Icons.Filled.Close,
+                                contentDescription = "Cancel upload",
+                                tint = Color.White,
+                                modifier = Modifier.size(22.dp)
+                            )
+                        }
+                        Surface(
+                            color = Color.Black.copy(alpha = 0.62f),
+                            shape = RoundedCornerShape(999.dp)
+                        ) {
+                            Text(
+                                text = "$pct%",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = Color.White,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                            )
+                        }
+                    }
+                    Surface(
+                        color = Color.Black.copy(alpha = 0.52f),
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .padding(7.dp)
+                    ) {
+                        Text(
+                            text = timeText,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Color.White,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                        )
+                    }
+                }
+            }
+
+            else -> {
+                // Document or Audio pending upload bubble (borderless, circular progress + % + Cancel X)
+                Surface(
+                    color = MaterialTheme.colorScheme.primaryContainer,
+                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.widthIn(min = 210.dp, max = 290.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
+                    ) {
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .size(48.dp)
+                                .clip(CircleShape)
+                                .background(Color.Black.copy(alpha = 0.55f))
+                                .clickable(onClick = onCancel)
+                                .testTag("cancel_upload_${upload.id}")
+                        ) {
+                            CircularProgressIndicator(
+                                progress = { animatedProgress },
+                                color = Color.White,
+                                trackColor = Color.White.copy(alpha = 0.25f),
+                                strokeWidth = 3.dp,
+                                modifier = Modifier.size(44.dp)
+                            )
+                            Icon(
+                                imageVector = Icons.Filled.Close,
+                                contentDescription = "Cancel upload",
+                                tint = Color.White,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = upload.fileName.ifBlank {
+                                    if (upload.messageType == ChatMessageType.AUDIO) "Voice note" else "Document"
+                                },
+                                style = MaterialTheme.typography.labelLarge,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = buildString {
+                                    append("$pct%")
+                                    if (upload.sizeBytes > 0L) {
+                                        append(" • ${MediaAttachmentHelper.formatByteSize(upload.sizeBytes)}")
+                                    }
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.78f)
+                            )
+                        }
+                        Text(
+                            text = timeText,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.68f)
+                        )
                     }
                 }
             }

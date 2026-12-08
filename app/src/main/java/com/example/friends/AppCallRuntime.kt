@@ -64,7 +64,7 @@ object AppCallRuntime {
     private val previouslyRingingIncomingIds = LinkedHashMap<String, CallSession>()
 
     @Volatile
-    private var preferredResolutionProvider: () -> CallVideoResolution = { CallVideoResolution.AUTO }
+    private var preferredResolutionProvider: () -> CallVideoResolution = { CallVideoResolution.MEDIUM }
     @Volatile
     private var onFeedbackCallback: ((String) -> Unit)? = null
 
@@ -348,6 +348,7 @@ object AppCallRuntime {
     fun toggleCamera() = controller?.toggleCamera()
     fun switchCamera() = controller?.switchCamera()
     fun toggleNoiseCancellation() = controller?.toggleNoiseCancellation()
+    fun toggleCallRecording() = controller?.toggleCallRecording()
     fun updateVideoResolution(res: CallVideoResolution) = controller?.updateVideoResolution(res)
 
     @Synchronized

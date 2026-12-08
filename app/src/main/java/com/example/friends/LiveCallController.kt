@@ -49,7 +49,9 @@ data class LiveCallUiState(
     val webRtcStarted: Boolean = false,
     val hasAudioPermission: Boolean = false,
     val hasCameraPermission: Boolean = false,
-    val videoResolution: CallVideoResolution = CallVideoResolution.AUTO
+    val videoResolution: CallVideoResolution = CallVideoResolution.MEDIUM,
+    val isRecording: Boolean = false,
+    val recordingElapsedSeconds: Int = 0
 )
 
 /**
@@ -98,6 +100,10 @@ class LiveCallController(
     private var previousSpeakerOn: Boolean = false
     private var audioFocusRequest: AudioFocusRequest? = null
 
+    // In-call audio recording state
+    private val callRecorder = CallAudioRecorder(appContext, scope)
+    private var recordingTimerJob: Job? = null
+
     fun syncCallSession(session: CallSession?) {
         if (session == null) {
             if (activeSession != null || _webRtcManager.value != null) {
@@ -139,6 +145,9 @@ class LiveCallController(
                 isVideoCall = isVideo,
                 isCaller = isCaller,
                 initialVideoResolution = selectedRes,
+                onAudioSamplesReady = { rate, channels, data ->
+                    callRecorder.onAudioSamples(rate, channels, data)
+                },
                 onLocalOfferCreated = { sdp -> sendOffer(session.id, peerUid, sdp) },
                 onLocalAnswerCreated = { sdp -> sendAnswer(session.id, peerUid, sdp) },
                 onLocalIceCandidate = { cand, mid, idx -> sendIceCandidate(session.id, peerUid, cand, mid, idx) }
@@ -349,6 +358,9 @@ class LiveCallController(
                 when (state.connectionStatus) {
                     WebRtcConnectionStatus.CONNECTED -> {
                         stuckSeconds = 0
+                        if (state.isVideoCall && state.isCameraEnabled && state.hasCameraPermission && !manager.hasFreshLocalFrames(4_500L)) {
+                            manager.recoverCameraIfStalled()
+                        }
                     }
                     WebRtcConnectionStatus.RECONNECTING -> {
                         stuckSeconds++
@@ -466,6 +478,55 @@ class LiveCallController(
         onFeedback(if (next) "Background noise cancellation enabled" else "Background noise cancellation off")
     }
 
+    fun toggleCallRecording() {
+        val session = activeSession ?: return
+        if (session.statusEnum != CallStatus.ACTIVE) {
+            onFeedback("Call recording starts once the call connects")
+            return
+        }
+        if (!hasPermission(Manifest.permission.RECORD_AUDIO)) {
+            onFeedback("Microphone permission required for call recording")
+            return
+        }
+        if (callRecorder.isRecording) {
+            stopRecordingInternal(notifyUser = true)
+        } else {
+            val peerName = if (session.calleeUid == currentUserId) session.callerName else session.calleeName
+            if (callRecorder.start(peerName)) {
+                _uiState.update { it.copy(isRecording = true, recordingElapsedSeconds = 0) }
+                recordingTimerJob?.cancel()
+                recordingTimerJob = scope.launch {
+                    while (isActive && callRecorder.isRecording) {
+                        delay(1000L)
+                        _uiState.update { it.copy(recordingElapsedSeconds = it.recordingElapsedSeconds + 1) }
+                    }
+                }
+                onFeedback("Call recording started")
+            } else {
+                onFeedback("Couldn't start call recording")
+            }
+        }
+    }
+
+    private fun stopRecordingInternal(notifyUser: Boolean) {
+        recordingTimerJob?.cancel()
+        recordingTimerJob = null
+        val wasRecording = callRecorder.isRecording || _uiState.value.isRecording
+        _uiState.update { it.copy(isRecording = false, recordingElapsedSeconds = 0) }
+        if (!wasRecording) return
+        callRecorder.stopAndSave { savedPath ->
+            if (notifyUser) {
+                if (!savedPath.isNullOrBlank()) {
+                    onFeedback("Call recording saved to $savedPath")
+                } else {
+                    onFeedback("Call recording stopped")
+                }
+            } else if (!savedPath.isNullOrBlank()) {
+                onFeedback("Call recording saved to $savedPath")
+            }
+        }
+    }
+
     fun tearDownImmediately() {
         activeSession = null
         tearDownResourcesOnly()
@@ -473,6 +534,7 @@ class LiveCallController(
     }
 
     private fun tearDownResourcesOnly() {
+        stopRecordingInternal(notifyUser = false)
         stopRinging()
         OngoingCallService.stop(appContext)
         signalCollectorJob?.cancel()

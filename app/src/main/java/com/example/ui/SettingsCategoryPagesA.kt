@@ -4,7 +4,6 @@ import android.Manifest
 import android.app.Activity
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.media.RingtoneManager
 import android.net.Uri
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -700,33 +699,6 @@ internal fun SettingsNotificationsCategoryPage(
         hasPermission = granted || SocialNotificationHelper.hasNotificationPermission(context)
     }
 
-    val ringtonePickerLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.StartActivityForResult()
-    ) { result ->
-        if (result.resultCode == Activity.RESULT_OK) {
-            val uri: Uri? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                result.data?.getParcelableExtra(RingtoneManager.EXTRA_RINGTONE_PICKED_URI, Uri::class.java)
-            } else {
-                @Suppress("DEPRECATION")
-                result.data?.getParcelableExtra(RingtoneManager.EXTRA_RINGTONE_PICKED_URI)
-            }
-            val title = if (uri != null) {
-                runCatching { RingtoneManager.getRingtone(context, uri)?.getTitle(context) }
-                    .getOrNull()?.takeIf { it.isNotBlank() } ?: "Custom Tone"
-            } else {
-                "Silent"
-            }
-            onPreferencesChange(
-                preferences.copy(
-                    soundEnabled = uri != null,
-                    customSoundUri = uri?.toString(),
-                    customSoundTitle = title
-                )
-            )
-            onFeedback("Notification sound set to $title")
-        }
-    }
-
     LazyColumn(
         contentPadding = PaddingValues(bottom = 28.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
@@ -858,41 +830,19 @@ internal fun SettingsNotificationsCategoryPage(
             }
         }
 
-        // Notification Sounds — kept last in Notifications
+        // Notification Sounds — single built-in natural MediaChat tone
         item(key = "notif_sounds_last") {
             SettingsSectionCard(
                 title = "Notification Sounds"
             ) {
                 SettingsToggleItem(
                     icon = Icons.Filled.VolumeUp,
-                    title = "Notification Sounds",
+                    title = "Notification & Call Sounds",
+                    subtitle = "Play MediaChat's built-in natural tone for incoming calls and alerts",
                     checked = preferences.soundEnabled,
                     testTag = "notif_toggle_sound",
                     onCheckedChange = { onPreferencesChange(preferences.copy(soundEnabled = it)) }
                 )
-                OutlinedButton(
-                    onClick = {
-                        val intent = Intent(RingtoneManager.ACTION_RINGTONE_PICKER).apply {
-                            putExtra(RingtoneManager.EXTRA_RINGTONE_TYPE, RingtoneManager.TYPE_NOTIFICATION)
-                            putExtra(RingtoneManager.EXTRA_RINGTONE_SHOW_DEFAULT, true)
-                            putExtra(RingtoneManager.EXTRA_RINGTONE_SHOW_SILENT, true)
-                            preferences.customSoundUri?.let {
-                                putExtra(RingtoneManager.EXTRA_RINGTONE_EXISTING_URI, Uri.parse(it))
-                            }
-                        }
-                        AppLockGuard.beginExternalFlow()
-                        runCatching { ringtonePickerLauncher.launch(intent) }
-                            .onFailure { SocialNotificationHelper.openSystemNotificationSettings(context) }
-                    },
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("notif_pick_sound_button")
-                ) {
-                    Icon(Icons.Filled.MusicNote, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text("Choose Notification Sound")
-                }
             }
         }
     }

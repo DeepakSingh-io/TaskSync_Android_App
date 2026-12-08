@@ -1,0 +1,12 @@
+{
+  "name": "mediachat-push-functions",
+  "description": "Firebase Cloud Functions v2 FCM push dispatcher for MediaChat closed-app messages and calls",
+  "engines": {
+    "node": "20"
+  },
+  "main": "index.js",
+  "dependencies": {
+    "firebase-admin": "^13.0.1",
+    "firebase-functions": "^6.1.1"
+  }
+}

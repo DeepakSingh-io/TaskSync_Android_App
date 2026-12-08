@@ -9,13 +9,19 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -106,6 +112,7 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -114,16 +121,26 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
+import androidx.compose.ui.semantics.progressBarRangeInfo
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.setProgress
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -282,58 +299,273 @@ internal fun TaskSyncLauncherIconArtwork(
     }
 }
 
-/** Shared smooth continuous line-bar slider used in both Appearance (Font Size) and Accessibility (Text Scaling). */
+/**
+ * Ultra-smooth continuous text-scaling bar with zero-latency finger tracking,
+ * silky spring glides on tap/reset, subtle haptic ticks, fixed-width track anchors
+ * (so the bar never shifts under the finger), an isolated live preview, and
+ * single commit-on-release persistence to prevent whole-app layout jitter while dragging.
+ */
 @Composable
 private fun SmoothTextScaleLineBar(
     value: Float,
-    onValueChangeFinishedOrLive: (Float) -> Unit,
+    onCommitValue: (Float) -> Unit,
+    onLiveValueChange: (Float) -> Unit = {},
     onReset: () -> Unit,
     sliderTag: String,
     resetTag: String,
-    previewText: String
+    previewText: String = "Messages, chats, and menus will appear at this size."
 ) {
-    var localSliderValue by remember { mutableFloatStateOf(value.coerceIn(0.85f, 1.35f)) }
+    val minScale = 0.85f
+    val maxScale = 1.35f
+    val scaleSpan = maxScale - minScale
+    val defaultFraction = (1.0f - minScale) / scaleSpan
+    val haptics = LocalHapticFeedback.current
+    val latestOnCommitValue by rememberUpdatedState(onCommitValue)
+    val latestOnLiveValueChange by rememberUpdatedState(onLiveValueChange)
+
+    var isDragging by remember { mutableStateOf(false) }
+    var rawScale by remember { mutableFloatStateOf(value.coerceIn(minScale, maxScale)) }
+    var trackWidthPx by remember { mutableFloatStateOf(1f) }
+    var lastHapticBucket by remember { mutableIntStateOf(((value * 100f).roundToInt()) / 5) }
+
     LaunchedEffect(value) {
-        if (kotlin.math.abs(localSliderValue - value) > 0.015f) {
-            localSliderValue = value.coerceIn(0.85f, 1.35f)
+        if (!isDragging) {
+            rawScale = value.coerceIn(minScale, maxScale)
         }
     }
-    val smoothDisplayValue by animateFloatAsState(
-        targetValue = localSliderValue,
-        animationSpec = tween(durationMillis = 120),
-        label = "smooth_slider_display"
+
+    val targetFraction = ((rawScale - minScale) / scaleSpan).coerceIn(0f, 1f)
+    val animatedFraction by animateFloatAsState(
+        targetValue = targetFraction,
+        animationSpec = if (isDragging) {
+            snap()
+        } else {
+            spring(
+                dampingRatio = Spring.DampingRatioNoBouncy,
+                stiffness = Spring.StiffnessMediumLow
+            )
+        },
+        label = "smooth_text_scale_fraction"
     )
+    val thumbScale by animateFloatAsState(
+        targetValue = if (isDragging) 1.22f else 1f,
+        animationSpec = spring(
+            dampingRatio = Spring.DampingRatioMediumBouncy,
+            stiffness = Spring.StiffnessMedium
+        ),
+        label = "smooth_text_scale_thumb"
+    )
+    val haloAlpha by animateFloatAsState(
+        targetValue = if (isDragging) 0.24f else 0f,
+        animationSpec = tween(durationMillis = 140),
+        label = "smooth_text_scale_halo"
+    )
+
+    val displayScale = minScale + animatedFraction * scaleSpan
+    val displayPercent = (displayScale * 100f).roundToInt()
+    val committedScale = value.coerceIn(minScale, maxScale)
+    val relativePreviewMultiplier = (displayScale / committedScale).coerceIn(0.6f, 1.7f)
+
+    fun updateFromX(xPx: Float, commitImmediately: Boolean) {
+        val padPx = (trackWidthPx * 0.04f).coerceIn(18f, 36f)
+        val usableWidth = (trackWidthPx - padPx * 2f).coerceAtLeast(1f)
+        val frac = ((xPx - padPx) / usableWidth).coerceIn(0f, 1f)
+        val nextScale = (minScale + frac * scaleSpan).coerceIn(minScale, maxScale)
+        rawScale = nextScale
+        latestOnLiveValueChange(nextScale)
+
+        val pctInt = (nextScale * 100f).roundToInt()
+        val bucket = pctInt / 5
+        if (bucket != lastHapticBucket) {
+            lastHapticBucket = bucket
+            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+        }
+
+        if (commitImmediately) {
+            latestOnCommitValue(nextScale)
+        }
+    }
+
+    if (previewText.isNotBlank()) {
+        Surface(
+            shape = RoundedCornerShape(12.dp),
+            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Box(
+                contentAlignment = Alignment.CenterStart,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 56.dp)
+                    .padding(horizontal = 12.dp, vertical = 10.dp)
+            ) {
+                Text(
+                    text = previewText,
+                    fontSize = (14.5f * relativePreviewMultiplier).sp,
+                    lineHeight = (20f * relativePreviewMultiplier).sp,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+    }
+
+    val primaryColor = MaterialTheme.colorScheme.primary
+    val primaryContainerColor = MaterialTheme.colorScheme.primaryContainer
+    val inactiveTrackColor = MaterialTheme.colorScheme.surfaceVariant
+    val tickColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f)
+    val thumbInnerColor = MaterialTheme.colorScheme.onPrimary
+
     Row(
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
         modifier = Modifier.fillMaxWidth()
     ) {
-        Text(
-            text = "A",
-            style = MaterialTheme.typography.labelMedium,
-            fontWeight = FontWeight.SemiBold,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
-        Slider(
-            value = localSliderValue,
-            onValueChange = { next ->
-                val clamped = next.coerceIn(0.85f, 1.35f)
-                localSliderValue = clamped
-                onValueChangeFinishedOrLive(clamped)
-            },
-            valueRange = 0.85f..1.35f,
-            steps = 0,
+        // Fixed-width anchor boxes prevent the track bounds from shifting under the finger while scaling.
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier.width(24.dp)
+        ) {
+            Text(
+                text = "A",
+                fontSize = (13f / committedScale).sp,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+
+        Box(
             modifier = Modifier
                 .weight(1f)
+                .height(48.dp)
+                .onSizeChanged { size ->
+                    if (size.width > 0) trackWidthPx = size.width.toFloat()
+                }
+                .semantics {
+                    progressBarRangeInfo = ProgressBarRangeInfo(
+                        current = displayScale,
+                        range = minScale..maxScale
+                    )
+                    setProgress { targetValue ->
+                        val clamped = targetValue.coerceIn(minScale, maxScale)
+                        isDragging = false
+                        rawScale = clamped
+                        onLiveValueChange(clamped)
+                        onCommitValue(clamped)
+                        true
+                    }
+                }
+                .pointerInput(Unit) {
+                    detectTapGestures { offset ->
+                        isDragging = false
+                        updateFromX(offset.x, commitImmediately = true)
+                    }
+                }
+                .pointerInput(Unit) {
+                    detectHorizontalDragGestures(
+                        onDragStart = { startOffset ->
+                            isDragging = true
+                            updateFromX(startOffset.x, commitImmediately = false)
+                        },
+                        onHorizontalDrag = { change, _ ->
+                            change.consume()
+                            updateFromX(change.position.x, commitImmediately = false)
+                        },
+                        onDragEnd = {
+                            isDragging = false
+                            latestOnCommitValue(rawScale)
+                        },
+                        onDragCancel = {
+                            isDragging = false
+                            latestOnCommitValue(rawScale)
+                        }
+                    )
+                }
                 .testTag(sliderTag)
-        )
-        Text(
-            text = "A",
-            style = MaterialTheme.typography.titleLarge,
-            fontWeight = FontWeight.Bold,
-            color = MaterialTheme.colorScheme.primary
-        )
+        ) {
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                val centerY = size.height / 2f
+                val padPx = (size.width * 0.04f).coerceIn(18f, 36f)
+                val trackStart = padPx
+                val trackEnd = (size.width - padPx).coerceAtLeast(trackStart + 1f)
+                val trackLen = trackEnd - trackStart
+                val trackStroke = 6.dp.toPx()
+                val thumbX = trackStart + animatedFraction * trackLen
+                val defaultTickX = trackStart + defaultFraction * trackLen
+
+                // Inactive smooth capsule track
+                drawLine(
+                    color = inactiveTrackColor,
+                    start = Offset(trackStart, centerY),
+                    end = Offset(trackEnd, centerY),
+                    strokeWidth = trackStroke,
+                    cap = StrokeCap.Round
+                )
+
+                // Active smooth filled track
+                drawLine(
+                    brush = Brush.horizontalGradient(
+                        colors = listOf(primaryColor.copy(alpha = 0.85f), primaryColor),
+                        startX = trackStart,
+                        endX = thumbX.coerceAtLeast(trackStart + 1f)
+                    ),
+                    start = Offset(trackStart, centerY),
+                    end = Offset(thumbX, centerY),
+                    strokeWidth = trackStroke,
+                    cap = StrokeCap.Round
+                )
+
+                // Subtle 100% default notch indicator
+                drawCircle(
+                    color = if (animatedFraction >= defaultFraction) thumbInnerColor.copy(alpha = 0.75f) else tickColor,
+                    radius = 2.5.dp.toPx(),
+                    center = Offset(defaultTickX, centerY)
+                )
+
+                // Soft touch halo while sliding
+                if (haloAlpha > 0.005f) {
+                    drawCircle(
+                        color = primaryColor.copy(alpha = haloAlpha),
+                        radius = 20.dp.toPx() * thumbScale,
+                        center = Offset(thumbX, centerY)
+                    )
+                }
+
+                // Elevated smooth circular thumb
+                val thumbRadius = 11.dp.toPx() * thumbScale
+                drawCircle(
+                    color = primaryContainerColor.copy(alpha = 0.55f),
+                    radius = thumbRadius + 2.dp.toPx(),
+                    center = Offset(thumbX, centerY)
+                )
+                drawCircle(
+                    color = primaryColor,
+                    radius = thumbRadius,
+                    center = Offset(thumbX, centerY)
+                )
+                drawCircle(
+                    color = thumbInnerColor,
+                    radius = 3.5.dp.toPx() * thumbScale,
+                    center = Offset(thumbX, centerY)
+                )
+            }
+        }
+
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier.width(28.dp)
+        ) {
+            Text(
+                text = "A",
+                fontSize = (22f / committedScale).sp,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.primary
+            )
+        }
     }
+
     Row(
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically,
@@ -346,12 +578,14 @@ private fun SmoothTextScaleLineBar(
         )
         TextButton(
             onClick = {
-                localSliderValue = 1.0f
+                isDragging = false
+                rawScale = 1.0f
+                onLiveValueChange(1.0f)
                 onReset()
             },
             modifier = Modifier.testTag(resetTag)
         ) {
-            Text("Default 100% • ${(smoothDisplayValue * 100f).roundToInt()}%")
+            Text("Default 100% • $displayPercent%")
         }
         Text(
             text = "Large (135%)",
@@ -740,29 +974,33 @@ internal fun SettingsAccessibilityPage(
             SettingsSubPageHeader(title = "Accessibility", onBack = onBack)
         }
 
-        // Text Scaling — Matching Smooth Continuous Line Bar
+        // Text Scaling — Silky Continuous Line Bar
         item(key = "text_scaling_card") {
-            val pct = (appSettings.accessibilityTextScale * 100f).roundToInt()
+            var liveScale by remember(appSettings.accessibilityTextScale) {
+                mutableFloatStateOf(appSettings.accessibilityTextScale.coerceIn(0.85f, 1.35f))
+            }
+            val pct = (liveScale * 100f).roundToInt()
             SettingsSectionCard(
                 title = "Text Scaling ($pct%)"
             ) {
-                Text(
-                    text = "Text Scaling ($pct%)",
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.SemiBold
-                )
                 SmoothTextScaleLineBar(
                     value = appSettings.accessibilityTextScale,
-                    onValueChangeFinishedOrLive = { next ->
-                        onUpdateSettings { it.copy(accessibilityTextScale = next.coerceIn(0.85f, 1.35f)) }
+                    onLiveValueChange = { live ->
+                        liveScale = live.coerceIn(0.85f, 1.35f)
+                    },
+                    onCommitValue = { next ->
+                        val clamped = next.coerceIn(0.85f, 1.35f)
+                        liveScale = clamped
+                        onUpdateSettings { it.copy(accessibilityTextScale = clamped) }
                     },
                     onReset = {
+                        liveScale = 1.0f
                         onUpdateSettings { it.copy(accessibilityTextScale = 1.0f) }
                         onFeedback("Text scaling reset to 100%")
                     },
                     sliderTag = "a11y_text_scale_slider",
                     resetTag = "a11y_reset_text_scale",
-                    previewText = ""
+                    previewText = "Messages, chats, and menus will appear at this size."
                 )
             }
         }

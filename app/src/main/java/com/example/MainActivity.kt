@@ -75,6 +75,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
@@ -156,12 +157,24 @@ private tailrec fun Context.findActivity(): Activity? = when (this) {
 }
 
 class MainActivity : ComponentActivity() {
+    companion object {
+        private const val KEY_SAVED_OPEN_CHAT_FRIEND_UID = "saved_open_chat_friend_uid"
+    }
+
     private val pendingOpenChatFriendUid = MutableStateFlow<String?>(null)
     private val pendingOpenCallId = MutableStateFlow<String?>(null)
     private val pendingAutoAnswerCall = MutableStateFlow(false)
     private val pendingOpenAppUpdates = MutableStateFlow(false)
     private val appLockRequired = MutableStateFlow(false)
     private var lastPausedMillis: Long = 0L
+    private var activeOpenChatFriendUid: String? = null
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        activeOpenChatFriendUid?.takeIf { it.isNotBlank() }?.let { uid ->
+            outState.putString(KEY_SAVED_OPEN_CHAT_FRIEND_UID, uid)
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -171,6 +184,12 @@ class MainActivity : ComponentActivity() {
             appLockRequired.value = true
         }
         handleNotificationIntent(intent)
+        if (pendingOpenChatFriendUid.value.isNullOrBlank()) {
+            val restoredChatUid = savedInstanceState?.getString(KEY_SAVED_OPEN_CHAT_FRIEND_UID)
+            if (!restoredChatUid.isNullOrBlank()) {
+                pendingOpenChatFriendUid.value = restoredChatUid
+            }
+        }
         setContent {
             val context = LocalContext.current
             var selectedThemeMode by remember {
@@ -192,6 +211,34 @@ class MainActivity : ComponentActivity() {
                 appSettings = appSettings
             ) {
                 Box(modifier = Modifier.fillMaxSize()) {
+                    // Always keep AppContent mounted underneath AppLockOverlay so backgrounding
+                    // or unlocking NEVER tears down an open chat or resets navigation state.
+                    AppContent(
+                        selectedThemeMode = selectedThemeMode,
+                        onThemeModeChange = { mode ->
+                            selectedThemeMode = mode
+                            ThemePreferenceStore.saveThemeMode(context, mode)
+                        },
+                        selectedAccent = selectedAccent,
+                        onAccentChange = { accent ->
+                            selectedAccent = accent
+                            ThemePreferenceStore.saveAccent(context, accent)
+                        },
+                        appSettings = appSettings,
+                        onUpdateAppSettings = { transform ->
+                            com.example.settings.AppSettingsStore.update(context, transform)
+                        },
+                        pendingOpenChatFriendUid = openChatUid,
+                        onConsumedOpenChatIntent = { pendingOpenChatFriendUid.value = null },
+                        pendingOpenCallId = openCallId,
+                        onConsumedOpenCallIntent = { pendingOpenCallId.value = null },
+                        pendingAutoAnswerCall = autoAnswerCall,
+                        onConsumedAutoAnswerCall = { pendingAutoAnswerCall.value = false },
+                        pendingOpenAppUpdates = openAppUpdates,
+                        onConsumedOpenAppUpdatesIntent = { pendingOpenAppUpdates.value = false },
+                        onActiveChatFriendUidChanged = { uid -> activeOpenChatFriendUid = uid }
+                    )
+
                     if (isAppLocked && appSettings.appLockEnabled) {
                         AppLockOverlay(
                             appIconStyle = appSettings.appIconStyle,
@@ -199,31 +246,6 @@ class MainActivity : ComponentActivity() {
                                 lastPausedMillis = 0L
                                 appLockRequired.value = false
                             }
-                        )
-                    } else {
-                        AppContent(
-                            selectedThemeMode = selectedThemeMode,
-                            onThemeModeChange = { mode ->
-                                selectedThemeMode = mode
-                                ThemePreferenceStore.saveThemeMode(context, mode)
-                            },
-                            selectedAccent = selectedAccent,
-                            onAccentChange = { accent ->
-                                selectedAccent = accent
-                                ThemePreferenceStore.saveAccent(context, accent)
-                            },
-                            appSettings = appSettings,
-                            onUpdateAppSettings = { transform ->
-                                com.example.settings.AppSettingsStore.update(context, transform)
-                            },
-                            pendingOpenChatFriendUid = openChatUid,
-                            onConsumedOpenChatIntent = { pendingOpenChatFriendUid.value = null },
-                            pendingOpenCallId = openCallId,
-                            onConsumedOpenCallIntent = { pendingOpenCallId.value = null },
-                            pendingAutoAnswerCall = autoAnswerCall,
-                            onConsumedAutoAnswerCall = { pendingAutoAnswerCall.value = false },
-                            pendingOpenAppUpdates = openAppUpdates,
-                            onConsumedOpenAppUpdatesIntent = { pendingOpenAppUpdates.value = false }
                         )
                     }
                 }
@@ -292,7 +314,8 @@ fun AppContent(
     pendingAutoAnswerCall: Boolean = false,
     onConsumedAutoAnswerCall: () -> Unit = {},
     pendingOpenAppUpdates: Boolean = false,
-    onConsumedOpenAppUpdatesIntent: () -> Unit = {}
+    onConsumedOpenAppUpdatesIntent: () -> Unit = {},
+    onActiveChatFriendUidChanged: (String?) -> Unit = {}
 ) {
     val context = LocalContext.current
     var currentUser by remember { mutableStateOf(Firebase.auth.currentUser) }
@@ -323,7 +346,10 @@ fun AppContent(
 
     DisposableEffect(Unit) {
         val listener = FirebaseAuth.AuthStateListener { auth ->
-            currentUser = auth.currentUser
+            val nextUser = auth.currentUser
+            if (currentUser?.uid != nextUser?.uid || (currentUser == null) != (nextUser == null)) {
+                currentUser = nextUser
+            }
         }
         Firebase.auth.addAuthStateListener(listener)
         onDispose { Firebase.auth.removeAuthStateListener(listener) }
@@ -365,7 +391,11 @@ fun AppContent(
                     onConsumedAutoAnswerCall = onConsumedAutoAnswerCall,
                     pendingOpenAppUpdates = pendingOpenAppUpdates,
                     onConsumedOpenAppUpdatesIntent = onConsumedOpenAppUpdatesIntent,
-                    onLocalSignedOut = { currentUser = null },
+                    onActiveChatFriendUidChanged = onActiveChatFriendUidChanged,
+                    onLocalSignedOut = {
+                        onActiveChatFriendUidChanged(null)
+                        currentUser = null
+                    },
                     onSetAuthBanner = { authStatusBanner = it },
                     onSetAuthGracePopup = { authGracePopupMessage = it }
                 )
@@ -401,6 +431,7 @@ private fun AuthenticatedWorkspace(
     onConsumedAutoAnswerCall: () -> Unit,
     pendingOpenAppUpdates: Boolean,
     onConsumedOpenAppUpdatesIntent: () -> Unit,
+    onActiveChatFriendUidChanged: (String?) -> Unit,
     onLocalSignedOut: () -> Unit,
     onSetAuthBanner: (String?) -> Unit,
     onSetAuthGracePopup: (String?) -> Unit
@@ -524,9 +555,20 @@ private fun AuthenticatedWorkspace(
         }
     }
 
-    var currentDestination by remember { mutableStateOf(AppDestination.CHATS) }
+    var currentDestinationName by rememberSaveable { mutableStateOf(AppDestination.CHATS.name) }
+    val currentDestination = remember(currentDestinationName) {
+        runCatching { AppDestination.valueOf(currentDestinationName) }.getOrDefault(AppDestination.CHATS)
+    }
+    val setCurrentDestination: (AppDestination) -> Unit = { dest ->
+        currentDestinationName = dest.name
+    }
     var profileSubScreen by remember { mutableStateOf(ProfileSubScreen.NONE) }
     var notificationsOpen by remember { mutableStateOf(false) }
+
+    // Keep MainActivity's saved instance state synced with the currently open chat
+    LaunchedEffect(chatState.friend?.friendUid) {
+        onActiveChatFriendUidChanged(chatState.friend?.friendUid)
+    }
 
     // Instantly lock the Private Vault whenever leaving Settings -> Vault
     LaunchedEffect(currentDestination, profileSubScreen) {
@@ -541,7 +583,7 @@ private fun AuthenticatedWorkspace(
         if (!targetUid.isNullOrBlank() && friends.isNotEmpty()) {
             val match = friends.firstOrNull { it.friendUid == targetUid }
             if (match != null) {
-                currentDestination = AppDestination.CHATS
+                setCurrentDestination(AppDestination.CHATS)
                 profileSubScreen = ProfileSubScreen.NONE
                 friendsViewModel.openEncryptedChat(match)
                 onConsumedOpenChatIntent()
@@ -554,7 +596,7 @@ private fun AuthenticatedWorkspace(
         if (pendingOpenAppUpdates) {
             friendsViewModel.closeEncryptedChat()
             profileSubScreen = ProfileSubScreen.NONE
-            currentDestination = AppDestination.SETTINGS
+            setCurrentDestination(AppDestination.SETTINGS)
         }
     }
 
@@ -683,7 +725,7 @@ private fun AuthenticatedWorkspace(
             vaultState.activeMediaItem == null &&
             currentDestination != AppDestination.CHATS
     ) {
-        currentDestination = AppDestination.CHATS
+        setCurrentDestination(AppDestination.CHATS)
     }
 
     // WhatsApp-style main bottom navigation: Chats, Status, Calls, Settings
@@ -727,7 +769,7 @@ private fun AuthenticatedWorkspace(
 
     val navigateToDestination: (AppDestination) -> Unit = { targetDest ->
         profileSubScreen = ProfileSubScreen.NONE
-        currentDestination = targetDest
+        setCurrentDestination(targetDest)
         val targetIndex = targetDest.ordinal
         pagerScrollJob?.cancel()
         pagerScrollJob = scope.launch {
@@ -766,7 +808,7 @@ private fun AuthenticatedWorkspace(
                 val settledDest = AppDestination.entries.getOrNull(settledPage)
                 if (settledDest != null && settledDest != latestDestination) {
                     profileSubScreen = ProfileSubScreen.NONE
-                    currentDestination = settledDest
+                    setCurrentDestination(settledDest)
                 }
                 if (abs(offsetFraction) > 0.001f) {
                     pagerState.scrollToPage(settledPage)
@@ -1006,6 +1048,7 @@ private fun AuthenticatedWorkspace(
                                             }
                                         },
                                         onSendMediaAttachment = friendsViewModel::sendMediaAttachment,
+                                        onCancelMediaUpload = friendsViewModel::cancelMediaUpload,
                                         onSendVoiceNote = { payload ->
                                             friendsViewModel.sendPreparedAudioAttachment(payload)
                                         },
@@ -1253,6 +1296,7 @@ private fun AuthenticatedWorkspace(
                 onToggleCamera = friendsViewModel::toggleCallCamera,
                 onSwitchCamera = friendsViewModel::switchCallCamera,
                 onToggleNoiseCancellation = friendsViewModel::toggleCallNoiseCancellation,
+                onToggleRecording = friendsViewModel::toggleCallRecording,
                 autoAnswerCall = pendingAutoAnswerCall,
                 onAutoAnswerConsumed = onConsumedAutoAnswerCall,
                 resolvedPeerName = resolvedPeerName,

@@ -34,6 +34,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.CallEnd
 import androidx.compose.material.icons.filled.Cameraswitch
+import androidx.compose.material.icons.filled.FiberManualRecord
 import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.FullscreenExit
 import androidx.compose.material.icons.filled.GraphicEq
@@ -41,6 +42,7 @@ import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MicOff
+import androidx.compose.material.icons.filled.StopCircle
 import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.filled.VideocamOff
@@ -123,6 +125,7 @@ fun CallScreen(
     onToggleCamera: () -> Unit,
     onSwitchCamera: () -> Unit,
     onToggleNoiseCancellation: () -> Unit,
+    onToggleRecording: () -> Unit = {},
     autoAnswerCall: Boolean = false,
     onAutoAnswerConsumed: () -> Unit = {},
     resolvedPeerName: String? = null,
@@ -261,14 +264,14 @@ fun CallScreen(
             }
     ) {
         // FULL-SCREEN PRIMARY VIDEO SURFACE (Remote Peer WebRTC OR Local Self when swapped)
-        // Uses native SurfaceViewRenderer with hardware scaler enabled so full-screen frames
-        // stream continuously at 24-30 FPS, while the rounded PiP overlay uses TextureView on top.
+        // Uses hardware-composited WebRtcVideoTextureView directly inside Compose's View tree
+        // so it NEVER fights Scaffold/HorizontalPager window z-order or stalls after frame 1.
         if (primaryShowsRemote && webRtcManager != null && eglContext != null) {
             key("primary_remote_${call.id}") {
-                WebRtcSurfaceView(
+                WebRtcTextureSurface(
                     eglContext = eglContext,
                     mirror = false,
-                    isPip = false,
+                    opaque = true,
                     onAttach = { sink -> webRtcManager.attachRemoteSink(sink) },
                     onDetach = { sink -> webRtcManager.detachRemoteSink(sink) },
                     onFirstFrame = { remoteFirstFrameRendered = true },
@@ -277,10 +280,10 @@ fun CallScreen(
             }
         } else if (primaryShowsLocal && webRtcManager != null && eglContext != null) {
             key("primary_local_${call.id}") {
-                WebRtcSurfaceView(
+                WebRtcTextureSurface(
                     eglContext = eglContext,
                     mirror = liveState.isFrontCamera,
-                    isPip = false,
+                    opaque = true,
                     onAttach = { sink -> webRtcManager.attachLocalSink(sink) },
                     onDetach = { sink -> webRtcManager.detachLocalSink(sink) },
                     modifier = Modifier.fillMaxSize()
@@ -558,6 +561,35 @@ fun CallScreen(
                     }
                 }
 
+                // Active recording indicator pill for audio calls
+                if (isActive && !isVideoCall && liveState.isRecording) {
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Surface(
+                        color = Color(0xFF991B1B).copy(alpha = 0.82f),
+                        shape = RoundedCornerShape(16.dp),
+                        border = BorderStroke(1.dp, Color(0xFFFCA5A5).copy(alpha = 0.6f)),
+                        modifier = Modifier.testTag("call_recording_badge")
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.FiberManualRecord,
+                                contentDescription = null,
+                                tint = Color(0xFFF87171),
+                                modifier = Modifier.size(11.dp)
+                            )
+                            Text(
+                                text = "REC • ${formatCallDuration(liveState.recordingElapsedSeconds)}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color.White
+                            )
+                        }
+                    }
+                }
+
                 Spacer(modifier = Modifier.height(18.dp))
 
                 // Peer Avatar & Identity (centered for audio calls or while waiting for primary remote video frames)
@@ -748,11 +780,11 @@ fun CallScreen(
                                     )
                                 } else {
                                     CallToggleCircle(
-                                        icon = Icons.Filled.GraphicEq,
-                                        label = "Noise Fix",
-                                        active = liveState.isNoiseCancellationOn,
-                                        testTag = "call_noise_cancel_button",
-                                        onClick = onToggleNoiseCancellation
+                                        icon = if (liveState.isRecording) Icons.Filled.StopCircle else Icons.Filled.FiberManualRecord,
+                                        label = if (liveState.isRecording) "Recording" else "Record",
+                                        active = liveState.isRecording,
+                                        testTag = "call_record_button",
+                                        onClick = onToggleRecording
                                     )
                                 }
                             }
@@ -916,11 +948,16 @@ fun FloatingOngoingCallBar(
     }
 }
 
+/**
+ * Hardware-composited TextureView renderer for full-screen video inside Jetpack Compose overlays.
+ * Participates directly in Compose's RenderNode compositing so video streams smoothly at 24–30 FPS
+ * without SurfaceView punch-hole occlusion or post-first-frame freezes.
+ */
 @Composable
-private fun WebRtcSurfaceView(
+private fun WebRtcTextureSurface(
     eglContext: EglBase.Context,
     mirror: Boolean,
-    isPip: Boolean,
+    opaque: Boolean = true,
     onAttach: (VideoSink) -> Unit,
     onDetach: (VideoSink) -> Unit,
     onFirstFrame: (() -> Unit)? = null,
@@ -932,24 +969,14 @@ private fun WebRtcSurfaceView(
     val latestDetach by rememberUpdatedState(onDetach)
     val latestFirstFrame by rememberUpdatedState(onFirstFrame)
 
-    val renderer = remember(context, eglContext, isPip) {
-        SurfaceViewRenderer(context).apply {
-            setZOrderMediaOverlay(isPip)
-            setScalingType(RendererCommon.ScalingType.SCALE_ASPECT_FILL)
-            setEnableHardwareScaler(true)
-            setMirror(mirror)
+    val renderer = remember(context, eglContext, opaque) {
+        WebRtcVideoTextureView(context).apply {
             init(
-                eglContext,
-                object : RendererCommon.RendererEvents {
-                    override fun onFirstFrameRendered() {
-                        latestFirstFrame?.let { cb -> mainHandler.post { cb() } }
-                    }
-
-                    override fun onFrameResolutionChanged(
-                        videoWidth: Int,
-                        videoHeight: Int,
-                        rotation: Int
-                    ) = Unit
+                sharedContext = eglContext,
+                mirror = mirror,
+                opaque = opaque,
+                onFirstFrame = {
+                    latestFirstFrame?.let { cb -> mainHandler.post { cb() } }
                 }
             )
         }
@@ -974,8 +1001,7 @@ private fun WebRtcSurfaceView(
 }
 
 /**
- * Hardware-composited TextureView renderer for rounded PiP cards — completely eliminates
- * SurfaceView z-order fighting and clipping stutters over the full-screen primary video.
+ * Hardware-composited TextureView renderer for rounded PiP cards.
  */
 @Composable
 private fun WebRtcPipTextureView(
@@ -986,38 +1012,13 @@ private fun WebRtcPipTextureView(
     onFirstFrame: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
-    val context = LocalContext.current
-    val mainHandler = remember { Handler(Looper.getMainLooper()) }
-    val latestAttach by rememberUpdatedState(onAttach)
-    val latestDetach by rememberUpdatedState(onDetach)
-    val latestFirstFrame by rememberUpdatedState(onFirstFrame)
-
-    val renderer = remember(context, eglContext) {
-        WebRtcVideoTextureView(context).apply {
-            init(
-                sharedContext = eglContext,
-                mirror = mirror,
-                onFirstFrame = {
-                    latestFirstFrame?.let { cb -> mainHandler.post { cb() } }
-                }
-            )
-        }
-    }
-
-    LaunchedEffect(renderer, mirror) {
-        renderer.setMirror(mirror)
-    }
-
-    DisposableEffect(renderer) {
-        latestAttach(renderer)
-        onDispose {
-            latestDetach(renderer)
-            runCatching { renderer.release() }
-        }
-    }
-
-    AndroidView(
-        factory = { renderer },
+    WebRtcTextureSurface(
+        eglContext = eglContext,
+        mirror = mirror,
+        opaque = false,
+        onAttach = onAttach,
+        onDetach = onDetach,
+        onFirstFrame = onFirstFrame,
         modifier = modifier
     )
 }

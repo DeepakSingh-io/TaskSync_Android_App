@@ -32,10 +32,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.automirrored.filled.Chat
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.filled.AccessibilityNew
+import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.filled.CloudUpload
@@ -94,7 +94,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.BuildConfig
 import com.example.friends.BlockedUserRecord
-import com.example.friends.CallRecordingItem
 import com.example.friends.CallSession
 import com.example.friends.CallVideoResolution
 import com.example.friends.CommunicationPreferences
@@ -110,8 +109,7 @@ import com.example.ui.theme.BrandHeroNavyDeep
 private enum class SettingsSubPage {
     MENU,
     ACCOUNT_PROFILE,
-    CHATS_COMMUNICATION,
-    CALL_SETTINGS,
+    CALLS,
     BLOCKED_USERS,
     STORAGE,
     NOTIFICATIONS,
@@ -124,17 +122,16 @@ private enum class SettingsSubPage {
 }
 
 /**
- * Structured 10-Category Settings Hub:
+ * Structured 9-Category Settings Hub:
  * 1. Account & Profile
- * 2. Chats & Communication
- * 3. Tasks & Actions
- * 4. Storage
- * 5. Notifications
- * 6. Appearance
- * 7. Accessibility
- * 8. Data & Networks
- * 9. Privacy & Security
- * 10. App Updates
+ * 2. Calls
+ * 3. Vault
+ * 4. Notifications
+ * 5. Appearance
+ * 6. Accessibility
+ * 7. Data & Networks
+ * 8. Privacy & Security
+ * 9. App Updates
  */
 @Composable
 fun ProfileScreen(
@@ -153,7 +150,6 @@ fun ProfileScreen(
     appSettings: AppSettings,
     callVideoResolution: CallVideoResolution,
     communicationPreferences: CommunicationPreferences,
-    callRecordings: List<CallRecordingItem>,
     calls: List<CallSession>,
     friends: List<FriendRecord>,
     presences: Map<String, UserPresence>,
@@ -167,8 +163,6 @@ fun ProfileScreen(
     onSelectThemeAccent: (AppThemeAccent) -> Unit,
     onSelectCallVideoResolution: (CallVideoResolution) -> Unit,
     onUpdateCommunicationPreferences: (CommunicationPreferences) -> Unit,
-    onDeleteCallRecordings: (List<CallRecordingItem>) -> Unit,
-    onExportCallRecording: (CallRecordingItem, Uri) -> Unit,
     onUnblockUser: (BlockedUserRecord) -> Unit,
     onOpenStorageTab: () -> Unit,
     onLockVaultNow: () -> Unit,
@@ -207,8 +201,7 @@ fun ProfileScreen(
 
     BackHandler(enabled = isActivePage && activeSubPage != SettingsSubPage.MENU) {
         activeSubPage = when (activeSubPage) {
-            SettingsSubPage.CALL_SETTINGS, SettingsSubPage.BLOCKED_USERS -> SettingsSubPage.CHATS_COMMUNICATION
-            SettingsSubPage.PRIVACY_POLICY -> SettingsSubPage.PRIVACY_SECURITY
+            SettingsSubPage.BLOCKED_USERS, SettingsSubPage.PRIVACY_POLICY -> SettingsSubPage.PRIVACY_SECURITY
             else -> SettingsSubPage.MENU
         }
     }
@@ -301,28 +294,14 @@ fun ProfileScreen(
                 )
             }
 
-            SettingsSubPage.CHATS_COMMUNICATION -> {
-                SettingsChatsCommunicationPage(
-                    callVideoResolution = callVideoResolution,
+            SettingsSubPage.CALLS -> {
+                SettingsCallsPage(
                     communicationPreferences = communicationPreferences,
-                    blockedUsersCount = blockedUsers.size,
-                    onSelectCallVideoResolution = onSelectCallVideoResolution,
+                    incomingCallAlertsEnabled = notifPrefs.incomingCallAlerts && communicationPreferences.allowIncomingCalls,
                     onUpdateCommunicationPreferences = onUpdateCommunicationPreferences,
-                    onOpenBlockedUsers = { activeSubPage = SettingsSubPage.BLOCKED_USERS },
+                    onOpenNotificationSettings = { activeSubPage = SettingsSubPage.NOTIFICATIONS },
                     onFeedback = onCopySuccess,
                     onBack = { activeSubPage = SettingsSubPage.MENU },
-                    modifier = centeredMod.align(Alignment.TopCenter)
-                )
-            }
-
-            SettingsSubPage.CALL_SETTINGS -> {
-                SettingsCallSubPage(
-                    selectedResolution = callVideoResolution,
-                    callRecordings = callRecordings,
-                    onSelectResolution = onSelectCallVideoResolution,
-                    onDeleteCallRecordings = onDeleteCallRecordings,
-                    onExportCallRecording = onExportCallRecording,
-                    onBack = { activeSubPage = SettingsSubPage.CHATS_COMMUNICATION },
                     modifier = centeredMod.align(Alignment.TopCenter)
                 )
             }
@@ -331,7 +310,7 @@ fun ProfileScreen(
                 SettingsBlockedUsersSubPage(
                     blockedUsers = blockedUsers,
                     onUnblockUser = onUnblockUser,
-                    onBack = { activeSubPage = SettingsSubPage.CHATS_COMMUNICATION },
+                    onBack = { activeSubPage = SettingsSubPage.PRIVACY_SECURITY },
                     modifier = centeredMod.align(Alignment.TopCenter)
                 )
             }
@@ -351,10 +330,17 @@ fun ProfileScreen(
 
             SettingsSubPage.NOTIFICATIONS -> {
                 SettingsNotificationsCategoryPage(
-                    preferences = notifPrefs,
+                    preferences = notifPrefs.copy(
+                        incomingCallAlerts = notifPrefs.incomingCallAlerts && communicationPreferences.allowIncomingCalls
+                    ),
                     onPreferencesChange = { updated ->
                         notifPrefs = updated
                         NotificationSettingsStore.save(context, updated)
+                        if (communicationPreferences.allowIncomingCalls != updated.incomingCallAlerts) {
+                            onUpdateCommunicationPreferences(
+                                communicationPreferences.copy(allowIncomingCalls = updated.incomingCallAlerts)
+                            )
+                        }
                     },
                     onFeedback = onCopySuccess,
                     onBack = { activeSubPage = SettingsSubPage.MENU },
@@ -378,11 +364,12 @@ fun ProfileScreen(
 
             SettingsSubPage.ACCESSIBILITY -> {
                 SettingsAccessibilityPage(
-                    showOnlineStatus = showOnlineStatus,
-                    friends = friends,
                     appSettings = appSettings,
-                    onToggleShowOnlineStatus = onToggleShowOnlineStatus,
+                    callVideoResolution = callVideoResolution,
+                    communicationPreferences = communicationPreferences,
                     onUpdateSettings = onUpdateAppSettings,
+                    onSelectCallVideoResolution = onSelectCallVideoResolution,
+                    onUpdateCommunicationPreferences = onUpdateCommunicationPreferences,
                     onRequestResetAllSettings = { showResetAllSettingsDialog = true },
                     onFeedback = onCopySuccess,
                     onBack = { activeSubPage = SettingsSubPage.MENU },
@@ -394,9 +381,11 @@ fun ProfileScreen(
                 SettingsDataNetworksPage(
                     appSettings = appSettings,
                     callVideoResolution = callVideoResolution,
+                    communicationPreferences = communicationPreferences,
                     calls = calls,
                     onUpdateSettings = onUpdateAppSettings,
                     onSelectCallVideoResolution = onSelectCallVideoResolution,
+                    onUpdateCommunicationPreferences = onUpdateCommunicationPreferences,
                     onFeedback = onCopySuccess,
                     onBack = { activeSubPage = SettingsSubPage.MENU },
                     modifier = centeredMod.align(Alignment.TopCenter)
@@ -408,7 +397,12 @@ fun ProfileScreen(
                     userEmail = userEmail,
                     uniqueHandle = uniqueHandle,
                     chatPublicKeyB64 = chatPublicKeyB64,
+                    showOnlineStatus = showOnlineStatus,
+                    friends = friends,
+                    blockedUsersCount = blockedUsers.size,
                     appSettings = appSettings,
+                    onToggleShowOnlineStatus = onToggleShowOnlineStatus,
+                    onOpenBlockedUsers = { activeSubPage = SettingsSubPage.BLOCKED_USERS },
                     onUpdateSettings = onUpdateAppSettings,
                     onOpenPrivacyPolicy = { activeSubPage = SettingsSubPage.PRIVACY_POLICY },
                     onSignOut = { showLogoutConfirmDialog = true },
@@ -1126,14 +1120,14 @@ private fun SettingsMainMenu(
         SettingsCategoryTile(
             page = SettingsSubPage.ACCOUNT_PROFILE,
             icon = Icons.Filled.Person,
-            title = "Account",
+            title = "Account & Profile",
             testTag = "settings_cat_account"
         ),
         SettingsCategoryTile(
-            page = SettingsSubPage.CHATS_COMMUNICATION,
-            icon = Icons.AutoMirrored.Filled.Chat,
-            title = "Chats",
-            testTag = "settings_cat_chats"
+            page = SettingsSubPage.CALLS,
+            icon = Icons.Filled.Call,
+            title = "Calls",
+            testTag = "settings_cat_calls"
         ),
         SettingsCategoryTile(
             page = SettingsSubPage.STORAGE,

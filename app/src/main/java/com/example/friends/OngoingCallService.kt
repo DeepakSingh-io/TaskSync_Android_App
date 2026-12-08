@@ -43,8 +43,6 @@ class OngoingCallService : Service() {
     @Volatile
     private var lastIsVideo: Boolean = false
     @Volatile
-    private var lastIsRecording: Boolean = false
-    @Volatile
     private var lastIsMuted: Boolean = false
     @Volatile
     private var lastStatusLabel: String = ""
@@ -71,14 +69,12 @@ class OngoingCallService : Service() {
                 val callId = intent?.getStringExtra(EXTRA_CALL_ID)?.takeIf { it.isNotBlank() } ?: lastCallId
                 val peerName = intent?.getStringExtra(EXTRA_PEER_NAME)?.takeIf { it.isNotBlank() } ?: lastPeerName
                 val isVideo = intent?.getBooleanExtra(EXTRA_IS_VIDEO, lastIsVideo) ?: lastIsVideo
-                val isRecording = intent?.getBooleanExtra(EXTRA_IS_RECORDING, lastIsRecording) ?: lastIsRecording
                 val isMuted = intent?.getBooleanExtra(EXTRA_IS_MUTED, lastIsMuted) ?: lastIsMuted
                 val statusLabel = intent?.getStringExtra(EXTRA_STATUS_LABEL) ?: lastStatusLabel
 
                 lastCallId = callId
                 lastPeerName = peerName
                 lastIsVideo = isVideo
-                lastIsRecording = isRecording
                 lastIsMuted = isMuted
                 lastStatusLabel = statusLabel
 
@@ -88,7 +84,6 @@ class OngoingCallService : Service() {
                     callId = callId,
                     peerName = peerName,
                     isVideo = isVideo,
-                    isRecording = isRecording,
                     isMuted = isMuted,
                     statusLabel = statusLabel
                 )
@@ -248,7 +243,6 @@ class OngoingCallService : Service() {
         callId: String,
         peerName: String,
         isVideo: Boolean,
-        isRecording: Boolean,
         isMuted: Boolean,
         statusLabel: String
     ): Notification {
@@ -292,7 +286,6 @@ class OngoingCallService : Service() {
         val contentText = buildString {
             append(baseType)
             if (isMuted) append(" • Muted")
-            if (isRecording) append(" • Recording")
             append(" • Tap to return")
         }
 
@@ -332,7 +325,6 @@ class OngoingCallService : Service() {
         const val EXTRA_CALL_ID = "extra_call_id"
         const val EXTRA_PEER_NAME = "extra_peer_name"
         const val EXTRA_IS_VIDEO = "extra_is_video"
-        const val EXTRA_IS_RECORDING = "extra_is_recording"
         const val EXTRA_IS_MUTED = "extra_is_muted"
         const val EXTRA_STATUS_LABEL = "extra_status_label"
 
@@ -347,7 +339,6 @@ class OngoingCallService : Service() {
             callId: String,
             peerName: String,
             isVideo: Boolean,
-            isRecording: Boolean,
             isMuted: Boolean = false,
             statusLabel: String = ""
         ) {
@@ -356,7 +347,6 @@ class OngoingCallService : Service() {
                 putExtra(EXTRA_CALL_ID, callId)
                 putExtra(EXTRA_PEER_NAME, peerName)
                 putExtra(EXTRA_IS_VIDEO, isVideo)
-                putExtra(EXTRA_IS_RECORDING, isRecording)
                 putExtra(EXTRA_IS_MUTED, isMuted)
                 putExtra(EXTRA_STATUS_LABEL, statusLabel)
             }

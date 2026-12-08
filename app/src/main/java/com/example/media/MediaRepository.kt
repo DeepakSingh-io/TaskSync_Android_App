@@ -17,7 +17,6 @@ import android.util.Xml
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import androidx.documentfile.provider.DocumentFile
-import com.example.friends.CallAudioRecorder
 import com.example.security.SecurityHardeningHelper
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -150,14 +149,11 @@ class MediaRepository(private val appContext: Context) {
         fun addUnique(item: LocalMediaItem) {
             val sig = "${item.category.name}|${item.displayName.lowercase(Locale.ROOT)}|${item.sizeBytes}"
             if (resultByUri.containsKey(item.uri.toString())) return
-            if (!item.isCallRecording && !item.isPickedManually && !seenSignatures.add(sig)) return
+            if (!item.isPickedManually && !seenSignatures.add(sig)) return
             resultByUri[item.uri.toString()] = item
         }
 
-        // 1. Saved Call Audio Recordings (always available in app-private storage, no permission required)
-        loadCallRecordingItems().forEach(::addUnique)
-
-        // 2. Full Device Storage Scan when All Files Access permission is granted
+        // 1. Full Device Storage Scan when All Files Access permission is granted
         if (hasFullFilePermission(appContext)) {
             scanFullExternalStorage().forEach(::addUnique)
         }
@@ -192,8 +188,7 @@ class MediaRepository(private val appContext: Context) {
         }
 
         resultByUri.values.sortedWith(
-            compareByDescending<LocalMediaItem> { it.isCallRecording }
-                .thenByDescending { it.isPickedManually }
+            compareByDescending<LocalMediaItem> { it.isPickedManually }
                 .thenByDescending { it.dateModifiedSec }
                 .thenBy { it.displayName.lowercase(Locale.ROOT) }
         )
@@ -280,34 +275,6 @@ class MediaRepository(private val appContext: Context) {
             }
         }
         return items
-    }
-
-    private fun loadCallRecordingItems(): List<LocalMediaItem> {
-        return CallAudioRecorder.listRecordings(appContext).map { rec ->
-            LocalMediaItem(
-                id = "callrec_${rec.file.absolutePath.hashCode()}",
-                uri = Uri.fromFile(rec.file),
-                displayName = rec.displayTitle,
-                mimeType = "audio/wav",
-                sizeBytes = rec.sizeBytes,
-                durationMillis = rec.durationSec * 1000L,
-                dateModifiedSec = rec.createdAtMillis / 1000L,
-                category = MediaCategory.CALL_RECORDINGS,
-                kind = MediaFileKind.AUDIO,
-                isPickedManually = false,
-                isCallRecording = true,
-                sourceFilePath = rec.file.absolutePath
-            )
-        }
-    }
-
-    suspend fun deleteCallRecording(filePath: String): Boolean = withContext(Dispatchers.IO) {
-        val file = File(filePath)
-        CallAudioRecorder.deleteRecording(file)
-    }
-
-    suspend fun exportCallRecording(filePath: String, destUri: Uri): Result<Unit> = withContext(Dispatchers.IO) {
-        CallAudioRecorder.exportRecordingToUri(appContext, File(filePath), destUri)
     }
 
     suspend fun registerPickedUri(uri: Uri): Result<LocalMediaItem> = withContext(Dispatchers.IO) {

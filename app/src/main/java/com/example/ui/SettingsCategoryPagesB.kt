@@ -42,6 +42,7 @@ import androidx.compose.material.icons.filled.AccessibilityNew
 import androidx.compose.material.icons.filled.AddPhotoAlternate
 import androidx.compose.material.icons.filled.Animation
 import androidx.compose.material.icons.filled.Apps
+import androidx.compose.material.icons.filled.Block
 import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.CellTower
 import androidx.compose.material.icons.filled.Check
@@ -54,11 +55,14 @@ import androidx.compose.material.icons.filled.DoneAll
 import androidx.compose.material.icons.filled.EnhancedEncryption
 import androidx.compose.material.icons.filled.FontDownload
 import androidx.compose.material.icons.filled.FormatSize
+import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.Group
+import androidx.compose.material.icons.filled.HighQuality
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.LightMode
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Palette
+import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.Policy
 import androidx.compose.material.icons.filled.RadioButtonChecked
 import androidx.compose.material.icons.filled.RecordVoiceOver
@@ -72,6 +76,7 @@ import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.UploadFile
 import androidx.compose.material.icons.filled.VerifiedUser
+import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.filled.Wifi
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -92,6 +97,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -119,12 +125,17 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import java.io.File
 import com.example.R
 import com.example.friends.CallSession
 import com.example.friends.CallVideoResolution
+import com.example.friends.CommunicationPreferences
 import com.example.friends.FriendRecord
 import com.example.friends.MediaAttachmentHelper
+import com.example.friends.MediaShareQuality
 import com.example.notifications.NotificationSettingsStore
 import com.example.settings.AppIconStyle
 import com.example.settings.AppLockTimeout
@@ -134,6 +145,7 @@ import com.example.settings.AppSettingsStore
 import com.example.settings.ChatBackgroundPattern
 import com.example.settings.ChatBubbleStyle
 import com.example.settings.ChatWallpaperStyle
+import com.example.settings.MediaDisplayResolution
 import com.example.settings.MediaDownloadPolicy
 import com.example.settings.ProfileVisibility
 import com.example.settings.SyncNetworkPreference
@@ -686,16 +698,17 @@ internal fun SettingsAppearancePage(
 }
 
 // ============================================================================
-// Category 7: Accessibility
+// Category 6: Accessibility
 // ============================================================================
 
 @Composable
 internal fun SettingsAccessibilityPage(
-    showOnlineStatus: Boolean,
-    friends: List<FriendRecord>,
     appSettings: AppSettings,
-    onToggleShowOnlineStatus: (Boolean) -> Unit,
+    callVideoResolution: CallVideoResolution,
+    communicationPreferences: CommunicationPreferences,
     onUpdateSettings: ((AppSettings) -> AppSettings) -> Unit,
+    onSelectCallVideoResolution: (CallVideoResolution) -> Unit,
+    onUpdateCommunicationPreferences: (CommunicationPreferences) -> Unit,
     onRequestResetAllSettings: () -> Unit,
     onFeedback: (String) -> Unit,
     onBack: () -> Unit,
@@ -703,7 +716,6 @@ internal fun SettingsAccessibilityPage(
 ) {
     val context = LocalContext.current
     val talkBackActive = remember(context) { AppSettingsStore.isSystemScreenReaderActive(context) }
-    var showSelectContactsDialog by remember { mutableStateOf(false) }
 
     val fontPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
@@ -899,83 +911,102 @@ internal fun SettingsAccessibilityPage(
             }
         }
 
-        // Online Visibility, Last Seen & Profile Visibility
-        item(key = "a11y_visibility_card") {
+        // Audio & Media Quality Controls (moved from Chats)
+        item(key = "a11y_audio_media_quality_card") {
             SettingsSectionCard(
-                title = "Visibility"
+                title = "Audio & Media Optimization"
             ) {
                 SettingsToggleItem(
-                    icon = Icons.Filled.RadioButtonChecked,
-                    title = "Online Visibility",
-                    checked = showOnlineStatus,
-                    testTag = "profile_online_status_switch",
-                    onCheckedChange = onToggleShowOnlineStatus
+                    icon = Icons.Filled.GraphicEq,
+                    title = "Noise Fix",
+                    subtitle = "Automatically filter background noise during voice & video calls",
+                    checked = communicationPreferences.noiseCancellationDefault,
+                    testTag = "comm_noise_cancel_switch",
+                    onCheckedChange = {
+                        onUpdateCommunicationPreferences(
+                            communicationPreferences.copy(noiseCancellationDefault = it)
+                        )
+                        onFeedback(if (it) "Noise Fix enabled for calls" else "Noise Fix turned off")
+                    }
                 )
 
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Videocam,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Text(
+                        text = "Video Call Resolution (${callVideoResolution.label})",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                ) {
+                    CallVideoResolution.entries.forEach { preset ->
+                        FilterChip(
+                            selected = callVideoResolution == preset,
+                            onClick = {
+                                onSelectCallVideoResolution(preset)
+                                onFeedback("Video call resolution set to ${preset.label}")
+                            },
+                            label = { Text(preset.label) },
+                            modifier = Modifier.testTag("call_res_${preset.name.lowercase()}")
+                        )
+                    }
+                }
+
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
                 SettingsToggleItem(
-                    icon = Icons.Filled.Schedule,
-                    title = "Last Seen",
-                    checked = appSettings.showLastSeen,
-                    testTag = "a11y_last_seen_switch",
-                    onCheckedChange = { enabled ->
-                        onUpdateSettings { s -> s.copy(showLastSeen = enabled) }
-                        onFeedback(if (enabled) "Last seen visible" else "Last seen hidden")
+                    icon = Icons.Filled.HighQuality,
+                    title = "Auto-Compress Chat Media",
+                    subtitle = "Compress copies before sending without modifying your original device files",
+                    checked = communicationPreferences.autoCompressVideos,
+                    testTag = "comm_compress_video_switch",
+                    onCheckedChange = {
+                        onUpdateCommunicationPreferences(
+                            communicationPreferences.copy(autoCompressVideos = it)
+                        )
+                        onFeedback(
+                            if (it) "Auto-compress chat media enabled" else "Auto-compress chat media turned off"
+                        )
                     }
                 )
 
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 
                 Text(
-                    text = "Profile Visibility",
+                    text = "Media Resolution (${appSettings.mediaDisplayResolution.label})",
                     style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.Medium
+                    fontWeight = FontWeight.SemiBold
                 )
-                ProfileVisibility.entries.forEach { vis ->
-                    val selected = appSettings.profileVisibility == vis
-                    Surface(
-                        onClick = {
-                            onUpdateSettings { it.copy(profileVisibility = vis) }
-                            if (vis == ProfileVisibility.SELECTED_FRIENDS) {
-                                showSelectContactsDialog = true
-                            } else {
-                                onFeedback("Profile visibility: ${vis.label}")
-                            }
-                        },
-                        shape = RoundedCornerShape(12.dp),
-                        color = if (selected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
-                        else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
-                        border = BorderStroke(
-                            if (selected) 1.5.dp else 1.dp,
-                            if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant
-                        ),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("sec_profile_vis_${vis.name.lowercase()}")
-                    ) {
-                        Row(modifier = Modifier.padding(12.dp)) {
-                            Text(vis.label, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-                        }
-                    }
-                }
-
-                if (appSettings.profileVisibility == ProfileVisibility.SELECTED_FRIENDS) {
-                    val selectedCount = appSettings.selectedProfileViewerUids.count { uid ->
-                        friends.any { it.friendUid == uid }
-                    }
-                    FilledTonalButton(
-                        onClick = { showSelectContactsDialog = true },
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("sec_choose_selected_contacts_button")
-                    ) {
-                        Icon(Icons.Filled.Group, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text(
-                            if (selectedCount > 0) "Selected Contacts ($selectedCount) — Edit"
-                            else "Choose Selected Contacts"
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                ) {
+                    MediaDisplayResolution.entries.forEach { res ->
+                        FilterChip(
+                            selected = appSettings.mediaDisplayResolution == res,
+                            onClick = {
+                                onUpdateSettings { it.copy(mediaDisplayResolution = res) }
+                                onFeedback("Media resolution set to ${res.label}")
+                            },
+                            label = { Text(res.label) },
+                            modifier = Modifier.testTag("a11y_media_res_${res.name.lowercase()}")
                         )
                     }
                 }
@@ -1016,154 +1047,21 @@ internal fun SettingsAccessibilityPage(
             }
         }
     }
-
-    if (showSelectContactsDialog) {
-        var draftSelected by remember(appSettings.selectedProfileViewerUids) {
-            mutableStateOf(appSettings.selectedProfileViewerUids)
-        }
-        val darkCardBrush = Brush.linearGradient(listOf(BrandHeroNavy, BrandHeroNavyDeep))
-        Dialog(
-            onDismissRequest = { showSelectContactsDialog = false },
-            properties = DialogProperties(usePlatformDefaultWidth = false)
-        ) {
-            Surface(
-                shape = RoundedCornerShape(24.dp),
-                color = Color.Transparent,
-                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f)),
-                shadowElevation = 12.dp,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 20.dp)
-                    .widthIn(max = 420.dp)
-                    .clip(RoundedCornerShape(24.dp))
-                    .background(darkCardBrush)
-            ) {
-                Column(
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                    modifier = Modifier.padding(20.dp)
-                ) {
-                    Text(
-                        text = "Select Contacts",
-                        style = MaterialTheme.typography.titleLarge,
-                        fontWeight = FontWeight.Bold,
-                        color = Color.White
-                    )
-                    Column(
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(max = 300.dp)
-                            .verticalScroll(rememberScrollState())
-                    ) {
-                        if (friends.isEmpty()) {
-                            Text(
-                                text = "You have no friends yet. Add friends in Chats to select them here.",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = Color.White.copy(alpha = 0.78f),
-                                modifier = Modifier.padding(vertical = 8.dp)
-                            )
-                        } else {
-                            friends.forEach { friend ->
-                                val isChecked = friend.friendUid in draftSelected
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clip(RoundedCornerShape(10.dp))
-                                        .clickable {
-                                            draftSelected = if (isChecked) {
-                                                draftSelected - friend.friendUid
-                                            } else {
-                                                draftSelected + friend.friendUid
-                                            }
-                                        }
-                                        .padding(vertical = 6.dp, horizontal = 4.dp)
-                                ) {
-                                    Checkbox(
-                                        checked = isChecked,
-                                        onCheckedChange = { checked ->
-                                            draftSelected = if (checked) {
-                                                draftSelected + friend.friendUid
-                                            } else {
-                                                draftSelected - friend.friendUid
-                                            }
-                                        },
-                                        colors = CheckboxDefaults.colors(
-                                            checkedColor = MaterialTheme.colorScheme.primary,
-                                            uncheckedColor = Color.White.copy(alpha = 0.6f),
-                                            checkmarkColor = Color.White
-                                        )
-                                    )
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            text = friend.resolvedDisplayName(null),
-                                            style = MaterialTheme.typography.titleSmall,
-                                            fontWeight = FontWeight.Medium,
-                                            color = Color.White,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                        if (friend.friendHandle.isNotBlank()) {
-                                            Text(
-                                                text = friend.friendHandle,
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = Color.White.copy(alpha = 0.68f)
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        OutlinedButton(
-                            onClick = { showSelectContactsDialog = false },
-                            shape = RoundedCornerShape(14.dp),
-                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.24f)),
-                            colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.White),
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(46.dp)
-                        ) { Text("Cancel") }
-                        Button(
-                            onClick = {
-                                onUpdateSettings {
-                                    it.copy(
-                                        profileVisibility = ProfileVisibility.SELECTED_FRIENDS,
-                                        selectedProfileViewerUids = draftSelected
-                                    )
-                                }
-                                showSelectContactsDialog = false
-                                onFeedback("Profile visibility updated (${draftSelected.size} selected)")
-                            },
-                            shape = RoundedCornerShape(14.dp),
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(46.dp)
-                                .testTag("sec_save_selected_contacts_button")
-                        ) { Text("Save", fontWeight = FontWeight.SemiBold) }
-                    }
-                }
-            }
-        }
-    }
 }
 
 // ============================================================================
-// Category 8: Data & Networks
+// Category 7: Data & Networks
 // ============================================================================
 
 @Composable
 internal fun SettingsDataNetworksPage(
     appSettings: AppSettings,
     callVideoResolution: CallVideoResolution,
+    communicationPreferences: CommunicationPreferences,
     calls: List<CallSession>,
     onUpdateSettings: ((AppSettings) -> AppSettings) -> Unit,
     onSelectCallVideoResolution: (CallVideoResolution) -> Unit,
+    onUpdateCommunicationPreferences: (CommunicationPreferences) -> Unit,
     onFeedback: (String) -> Unit,
     onBack: () -> Unit,
     modifier: Modifier = Modifier
@@ -1307,6 +1205,53 @@ internal fun SettingsDataNetworksPage(
             }
         }
 
+        // Media Upload Settings (moved from Chats)
+        item(key = "media_upload_settings_card") {
+            SettingsSectionCard(
+                title = "Media Upload Preferences",
+                subtitle = "Control outgoing image/file compression quality and filenames"
+            ) {
+                Text(
+                    text = "Media Upload Quality",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                ) {
+                    MediaShareQuality.entries.forEach { quality ->
+                        FilterChip(
+                            selected = communicationPreferences.mediaShareQuality == quality,
+                            onClick = {
+                                onUpdateCommunicationPreferences(
+                                    communicationPreferences.copy(mediaShareQuality = quality)
+                                )
+                                onFeedback("Media upload quality set to ${quality.label}")
+                            },
+                            label = { Text(quality.label) },
+                            modifier = Modifier.testTag("media_quality_${quality.name.lowercase()}")
+                        )
+                    }
+                }
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                SettingsToggleItem(
+                    icon = Icons.Filled.PhotoLibrary,
+                    title = "Preserve Original Filenames",
+                    subtitle = "Keep document & media filenames visible inside encrypted chats",
+                    checked = communicationPreferences.preserveOriginalFilenames,
+                    testTag = "comm_preserve_names_switch",
+                    onCheckedChange = {
+                        onUpdateCommunicationPreferences(
+                            communicationPreferences.copy(preserveOriginalFilenames = it)
+                        )
+                    }
+                )
+            }
+        }
+
         // Network Usage Statistics & Call Data Usage
         item(key = "network_stats_card") {
             SettingsSectionCard(
@@ -1378,7 +1323,7 @@ internal fun SettingsDataNetworksPage(
 }
 
 // ============================================================================
-// Category 9: Privacy & Security
+// Category 8: Privacy & Security
 // ============================================================================
 
 @Composable
@@ -1386,7 +1331,12 @@ internal fun SettingsPrivacySecurityPage(
     userEmail: String?,
     uniqueHandle: String?,
     chatPublicKeyB64: String?,
+    showOnlineStatus: Boolean,
+    friends: List<FriendRecord>,
+    blockedUsersCount: Int,
     appSettings: AppSettings,
+    onToggleShowOnlineStatus: (Boolean) -> Unit,
+    onOpenBlockedUsers: () -> Unit,
     onUpdateSettings: ((AppSettings) -> AppSettings) -> Unit,
     onOpenPrivacyPolicy: () -> Unit,
     onSignOut: () -> Unit,
@@ -1395,7 +1345,19 @@ internal fun SettingsPrivacySecurityPage(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
-    val hasDeviceLock = remember(context) { AppSettingsStore.canUseDeviceBiometric(context) }
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var showSelectContactsDialog by remember { mutableStateOf(false) }
+    var permissionRefreshTick by remember { mutableIntStateOf(0) }
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                permissionRefreshTick += 1
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     val firebaseUser = remember { Firebase.auth.currentUser }
     val lastSignInMs = firebaseUser?.metadata?.lastSignInTimestamp ?: 0L
@@ -1447,7 +1409,7 @@ internal fun SettingsPrivacySecurityPage(
             }
         }
 
-        // Read Receipts
+        // Read Receipts & Messaging Privacy
         item(key = "privacy_read_receipts_card") {
             SettingsSectionCard(
                 title = "Messaging Privacy"
@@ -1457,8 +1419,107 @@ internal fun SettingsPrivacySecurityPage(
                     title = "Read Receipts",
                     checked = appSettings.readReceiptsEnabled,
                     testTag = "sec_read_receipts_switch",
-                    onCheckedChange = { onUpdateSettings { s -> s.copy(readReceiptsEnabled = it) } }
+                    onCheckedChange = {
+                        onUpdateSettings { s -> s.copy(readReceiptsEnabled = it) }
+                        onFeedback(if (it) "Read receipts enabled" else "Read receipts disabled")
+                    }
                 )
+
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+                SettingsNavRow(
+                    icon = Icons.Filled.Block,
+                    title = if (blockedUsersCount == 0) {
+                        "Blocked Users"
+                    } else {
+                        "Blocked Users ($blockedUsersCount)"
+                    },
+                    testTag = "settings_privacy_blocked_users",
+                    onClick = onOpenBlockedUsers
+                )
+            }
+        }
+
+        // Visibility Controls (Online Visibility, Last Seen, Profile Visibility — moved from Accessibility)
+        item(key = "privacy_visibility_card") {
+            SettingsSectionCard(
+                title = "Visibility"
+            ) {
+                SettingsToggleItem(
+                    icon = Icons.Filled.RadioButtonChecked,
+                    title = "Online Visibility",
+                    checked = showOnlineStatus,
+                    testTag = "profile_online_status_switch",
+                    onCheckedChange = onToggleShowOnlineStatus
+                )
+
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+                SettingsToggleItem(
+                    icon = Icons.Filled.Schedule,
+                    title = "Last Seen",
+                    checked = appSettings.showLastSeen,
+                    testTag = "privacy_last_seen_switch",
+                    onCheckedChange = { enabled ->
+                        onUpdateSettings { s -> s.copy(showLastSeen = enabled) }
+                        onFeedback(if (enabled) "Last seen visible" else "Last seen hidden")
+                    }
+                )
+
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+                Text(
+                    text = "Profile Visibility",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Medium
+                )
+                ProfileVisibility.entries.forEach { vis ->
+                    val selected = appSettings.profileVisibility == vis
+                    Surface(
+                        onClick = {
+                            onUpdateSettings { it.copy(profileVisibility = vis) }
+                            if (vis == ProfileVisibility.SELECTED_FRIENDS) {
+                                showSelectContactsDialog = true
+                            } else {
+                                onFeedback("Profile visibility: ${vis.label}")
+                            }
+                        },
+                        shape = RoundedCornerShape(12.dp),
+                        color = if (selected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+                        else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
+                        border = BorderStroke(
+                            if (selected) 1.5.dp else 1.dp,
+                            if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("sec_profile_vis_${vis.name.lowercase()}")
+                    ) {
+                        Row(modifier = Modifier.padding(12.dp)) {
+                            Text(vis.label, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                }
+
+                if (appSettings.profileVisibility == ProfileVisibility.SELECTED_FRIENDS) {
+                    val selectedCount = appSettings.selectedProfileViewerUids.count { uid ->
+                        friends.any { it.friendUid == uid }
+                    }
+                    FilledTonalButton(
+                        onClick = { showSelectContactsDialog = true },
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("sec_choose_selected_contacts_button")
+                    ) {
+                        Icon(Icons.Filled.Group, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            if (selectedCount > 0) "Selected Contacts ($selectedCount) — Edit"
+                            else "Choose Selected Contacts"
+                        )
+                    }
+                }
             }
         }
 
@@ -1536,22 +1597,42 @@ internal fun SettingsPrivacySecurityPage(
             }
         }
 
-        // App Permissions
+        // App Permissions (dynamically refreshed on ON_RESUME)
         item(key = "app_permissions_card") {
-            val permissionsList = remember(context) {
+            val permissionsStatus = remember(context, permissionRefreshTick) {
                 buildList {
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                        add(Triple("Notifications", Manifest.permission.POST_NOTIFICATIONS, "Calls & chats"))
+                        add(
+                            "Notifications" to (
+                                ContextCompat.checkSelfPermission(
+                                    context,
+                                    Manifest.permission.POST_NOTIFICATIONS
+                                ) == PackageManager.PERMISSION_GRANTED
+                            )
+                        )
                     }
-                    add(Triple("Microphone", Manifest.permission.RECORD_AUDIO, "Voice calls & voice notes"))
-                    add(Triple("Camera", Manifest.permission.CAMERA, "Video calls"))
+                    add(
+                        "Microphone" to (
+                            ContextCompat.checkSelfPermission(
+                                context,
+                                Manifest.permission.RECORD_AUDIO
+                            ) == PackageManager.PERMISSION_GRANTED
+                        )
+                    )
+                    add(
+                        "Camera" to (
+                            ContextCompat.checkSelfPermission(
+                                context,
+                                Manifest.permission.CAMERA
+                            ) == PackageManager.PERMISSION_GRANTED
+                        )
+                    )
                 }
             }
             SettingsSectionCard(
                 title = "App Permissions"
             ) {
-                permissionsList.forEachIndexed { idx, (label, perm, _) ->
-                    val granted = ContextCompat.checkSelfPermission(context, perm) == PackageManager.PERMISSION_GRANTED
+                permissionsStatus.forEachIndexed { idx, (label, granted) ->
                     if (idx > 0) HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
@@ -1603,6 +1684,141 @@ internal fun SettingsPrivacySecurityPage(
                     testTag = "sec_open_privacy_policy",
                     onClick = onOpenPrivacyPolicy
                 )
+            }
+        }
+    }
+
+    if (showSelectContactsDialog) {
+        var draftSelected by remember(appSettings.selectedProfileViewerUids) {
+            mutableStateOf(appSettings.selectedProfileViewerUids)
+        }
+        val darkCardBrush = Brush.linearGradient(listOf(BrandHeroNavy, BrandHeroNavyDeep))
+        Dialog(
+            onDismissRequest = { showSelectContactsDialog = false },
+            properties = DialogProperties(usePlatformDefaultWidth = false)
+        ) {
+            Surface(
+                shape = RoundedCornerShape(24.dp),
+                color = Color.Transparent,
+                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f)),
+                shadowElevation = 12.dp,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp)
+                    .widthIn(max = 420.dp)
+                    .clip(RoundedCornerShape(24.dp))
+                    .background(darkCardBrush)
+            ) {
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                    modifier = Modifier.padding(20.dp)
+                ) {
+                    Text(
+                        text = "Select Contacts",
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.Bold,
+                        color = Color.White
+                    )
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 300.dp)
+                            .verticalScroll(rememberScrollState())
+                    ) {
+                        if (friends.isEmpty()) {
+                            Text(
+                                text = "You have no friends yet. Add friends in Chats to select them here.",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = Color.White.copy(alpha = 0.78f),
+                                modifier = Modifier.padding(vertical = 8.dp)
+                            )
+                        } else {
+                            friends.forEach { friend ->
+                                val isChecked = friend.friendUid in draftSelected
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .clickable {
+                                            draftSelected = if (isChecked) {
+                                                draftSelected - friend.friendUid
+                                            } else {
+                                                draftSelected + friend.friendUid
+                                            }
+                                        }
+                                        .padding(vertical = 6.dp, horizontal = 4.dp)
+                                ) {
+                                    Checkbox(
+                                        checked = isChecked,
+                                        onCheckedChange = { checked ->
+                                            draftSelected = if (checked) {
+                                                draftSelected + friend.friendUid
+                                            } else {
+                                                draftSelected - friend.friendUid
+                                            }
+                                        },
+                                        colors = CheckboxDefaults.colors(
+                                            checkedColor = MaterialTheme.colorScheme.primary,
+                                            uncheckedColor = Color.White.copy(alpha = 0.6f),
+                                            checkmarkColor = Color.White
+                                        )
+                                    )
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = friend.resolvedDisplayName(null),
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.Medium,
+                                            color = Color.White,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        if (friend.friendHandle.isNotBlank()) {
+                                            Text(
+                                                text = friend.friendHandle,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = Color.White.copy(alpha = 0.68f)
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        OutlinedButton(
+                            onClick = { showSelectContactsDialog = false },
+                            shape = RoundedCornerShape(14.dp),
+                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.24f)),
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.White),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(46.dp)
+                        ) { Text("Cancel") }
+                        Button(
+                            onClick = {
+                                onUpdateSettings {
+                                    it.copy(
+                                        profileVisibility = ProfileVisibility.SELECTED_FRIENDS,
+                                        selectedProfileViewerUids = draftSelected
+                                    )
+                                }
+                                showSelectContactsDialog = false
+                                onFeedback("Profile visibility updated (${draftSelected.size} selected)")
+                            },
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(46.dp)
+                                .testTag("sec_save_selected_contacts_button")
+                        ) { Text("Save", fontWeight = FontWeight.SemiBold) }
+                    }
+                }
             }
         }
     }

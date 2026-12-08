@@ -14,8 +14,6 @@ import com.example.drive.LocalUserDataStore
 import com.example.friends.AppCallRuntime
 import com.example.friends.AssignedTaskKind
 import com.example.friends.BlockedUserRecord
-import com.example.friends.CallAudioRecorder
-import com.example.friends.CallRecordingItem
 import com.example.friends.CallSession
 import com.example.friends.CallSettingsStore
 import com.example.friends.CallSignal
@@ -53,7 +51,10 @@ import com.example.friends.UserDirectoryEntry
 import com.example.friends.UserPresence
 import com.example.friends.UserProfile
 import com.example.friends.WebRtcCallManager
+import com.example.notifications.FcmTokenManager
+import com.example.notifications.IncomingCallRingingService
 import com.example.notifications.NotificationSettingsStore
+import com.example.notifications.PushRoutingStateStore
 import com.example.notifications.SocialNotificationHelper
 import com.example.settings.AppSettingsStore
 import com.example.settings.MediaDownloadPolicy
@@ -88,6 +89,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
@@ -333,9 +335,6 @@ class FriendsViewModel(
         result.toSet()
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptySet())
 
-    private val _callRecordings = MutableStateFlow<List<CallRecordingItem>>(emptyList())
-    val callRecordings: StateFlow<List<CallRecordingItem>> = _callRecordings.asStateFlow()
-
     private val _callVideoResolution = MutableStateFlow(CallSettingsStore.loadVideoResolution(appContext))
     val callVideoResolution: StateFlow<CallVideoResolution> = _callVideoResolution.asStateFlow()
 
@@ -352,11 +351,11 @@ class FriendsViewModel(
 
     init {
         SocialNotificationHelper.ensureChannels(appContext)
+        PushRoutingStateStore.setActiveSignedInUid(appContext, currentUserId)
         AppCallRuntime.ensureBound(
             context = appContext,
             userId = currentUserId,
             getPreferredVideoResolution = { _callVideoResolution.value },
-            onRecordingSaved = { refreshCallRecordings() },
             onFeedback = { msg -> _actionState.update { it.copy(message = msg, error = null) } }
         )
         ProcessLifecycleOwner.get().lifecycle.addObserver(this)
@@ -367,7 +366,18 @@ class FriendsViewModel(
         startPresenceEngine()
         startNotificationObservers()
         startLastMessagePreviewObserver()
-        refreshCallRecordings()
+        viewModelScope.launch(Dispatchers.IO) {
+            FcmTokenManager.syncCurrentTokenForSignedInUser(appContext)
+        }
+        viewModelScope.launch {
+            blockedUsers.collect { latestBlocked ->
+                PushRoutingStateStore.updateBlockedUids(
+                    appContext,
+                    currentUserId,
+                    latestBlocked.map { it.blockedUid }.toSet()
+                )
+            }
+        }
     }
 
     private fun startCallMediaSettingsObserver() {
@@ -400,6 +410,7 @@ class FriendsViewModel(
                     val remoteComm = CommunicationPreferences(
                         noiseCancellationDefault = remote.noiseCancellationDefault,
                         startAudioOnSpeaker = remote.startAudioOnSpeaker,
+                        startVideoWithCameraEnabled = _communicationPreferences.value.startVideoWithCameraEnabled,
                         allowIncomingCalls = remote.allowIncomingCalls,
                         vibrateOnIncomingCall = remote.vibrateOnIncomingCall,
                         silenceUnknownCallers = remote.silenceUnknownCallers,
@@ -554,28 +565,56 @@ class FriendsViewModel(
         viewModelScope.launch { publishCurrentPresence(online = false) }
     }
 
-    suspend fun setPresenceOfflineBeforeSignOut() {
-        withContext(NonCancellable) {
+    suspend fun setPresenceOfflineBeforeSignOut(timeoutMillis: Long = 450L): Boolean {
+        return withContext(NonCancellable) {
             isAppInForeground = false
             val profile = _actionState.value.profile
             val friendUids = friends.value.map { it.friendUid }
-            runCatching {
-                repository.publishPresence(
-                    online = false,
-                    showOnlineStatus = profile?.showOnlineStatus ?: true,
-                    displayName = profile?.displayName,
-                    handle = profile?.handle,
-                    chatPublicKey = profile?.chatPublicKey?.takeIf { it.isNotBlank() } ?: _myPublicKeyReady.value,
-                    friendUids = friendUids
-                )
-            }
+            withTimeoutOrNull(timeoutMillis) {
+                runCatching {
+                    repository.publishPresence(
+                        online = false,
+                        showOnlineStatus = profile?.showOnlineStatus ?: true,
+                        displayName = profile?.displayName,
+                        handle = profile?.handle,
+                        chatPublicKey = profile?.chatPublicKey?.takeIf { it.isNotBlank() } ?: _myPublicKeyReady.value,
+                        friendUids = friendUids
+                    )
+                }.isSuccess
+            } ?: false
         }
+    }
+
+    /**
+     * Immediately purges in-memory session state, active call runtime, ringing service,
+     * and local push-routing markers so offline logout completes instantaneously without
+     * exposing any previous user's information.
+     */
+    fun clearSessionStateImmediatelyForLogout() {
+        isAppInForeground = false
+        presenceHeartbeatJob?.cancel()
+        presenceHeartbeatJob = null
+        chatCollectJob?.cancel()
+        chatCollectJob = null
+        _chatState.value = EncryptedChatUiState()
+        _lastMessagePreviews.value = emptyMap()
+        _lastReactionPreviews.value = emptyMap()
+        _actionState.value = FriendsActionState()
+        PushRoutingStateStore.clearSessionRoutingStateOnLogout(appContext)
+        IncomingCallRingingService.stopRinging(appContext)
+        SocialNotificationHelper.cancelAllSocialNotifications(appContext)
+        AppCallRuntime.releaseForSignOut()
     }
 
     private fun startPresenceEngine() {
         // Republish whenever friend list changes so new friends can see our presence, avatar, and live display name
         viewModelScope.launch {
             friends.collect { latestFriends ->
+                PushRoutingStateStore.updateFriendUids(
+                    appContext,
+                    currentUserId,
+                    latestFriends.map { it.friendUid }.toSet()
+                )
                 // Keep open chat's FriendRecord synced with latest Firestore record
                 val activeUid = _chatState.value.friend?.friendUid
                 if (activeUid != null) {
@@ -880,22 +919,35 @@ class FriendsViewModel(
     }
 
     private fun startNotificationObservers() {
-        // Incoming call notifications
+        // Incoming call notifications (deduplicated with FCM push via PushRoutingStateStore)
         viewModelScope.launch {
             activeOrIncomingCall.collect { liveCall ->
                 if (liveCall != null && liveCall.calleeUid == currentUserId && liveCall.statusEnum == CallStatus.RINGING) {
-                    if (lastNotifiedCallId != liveCall.id) {
-                        lastNotifiedCallId = liveCall.id
-                        SocialNotificationHelper.showIncomingCallNotification(
-                            context = appContext,
-                            callId = liveCall.id,
-                            callerName = liveCall.callerName,
-                            callType = liveCall.callTypeEnum
-                        )
+                    val isBlocked = blockedUsers.value.any { it.blockedUid == liveCall.callerUid }
+                    val comm = _communicationPreferences.value
+                    val notif = NotificationSettingsStore.load(appContext)
+                    if (!isBlocked && notif.incomingCallAlerts && comm.allowIncomingCalls &&
+                        !PushRoutingStateStore.isCallTerminated(appContext, liveCall.id)
+                    ) {
+                        if (lastNotifiedCallId != liveCall.id &&
+                            PushRoutingStateStore.markIncomingCallNotifiedIfNew(appContext, liveCall.id)
+                        ) {
+                            lastNotifiedCallId = liveCall.id
+                            val isUnknown = friends.value.none { it.friendUid == liveCall.callerUid }
+                            SocialNotificationHelper.showIncomingCallNotification(
+                                context = appContext,
+                                callId = liveCall.id,
+                                callerName = liveCall.callerName,
+                                callType = liveCall.callTypeEnum,
+                                callerUid = liveCall.callerUid,
+                                isUnknownCaller = isUnknown
+                            )
+                        }
                     }
                 } else {
                     lastNotifiedCallId?.let { prevId ->
                         SocialNotificationHelper.cancelCallNotification(appContext, prevId)
+                        IncomingCallRingingService.stopRinging(appContext)
                         lastNotifiedCallId = null
                     }
                 }
@@ -903,8 +955,8 @@ class FriendsViewModel(
         }
 
         // Incoming chat message notifications:
-        // Collect directly from Firestore (not the StateFlow with an initial emptyMap) and persist
-        // last-notified timestamps per chatId so reopening the app NEVER re-notifies old messages.
+        // Collect directly from Firestore (not the StateFlow with an initial emptyMap) and coordinate
+        // with PushRoutingStateStore so FCM + live Firestore never post duplicate notifications.
         viewModelScope.launch {
             repository.observeChatSummaries(currentUserId)
                 .catch { err -> handleStreamError(err, "chatSummaryNotifications") }
@@ -930,6 +982,7 @@ class FriendsViewModel(
                         return@collect
                     }
                     val openChatId = _chatState.value.chatId
+                    val blockedUidSet = blockedUsers.value.map { it.blockedUid }.toSet()
                     val serverMarkers = serverChatReadMarkers.value.orEmpty()
                     val localMarkers = _localChatReadMarkers.value
                     var persistedUpdates: MutableMap<String, Long>? = null
@@ -942,14 +995,25 @@ class FriendsViewModel(
                             val lastRead = maxOf(serverMarkers[chatId] ?: 0L, localMarkers[chatId] ?: 0L)
                             val fromOther = summary.lastMessageSenderUid.isNotBlank() &&
                                 summary.lastMessageSenderUid != currentUserId
+                            val isBlockedSender = summary.lastMessageSenderUid in blockedUidSet
                             val isOpenNow = chatId == openChatId && isAppInForeground
-                            if (fromOther && !isOpenNow && summary.lastMessageAtMillis > lastRead) {
-                                SocialNotificationHelper.showChatMessageNotification(
+                            if (fromOther && !isBlockedSender && !isOpenNow && summary.lastMessageAtMillis > lastRead) {
+                                val shouldNotify = PushRoutingStateStore.markMessageNotifiedIfNew(
                                     context = appContext,
-                                    friendUid = summary.lastMessageSenderUid,
-                                    senderName = summary.lastMessageSenderName.ifBlank { "Chat" },
-                                    messageType = summary.lastMessageType
+                                    userId = currentUserId,
+                                    chatId = chatId,
+                                    messageId = null,
+                                    timestampMillis = summary.lastMessageAtMillis
                                 )
+                                if (shouldNotify) {
+                                    SocialNotificationHelper.showChatMessageNotification(
+                                        context = appContext,
+                                        friendUid = summary.lastMessageSenderUid,
+                                        senderName = summary.lastMessageSenderName.ifBlank { "Chat" },
+                                        messageType = summary.lastMessageType,
+                                        chatId = chatId
+                                    )
+                                }
                             }
                         }
                     }
@@ -1408,6 +1472,7 @@ class FriendsViewModel(
 
     fun openEncryptedChat(friend: FriendRecord) {
         val chatId = ChatCryptoManager.computeChatId(currentUserId, friend.friendUid)
+        PushRoutingStateStore.foregroundActiveChatId = chatId
         SocialNotificationHelper.cancelChatNotification(appContext, friend.friendUid)
         val openedAt = maxOf(
             System.currentTimeMillis(),
@@ -1695,11 +1760,12 @@ class FriendsViewModel(
                         repository.markChatRead(chatId, latestTs)
                         if (peerUid.isNotBlank() && (latestIncomingTs > 0L || (summary?.lastMessageSenderUid != currentUserId && (summary?.lastMessageAtMillis ?: 0L) > 0L))) {
                             val ackTs = maxOf(latestIncomingTs, summary?.lastMessageAtMillis ?: 0L)
+                            val sendReadReceipt = AppSettingsStore.current(appContext).readReceiptsEnabled
                             repository.updateChatDeliveryAndReadReceipts(
                                 chatId = chatId,
                                 peerUid = peerUid,
                                 deliveredAtMillis = ackTs,
-                                readAtMillis = ackTs
+                                readAtMillis = if (sendReadReceipt) ackTs else null
                             )
                         }
                     }
@@ -1714,6 +1780,12 @@ class FriendsViewModel(
         val myProfile = _actionState.value.profile ?: return
         val state = _chatState.value
         val friend = state.friend ?: return
+        if (blockedUsers.value.any { it.blockedUid == friend.friendUid }) {
+            _chatState.update {
+                it.copy(error = "You blocked this contact. Unblock them in Privacy & Security to send messages.")
+            }
+            return
+        }
 
         viewModelScope.launch {
             _chatState.update { it.copy(isSending = true, sendingProgressText = null, error = null) }
@@ -1927,27 +1999,44 @@ class FriendsViewModel(
                             ?: decryptAttachmentToFile(msg).getOrNull()
                         if (sourceFile != null && sourceFile.exists()) {
                             val sourceUri = Uri.fromFile(sourceFile)
+                            val commPrefs = _communicationPreferences.value
+                            val effectiveQuality = if (AppSettingsStore.current(appContext).dataSaverEnabled) {
+                                MediaShareQuality.DATA_SAVER
+                            } else {
+                                commPrefs.mediaShareQuality
+                            }
                             val prep = withContext(Dispatchers.IO) {
                                 when (msg.messageType) {
-                                    ChatMessageType.IMAGE -> MediaAttachmentHelper.prepareImagePayload(appContext, sourceUri)
+                                    ChatMessageType.IMAGE -> MediaAttachmentHelper.prepareImagePayload(
+                                        context = appContext,
+                                        uri = sourceUri,
+                                        mediaQuality = effectiveQuality,
+                                        autoCompress = commPrefs.autoCompressVideos,
+                                        preserveOriginalFilename = commPrefs.preserveOriginalFilenames
+                                    )
                                     ChatMessageType.VIDEO -> MediaAttachmentHelper.prepareBinaryPayload(
                                         context = appContext,
                                         uri = sourceUri,
                                         fallbackMimeType = msg.attachmentMimeType ?: "video/mp4",
                                         extractVideoThumbnail = false,
-                                        extractAudioOrVideoDuration = true
+                                        extractAudioOrVideoDuration = true,
+                                        preserveOriginalFilename = commPrefs.preserveOriginalFilenames,
+                                        autoCompressVideo = commPrefs.autoCompressVideos,
+                                        mediaQuality = effectiveQuality
                                     )
                                     ChatMessageType.AUDIO -> MediaAttachmentHelper.prepareBinaryPayload(
                                         context = appContext,
                                         uri = sourceUri,
                                         fallbackMimeType = msg.attachmentMimeType ?: "audio/mp4",
                                         extractVideoThumbnail = false,
-                                        extractAudioOrVideoDuration = true
+                                        extractAudioOrVideoDuration = true,
+                                        preserveOriginalFilename = commPrefs.preserveOriginalFilenames
                                     )
                                     else -> MediaAttachmentHelper.prepareBinaryPayload(
                                         context = appContext,
                                         uri = sourceUri,
-                                        fallbackMimeType = msg.attachmentMimeType ?: "application/octet-stream"
+                                        fallbackMimeType = msg.attachmentMimeType ?: "application/octet-stream",
+                                        preserveOriginalFilename = commPrefs.preserveOriginalFilenames
                                     )
                                 }
                             }
@@ -2095,6 +2184,19 @@ class FriendsViewModel(
         val myProfile = _actionState.value.profile ?: return
         val state = _chatState.value
         val friend = state.friend ?: return
+        if (blockedUsers.value.any { it.blockedUid == friend.friendUid }) {
+            _chatState.update {
+                it.copy(error = "You blocked this contact. Unblock them in Privacy & Security to send media.")
+            }
+            return
+        }
+
+        val commPrefs = _communicationPreferences.value
+        val effectiveQuality = if (AppSettingsStore.current(appContext).dataSaverEnabled) {
+            MediaShareQuality.DATA_SAVER
+        } else {
+            commPrefs.mediaShareQuality
+        }
 
         viewModelScope.launch {
             _chatState.update {
@@ -2102,25 +2204,36 @@ class FriendsViewModel(
             }
             val payloadResult = withContext(Dispatchers.IO) {
                 when (type) {
-                    ChatMessageType.IMAGE -> MediaAttachmentHelper.prepareImagePayload(appContext, uri)
+                    ChatMessageType.IMAGE -> MediaAttachmentHelper.prepareImagePayload(
+                        context = appContext,
+                        uri = uri,
+                        mediaQuality = effectiveQuality,
+                        autoCompress = commPrefs.autoCompressVideos,
+                        preserveOriginalFilename = commPrefs.preserveOriginalFilenames
+                    )
                     ChatMessageType.VIDEO -> MediaAttachmentHelper.prepareBinaryPayload(
                         context = appContext,
                         uri = uri,
                         fallbackMimeType = "video/mp4",
                         extractVideoThumbnail = false,
-                        extractAudioOrVideoDuration = true
+                        extractAudioOrVideoDuration = true,
+                        preserveOriginalFilename = commPrefs.preserveOriginalFilenames,
+                        autoCompressVideo = commPrefs.autoCompressVideos,
+                        mediaQuality = effectiveQuality
                     )
                     ChatMessageType.AUDIO -> MediaAttachmentHelper.prepareBinaryPayload(
                         context = appContext,
                         uri = uri,
                         fallbackMimeType = "audio/mp4",
                         extractVideoThumbnail = false,
-                        extractAudioOrVideoDuration = true
+                        extractAudioOrVideoDuration = true,
+                        preserveOriginalFilename = commPrefs.preserveOriginalFilenames
                     )
                     else -> MediaAttachmentHelper.prepareBinaryPayload(
                         context = appContext,
                         uri = uri,
-                        fallbackMimeType = "application/octet-stream"
+                        fallbackMimeType = "application/octet-stream",
+                        preserveOriginalFilename = commPrefs.preserveOriginalFilenames
                     )
                 }
             }
@@ -2458,11 +2571,12 @@ class FriendsViewModel(
             if (!message.isMine) {
                 viewModelScope.launch(Dispatchers.IO) {
                     if (peerUid.isNotBlank()) {
+                        val sendReadReceipt = AppSettingsStore.current(appContext).readReceiptsEnabled
                         repository.updateChatDeliveryAndReadReceipts(
                             chatId = chatId,
                             peerUid = peerUid,
                             deliveredAtMillis = message.timestampMillis,
-                            readAtMillis = message.timestampMillis
+                            readAtMillis = if (sendReadReceipt) message.timestampMillis else null
                         )
                     }
                     repository.deleteMessageAndChunks(chatId, message.id, currentUserId)
@@ -2673,6 +2787,7 @@ class FriendsViewModel(
     }
 
     fun closeEncryptedChat() {
+        PushRoutingStateStore.foregroundActiveChatId = null
         chatCollectJob?.cancel()
         chatCollectJob = null
         _chatState.value = EncryptedChatUiState()
@@ -3019,6 +3134,12 @@ class FriendsViewModel(
             _actionState.update { it.copy(error = "Profile is still initializing. Try again shortly.") }
             return
         }
+        if (blockedUsers.value.any { it.blockedUid == friend.friendUid }) {
+            _actionState.update {
+                it.copy(error = "You blocked this contact. Unblock them in Privacy & Security before calling.")
+            }
+            return
+        }
         viewModelScope.launch {
             repository.startCall(myProfile, friend, callType)
                 .onFailure { err ->
@@ -3069,42 +3190,6 @@ class FriendsViewModel(
 
     fun toggleCallNoiseCancellation() {
         AppCallRuntime.toggleNoiseCancellation()
-    }
-
-    fun toggleCallRecording() {
-        AppCallRuntime.toggleRecording()
-    }
-
-    fun refreshCallRecordings() {
-        viewModelScope.launch(Dispatchers.IO) {
-            val items = CallAudioRecorder.listRecordings(appContext)
-            _callRecordings.value = items
-        }
-    }
-
-    fun deleteCallRecording(item: CallRecordingItem) {
-        viewModelScope.launch(Dispatchers.IO) {
-            val deleted = CallAudioRecorder.deleteRecording(item.file)
-            val updated = CallAudioRecorder.listRecordings(appContext)
-            _callRecordings.value = updated
-            if (deleted) {
-                _actionState.update { it.copy(message = "Deleted call recording", error = null) }
-            }
-        }
-    }
-
-    fun exportCallRecording(item: CallRecordingItem, destUri: Uri) {
-        viewModelScope.launch(Dispatchers.IO) {
-            CallAudioRecorder.exportRecordingToUri(appContext, item.file, destUri)
-                .onSuccess {
-                    _actionState.update { it.copy(message = "Saved call recording to device", error = null) }
-                }
-                .onFailure { err ->
-                    _actionState.update {
-                        it.copy(error = err.localizedMessage ?: "Couldn't export recording")
-                    }
-                }
-        }
     }
 
     fun setCallVideoResolution(resolution: CallVideoResolution) {
@@ -3224,24 +3309,6 @@ class FriendsViewModel(
                 _actionState.update {
                     it.copy(error = firstError?.localizedMessage ?: "Couldn't delete call records")
                 }
-            }
-        }
-    }
-
-    fun deleteCallRecordings(items: List<CallRecordingItem>) {
-        if (items.isEmpty()) return
-        viewModelScope.launch(Dispatchers.IO) {
-            var deletedCount = 0
-            items.forEach { item ->
-                if (CallAudioRecorder.deleteRecording(item.file)) {
-                    deletedCount++
-                }
-            }
-            val updated = CallAudioRecorder.listRecordings(appContext)
-            _callRecordings.value = updated
-            if (deletedCount > 0) {
-                val label = if (deletedCount == 1) "call recording" else "$deletedCount call recordings"
-                _actionState.update { it.copy(message = "Deleted $label", error = null) }
             }
         }
     }

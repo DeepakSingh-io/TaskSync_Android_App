@@ -218,6 +218,17 @@ enum class VaultAutoLockTimeout(val label: String, val timeoutMs: Long) {
     }
 }
 
+enum class MediaDisplayResolution(val label: String, val subtitle: String, val maxPreviewPx: Int) {
+    DATA_SAVER("Data Saver", "Compact previews for fast scrolling", 720),
+    STANDARD("Standard", "Balanced clarity for chat & media viewing", 1280),
+    HIGH("High Quality", "Full-detail photo & media previews", 2048);
+
+    companion object {
+        fun fromRaw(raw: String?): MediaDisplayResolution =
+            entries.firstOrNull { it.name.equals(raw, ignoreCase = true) } ?: STANDARD
+    }
+}
+
 data class AppSettings(
     // Tasks & Actions
     val defaultTaskPriority: TaskPriority = TaskPriority.MEDIUM,
@@ -250,6 +261,7 @@ data class AppSettings(
     val screenReaderEnhanced: Boolean = false,
     val reducedAnimations: Boolean = false,
     val highContrastMode: Boolean = false,
+    val mediaDisplayResolution: MediaDisplayResolution = MediaDisplayResolution.STANDARD,
 
     // Data & Networks
     val dataSaverEnabled: Boolean = false,
@@ -281,12 +293,11 @@ data class AppSettings(
 data class StorageBreakdown(
     val cacheBytes: Long,
     val tempPreviewBytes: Long,
-    val callRecordingsBytes: Long,
     val internalVaultBytes: Long,
     val mediaRecentsCount: Int
 ) {
     val totalManagedBytes: Long
-        get() = cacheBytes + callRecordingsBytes + internalVaultBytes
+        get() = cacheBytes + internalVaultBytes
 }
 
 data class NetworkUsageSnapshot(
@@ -427,6 +438,9 @@ object AppSettingsStore {
             screenReaderEnhanced = p.getBoolean(KEY_SCREEN_READER_ENHANCED, false),
             reducedAnimations = p.getBoolean(KEY_REDUCED_ANIMATIONS, false),
             highContrastMode = p.getBoolean(KEY_HIGH_CONTRAST, false),
+            mediaDisplayResolution = MediaDisplayResolution.fromRaw(
+                p.getString(KEY_MEDIA_DISPLAY_RESOLUTION, MediaDisplayResolution.STANDARD.name)
+            ),
             dataSaverEnabled = p.getBoolean(KEY_DATA_SAVER, false),
             syncNetworkPreference = SyncNetworkPreference.fromRaw(p.getString(KEY_SYNC_NET_PREF, SyncNetworkPreference.WIFI_AND_MOBILE.name)),
             autoDownloadWifi = MediaDownloadPolicy.fromRaw(p.getString(KEY_AUTO_DL_WIFI, MediaDownloadPolicy.ALL.name)),
@@ -474,6 +488,7 @@ object AppSettingsStore {
             .putBoolean(KEY_SCREEN_READER_ENHANCED, s.screenReaderEnhanced)
             .putBoolean(KEY_REDUCED_ANIMATIONS, s.reducedAnimations)
             .putBoolean(KEY_HIGH_CONTRAST, s.highContrastMode)
+            .putString(KEY_MEDIA_DISPLAY_RESOLUTION, s.mediaDisplayResolution.name)
             .putBoolean(KEY_DATA_SAVER, s.dataSaverEnabled)
             .putString(KEY_SYNC_NET_PREF, s.syncNetworkPreference.name)
             .putString(KEY_AUTO_DL_WIFI, s.autoDownloadWifi.name)
@@ -593,14 +608,12 @@ object AppSettingsStore {
         val cacheBytes = dirSize(app.cacheDir)
         val tempPreviewBytes = listOf("vault_preview", "chat_media", "media_docs")
             .sumOf { dirSize(File(app.cacheDir, it)) }
-        val callRecordingsBytes = dirSize(File(app.filesDir, "call_recordings"))
         val internalVaultBytes = dirSize(File(app.filesDir, "vault_data_$currentUserId"))
         val recentsPrefs = app.getSharedPreferences(MEDIA_RECENTS_PREFS, Context.MODE_PRIVATE)
         val recentsCount = recentsPrefs.getStringSet("picked_uris", emptySet())?.size ?: 0
         return StorageBreakdown(
             cacheBytes = cacheBytes,
             tempPreviewBytes = tempPreviewBytes,
-            callRecordingsBytes = callRecordingsBytes,
             internalVaultBytes = internalVaultBytes,
             mediaRecentsCount = recentsCount
         )
@@ -1344,6 +1357,7 @@ object AppSettingsStore {
     private const val KEY_SCREEN_READER_ENHANCED = "screen_reader_enhanced"
     private const val KEY_REDUCED_ANIMATIONS = "reduced_animations"
     private const val KEY_HIGH_CONTRAST = "high_contrast_mode"
+    private const val KEY_MEDIA_DISPLAY_RESOLUTION = "media_display_resolution"
     private const val KEY_DATA_SAVER = "data_saver_enabled"
     private const val KEY_SYNC_NET_PREF = "sync_network_pref"
     private const val KEY_AUTO_DL_WIFI = "auto_dl_wifi"

@@ -18,6 +18,9 @@ import android.util.Base64
 import android.util.Log
 import androidx.core.content.ContextCompat
 import com.example.R
+import com.example.notifications.NotificationSettingsStore
+import com.example.notifications.PushRoutingStateStore
+import com.example.settings.AppSettingsStore
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -50,8 +53,6 @@ data class LiveCallUiState(
     val hasRemoteVideoFrames: Boolean = false,
     val connectionStatus: WebRtcConnectionStatus = WebRtcConnectionStatus.IDLE,
     val elapsedSeconds: Int = 0,
-    val isRecording: Boolean = false,
-    val recordingSeconds: Int = 0,
     val webRtcStarted: Boolean = false,
     val hasAudioPermission: Boolean = false,
     val hasCameraPermission: Boolean = false,
@@ -87,7 +88,7 @@ class LiveCallController(
         seq: Long
     ) -> Unit,
     private val clearVideoFrame: suspend (callId: String) -> Unit,
-    private val onRecordingSaved: (CallRecordingItem) -> Unit,
+    private val onRingingTimeout: (CallSession) -> Unit,
     private val onFeedback: (String) -> Unit
 ) {
     private val _uiState = MutableStateFlow(LiveCallUiState(videoResolution = getPreferredVideoResolution()))
@@ -101,7 +102,7 @@ class LiveCallController(
     private var cloudVideoCollectorJob: Job? = null
     private var managerObserversJob: Job? = null
     private var elapsedTimerJob: Job? = null
-    private var recordingTimerJob: Job? = null
+    private var ringingTimeoutJob: Job? = null
     private var iceWatchdogJob: Job? = null
     private var cloudFallbackWatchdogJob: Job? = null
     private val processedSignalIds = LinkedHashSet<String>()
@@ -150,8 +151,15 @@ class LiveCallController(
             processedSignalIds.clear()
             cloudFrameSeq.set(0L)
             lastDecodedPeerSeq = -1L
-            val selectedRes = getPreferredVideoResolution()
+            val appSettings = AppSettingsStore.current(appContext)
+            val preferredRes = getPreferredVideoResolution()
+            val selectedRes = if (appSettings.callLowDataMode || appSettings.dataSaverEnabled) {
+                CallVideoResolution.LOW
+            } else {
+                preferredRes
+            }
             val commPrefs = CallSettingsStore.loadCommunicationPreferences(appContext)
+            val initialCameraEnabled = isVideo && commPrefs.startVideoWithCameraEnabled
 
             val manager = WebRtcCallManager(
                 context = appContext,
@@ -174,7 +182,7 @@ class LiveCallController(
                 isMinimized = false,
                 isMuted = false,
                 isSpeakerOn = isVideo || commPrefs.startAudioOnSpeaker,
-                isCameraEnabled = isVideo,
+                isCameraEnabled = initialCameraEnabled,
                 isNoiseCancellationOn = commPrefs.noiseCancellationDefault,
                 isFrontCamera = true,
                 hasAudioPermission = hasAudio,
@@ -187,8 +195,8 @@ class LiveCallController(
                 startCloudVideoCollection(session.id)
             }
 
-            // Immediately start local camera preview for outgoing video call
-            if (isVideo && !isIncoming && hasCamera) {
+            // Immediately start local camera preview for outgoing video call when camera starts enabled
+            if (initialCameraEnabled && !isIncoming && hasCamera) {
                 manager.startLocalCameraPreviewIfNeeded(hasCamera)
             }
         } else {
@@ -203,20 +211,23 @@ class LiveCallController(
         // Manage ringing tune & vibration + promote foreground service EARLY during outgoing ringing
         // so backgrounding the app while dialing never blocks Android 12+/14+ mic/network connection!
         if (isRinging) {
-            ensureRinging(session.id, isIncoming)
+            val isUnknownCaller = isIncoming && !PushRoutingStateStore.isKnownFriend(appContext, currentUserId, session.callerUid)
+            ensureRinging(session.id, isIncoming, isUnknownCaller)
+            ensureRingingTimeoutRunning(session)
             if (!isIncoming && hasAudio) {
                 OngoingCallService.startOrUpdate(
                     context = appContext,
                     callId = session.id,
                     peerName = peerName,
                     isVideo = isVideo,
-                    isRecording = false,
                     isMuted = _uiState.value.isMuted,
                     statusLabel = if (isVideo) "Calling video…" else "Calling audio…"
                 )
             }
         } else {
             stopRinging()
+            ringingTimeoutJob?.cancel()
+            ringingTimeoutJob = null
         }
 
         // Manage active call lifecycle (WebRTC start, AudioManager, Timer, Watchdog, Background FGS)
@@ -250,7 +261,6 @@ class LiveCallController(
             callId = session.id,
             peerName = peerName,
             isVideo = isVideo,
-            isRecording = false,
             isMuted = _uiState.value.isMuted,
             statusLabel = "Connecting…"
         )
@@ -617,47 +627,6 @@ class LiveCallController(
         onFeedback(if (next) "Background noise cancellation enabled" else "Background noise cancellation off")
     }
 
-    fun toggleRecording() {
-        val session = activeSession ?: return
-        if (session.callTypeEnum == CallType.VIDEO) return
-        val manager = _webRtcManager.value ?: return
-        if (!_uiState.value.webRtcStarted) {
-            onFeedback("Wait until the call connects before recording audio.")
-            return
-        }
-        val peerName = if (session.calleeUid == currentUserId) session.callerName else session.calleeName
-        if (_uiState.value.isRecording) {
-            val saved = manager.stopAudioRecording()
-            recordingTimerJob?.cancel()
-            recordingTimerJob = null
-            _uiState.update { it.copy(isRecording = false, recordingSeconds = 0) }
-            updateOngoingServiceNotification()
-            if (saved != null) {
-                onRecordingSaved(saved)
-                onFeedback("Call audio recording saved (${MediaAttachmentHelper.formatSeconds(saved.durationSec)})")
-            } else {
-                onFeedback("Recording stopped")
-            }
-        } else {
-            manager.startAudioRecording(peerName)
-                .onSuccess {
-                    _uiState.update { it.copy(isRecording = true, recordingSeconds = 0) }
-                    updateOngoingServiceNotification()
-                    recordingTimerJob?.cancel()
-                    recordingTimerJob = scope.launch {
-                        while (isActive) {
-                            delay(1000L)
-                            _uiState.update { it.copy(recordingSeconds = it.recordingSeconds + 1) }
-                        }
-                    }
-                    onFeedback("Recording call audio…")
-                }
-                .onFailure { err ->
-                    onFeedback(err.localizedMessage ?: "Couldn't start audio recording")
-                }
-        }
-    }
-
     fun tearDownImmediately() {
         val endedCallId = activeSession?.id
         activeSession = null
@@ -676,8 +645,8 @@ class LiveCallController(
         managerObserversJob = null
         elapsedTimerJob?.cancel()
         elapsedTimerJob = null
-        recordingTimerJob?.cancel()
-        recordingTimerJob = null
+        ringingTimeoutJob?.cancel()
+        ringingTimeoutJob = null
         iceWatchdogJob?.cancel()
         iceWatchdogJob = null
         cloudFallbackWatchdogJob?.cancel()
@@ -694,11 +663,7 @@ class LiveCallController(
 
         val manager = _webRtcManager.value
         _webRtcManager.value = null
-        val savedRecording = manager?.release()
-        if (savedRecording != null) {
-            onRecordingSaved(savedRecording)
-            onFeedback("Call audio recording saved")
-        }
+        manager?.release()
         restoreAudioRouting()
     }
 
@@ -727,7 +692,6 @@ class LiveCallController(
             callId = session.id,
             peerName = peerName,
             isVideo = isVideo,
-            isRecording = state.isRecording,
             isMuted = state.isMuted,
             statusLabel = label
         )
@@ -743,50 +707,68 @@ class LiveCallController(
         }
     }
 
-    private fun ensureRinging(callId: String, isIncoming: Boolean) {
+    private fun ensureRingingTimeoutRunning(session: CallSession) {
+        if (ringingTimeoutJob?.isActive == true) return
+        ringingTimeoutJob = scope.launch {
+            delay(45_000L)
+            val current = activeSession ?: return@launch
+            if (current.id == session.id && current.statusEnum == CallStatus.RINGING) {
+                onRingingTimeout(current)
+            }
+        }
+    }
+
+    private fun ensureRinging(callId: String, isIncoming: Boolean, isUnknownCaller: Boolean) {
         val key = "${callId}_${isIncoming}"
         if (ringingCallKey == key) return
         stopRinging()
         ringingCallKey = key
 
-        val rawRes = if (isIncoming) R.raw.incoming_call_tune else R.raw.outgoing_call_tune
-        val audioUsage = if (isIncoming) {
-            AudioAttributes.USAGE_NOTIFICATION_RINGTONE
-        } else {
-            AudioAttributes.USAGE_VOICE_COMMUNICATION_SIGNALLING
-        }
+        val notifPrefs = NotificationSettingsStore.load(appContext)
+        val commPrefs = CallSettingsStore.loadCommunicationPreferences(appContext)
+        val silencedUnknown = isIncoming && isUnknownCaller && commPrefs.silenceUnknownCallers
+        if (silencedUnknown) return
 
-        val started = runCatching {
-            val afd = appContext.resources.openRawResourceFd(rawRes)
-            val mp = MediaPlayer().apply {
-                setAudioAttributes(
-                    AudioAttributes.Builder()
-                        .setUsage(audioUsage)
-                        .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
-                        .build()
-                )
-                setDataSource(afd.fileDescriptor, afd.startOffset, afd.length)
-                afd.close()
-                isLooping = true
-                prepare()
-                start()
+        val shouldPlayAudio = !isIncoming || notifPrefs.soundEnabled
+        if (shouldPlayAudio) {
+            val rawRes = if (isIncoming) R.raw.incoming_call_tune else R.raw.outgoing_call_tune
+            val audioUsage = if (isIncoming) {
+                AudioAttributes.USAGE_NOTIFICATION_RINGTONE
+            } else {
+                AudioAttributes.USAGE_VOICE_COMMUNICATION_SIGNALLING
             }
-            ringingPlayer = mp
-            true
-        }.getOrElse { err ->
-            Log.w(TAG, "Custom ringing tune failed", err)
-            false
-        }
 
-        if (!started && !isIncoming) {
-            runCatching {
-                fallbackTone = ToneGenerator(AudioManager.STREAM_VOICE_CALL, 70).apply {
-                    startTone(ToneGenerator.TONE_SUP_RINGTONE)
+            val started = runCatching {
+                val afd = appContext.resources.openRawResourceFd(rawRes)
+                val mp = MediaPlayer().apply {
+                    setAudioAttributes(
+                        AudioAttributes.Builder()
+                            .setUsage(audioUsage)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                            .build()
+                    )
+                    setDataSource(afd.fileDescriptor, afd.startOffset, afd.length)
+                    afd.close()
+                    isLooping = true
+                    prepare()
+                    start()
+                }
+                ringingPlayer = mp
+                true
+            }.getOrElse { err ->
+                Log.w(TAG, "Custom ringing tune failed", err)
+                false
+            }
+
+            if (!started && !isIncoming) {
+                runCatching {
+                    fallbackTone = ToneGenerator(AudioManager.STREAM_VOICE_CALL, 70).apply {
+                        startTone(ToneGenerator.TONE_SUP_RINGTONE)
+                    }
                 }
             }
         }
 
-        val commPrefs = CallSettingsStore.loadCommunicationPreferences(appContext)
         if (isIncoming && commPrefs.vibrateOnIncomingCall) {
             runCatching {
                 val vibrator = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {

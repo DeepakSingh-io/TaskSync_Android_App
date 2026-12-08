@@ -92,6 +92,7 @@ enum class MediaShareQuality(val label: String, val subtitle: String, val jpegQu
 data class CommunicationPreferences(
     val noiseCancellationDefault: Boolean = true,
     val startAudioOnSpeaker: Boolean = false,
+    val startVideoWithCameraEnabled: Boolean = true,
     val allowIncomingCalls: Boolean = true,
     val vibrateOnIncomingCall: Boolean = true,
     val silenceUnknownCallers: Boolean = true,
@@ -105,6 +106,7 @@ object CallSettingsStore {
     private const val KEY_VIDEO_RESOLUTION = "call_video_resolution"
     private const val KEY_NOISE_CANCEL = "call_noise_cancel_default"
     private const val KEY_START_SPEAKER = "call_start_audio_speaker"
+    private const val KEY_START_VIDEO_CAMERA = "call_start_video_camera"
     private const val KEY_ALLOW_INCOMING = "call_allow_incoming"
     private const val KEY_VIBRATE_INCOMING = "call_vibrate_incoming"
     private const val KEY_SILENCE_UNKNOWN = "call_silence_unknown"
@@ -127,6 +129,7 @@ object CallSettingsStore {
         return CommunicationPreferences(
             noiseCancellationDefault = prefs.getBoolean(KEY_NOISE_CANCEL, true),
             startAudioOnSpeaker = prefs.getBoolean(KEY_START_SPEAKER, false),
+            startVideoWithCameraEnabled = prefs.getBoolean(KEY_START_VIDEO_CAMERA, true),
             allowIncomingCalls = prefs.getBoolean(KEY_ALLOW_INCOMING, true),
             vibrateOnIncomingCall = prefs.getBoolean(KEY_VIBRATE_INCOMING, true),
             silenceUnknownCallers = prefs.getBoolean(KEY_SILENCE_UNKNOWN, true),
@@ -141,6 +144,7 @@ object CallSettingsStore {
         prefs.edit()
             .putBoolean(KEY_NOISE_CANCEL, value.noiseCancellationDefault)
             .putBoolean(KEY_START_SPEAKER, value.startAudioOnSpeaker)
+            .putBoolean(KEY_START_VIDEO_CAMERA, value.startVideoWithCameraEnabled)
             .putBoolean(KEY_ALLOW_INCOMING, value.allowIncomingCalls)
             .putBoolean(KEY_VIBRATE_INCOMING, value.vibrateOnIncomingCall)
             .putBoolean(KEY_SILENCE_UNKNOWN, value.silenceUnknownCallers)

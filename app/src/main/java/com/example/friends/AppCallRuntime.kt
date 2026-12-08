@@ -3,6 +3,9 @@ package com.example.friends
 import android.content.Context
 import android.util.Log
 import com.example.data.TaskSyncRepository
+import com.example.notifications.IncomingCallRingingService
+import com.example.notifications.NotificationSettingsStore
+import com.example.notifications.PushRoutingStateStore
 import com.example.notifications.SocialNotificationHelper
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -27,6 +30,8 @@ import kotlinx.coroutines.withContext
  * 2. Putting the app in the background while dialing/connecting keeps signaling, ICE, and audio
  *    routing fully active via [OngoingCallService].
  * 3. Re-opening the app seamlessly re-attaches the UI to the live call without dropping packets.
+ * 4. Coordinates cleanly with [IncomingCallRingingService] and [PushRoutingStateStore] so
+ *    duplicate notifications, missed calls, timeouts, and blocked callers are handled consistently.
  */
 object AppCallRuntime {
     private const val TAG = "AppCallRuntime"
@@ -56,11 +61,10 @@ object AppCallRuntime {
 
     private var uiStateMirrorJob: Job? = null
     private var webRtcMirrorJob: Job? = null
+    private val previouslyRingingIncomingIds = LinkedHashMap<String, CallSession>()
 
     @Volatile
     private var preferredResolutionProvider: () -> CallVideoResolution = { CallVideoResolution.AUTO }
-    @Volatile
-    private var onRecordingSavedCallback: ((CallRecordingItem) -> Unit)? = null
     @Volatile
     private var onFeedbackCallback: ((String) -> Unit)? = null
 
@@ -69,13 +73,11 @@ object AppCallRuntime {
         context: Context,
         userId: String,
         getPreferredVideoResolution: () -> CallVideoResolution,
-        onRecordingSaved: (CallRecordingItem) -> Unit,
         onFeedback: (String) -> Unit
     ) {
         val appCtx = context.applicationContext
         appContextRef = appCtx
         preferredResolutionProvider = getPreferredVideoResolution
-        onRecordingSavedCallback = onRecordingSaved
         onFeedbackCallback = onFeedback
 
         if (boundUserId == userId && controller != null) {
@@ -136,7 +138,9 @@ object AppCallRuntime {
             clearVideoFrame = { callId ->
                 repo.clearCallVideoFrame(callId)
             },
-            onRecordingSaved = { item -> onRecordingSavedCallback?.invoke(item) },
+            onRingingTimeout = { timedOutSession ->
+                handleRingingTimeout(timedOutSession, userId)
+            },
             onFeedback = { msg -> onFeedbackCallback?.invoke(msg) }
         )
         controller = ctrl
@@ -158,6 +162,7 @@ object AppCallRuntime {
                     emit(emptyList())
                 }
                 .collect { list ->
+                    handleMissedCallTransitions(appCtx, userId, list)
                     _calls.value = list
                 }
         }
@@ -165,15 +170,28 @@ object AppCallRuntime {
         liveSyncJob?.cancel()
         liveSyncJob = processScope.launch {
             combine(_calls, dismissedCallIds) { list, dismissed ->
-                val cutoffMillis = System.currentTimeMillis() - 10L * 60L * 1000L
+                val cutoffMillis = System.currentTimeMillis() - 90L * 1000L
+                val notifPrefs = NotificationSettingsStore.load(appCtx)
+                val commPrefs = CallSettingsStore.loadCommunicationPreferences(appCtx)
                 list.firstOrNull { session ->
+                    val isIncoming = session.calleeUid == userId
+                    val isBlocked = isIncoming && PushRoutingStateStore.isUserBlocked(appCtx, userId, session.callerUid)
+                    val incomingAllowed = !isIncoming || (notifPrefs.incomingCallAlerts && commPrefs.allowIncomingCalls)
+                    val isFreshRinging = session.statusEnum == CallStatus.ACTIVE ||
+                        session.createdAt == null ||
+                        session.createdAtMillis >= cutoffMillis
                     session.isLive &&
                         session.id !in dismissed &&
-                        (session.statusEnum == CallStatus.ACTIVE ||
-                            session.createdAt == null ||
-                            session.createdAtMillis >= cutoffMillis)
+                        !isBlocked &&
+                        incomingAllowed &&
+                        !PushRoutingStateStore.isCallTerminated(appCtx, session.id) &&
+                        isFreshRinging
                 }
             }.collect { liveCall ->
+                if (liveCall != null) {
+                    // UI/runtime is taking ownership of ringing/active state — stop any duplicate background ring service
+                    IncomingCallRingingService.stopRinging(appCtx)
+                }
                 _activeOrIncomingCall.value = liveCall
                 ctrl.syncCallSession(liveCall)
             }
@@ -193,8 +211,65 @@ object AppCallRuntime {
         }
     }
 
+    private fun handleMissedCallTransitions(context: Context, userId: String, currentList: List<CallSession>) {
+        val byId = currentList.associateBy { it.id }
+        val toRemove = mutableListOf<String>()
+        previouslyRingingIncomingIds.forEach { (callId, prevSession) ->
+            val latest = byId[callId]
+            if (latest == null || (latest.statusEnum == CallStatus.ENDED && !latest.wasAnswered)) {
+                toRemove.add(callId)
+                IncomingCallRingingService.stopRinging(context, callId)
+                SocialNotificationHelper.cancelCallNotification(context, callId)
+                if (!PushRoutingStateStore.isUserBlocked(context, userId, prevSession.callerUid)) {
+                    SocialNotificationHelper.showMissedCallNotification(
+                        context = context,
+                        callId = callId,
+                        callerUid = prevSession.callerUid,
+                        callerName = prevSession.callerName,
+                        callType = prevSession.callTypeEnum
+                    )
+                }
+            } else if (latest.statusEnum != CallStatus.RINGING) {
+                toRemove.add(callId)
+                IncomingCallRingingService.stopRinging(context, callId)
+                SocialNotificationHelper.cancelCallNotification(context, callId)
+            }
+        }
+        toRemove.forEach { previouslyRingingIncomingIds.remove(it) }
+
+        currentList.forEach { session ->
+            if (session.calleeUid == userId &&
+                session.statusEnum == CallStatus.RINGING &&
+                !PushRoutingStateStore.isUserBlocked(context, userId, session.callerUid)
+            ) {
+                previouslyRingingIncomingIds[session.id] = session
+            }
+        }
+    }
+
+    private fun handleRingingTimeout(session: CallSession, userId: String) {
+        val ctx = appContextRef ?: return
+        val isIncoming = session.calleeUid == userId
+        if (isIncoming) {
+            PushRoutingStateStore.markCallTerminated(ctx, session.id)
+            dismissedCallIds.update { it + session.id }
+            IncomingCallRingingService.stopRinging(ctx, session.id)
+            SocialNotificationHelper.cancelCallNotification(ctx, session.id)
+            SocialNotificationHelper.showMissedCallNotification(
+                context = ctx,
+                callId = session.id,
+                callerUid = session.callerUid,
+                callerName = session.callerName,
+                callType = session.callTypeEnum
+            )
+            controller?.tearDownImmediately()
+        } else {
+            onFeedbackCallback?.invoke("No answer from ${session.calleeName}")
+            endCall(session.id)
+        }
+    }
+
     fun detachUiCallbacks() {
-        onRecordingSavedCallback = null
         onFeedbackCallback = null
     }
 
@@ -203,6 +278,7 @@ object AppCallRuntime {
     fun acceptCall(callId: String) {
         val ctx = appContextRef
         if (ctx != null) {
+            IncomingCallRingingService.stopRinging(ctx, callId)
             SocialNotificationHelper.cancelCallNotification(ctx, callId)
         }
         val answeredAt = System.currentTimeMillis()
@@ -226,7 +302,11 @@ object AppCallRuntime {
     fun declineCall(callId: String) {
         val endedAt = System.currentTimeMillis()
         dismissedCallIds.update { it + callId }
-        appContextRef?.let { SocialNotificationHelper.cancelCallNotification(it, callId) }
+        appContextRef?.let { ctx ->
+            PushRoutingStateStore.markCallTerminated(ctx, callId)
+            IncomingCallRingingService.stopRinging(ctx, callId)
+            SocialNotificationHelper.cancelCallNotification(ctx, callId)
+        }
         controller?.tearDownImmediately()
         processScope.launch {
             withContext(NonCancellable) {
@@ -258,7 +338,11 @@ object AppCallRuntime {
             0
         }
         dismissedCallIds.update { it + callId }
-        appContextRef?.let { SocialNotificationHelper.cancelCallNotification(it, callId) }
+        appContextRef?.let { ctx ->
+            PushRoutingStateStore.markCallTerminated(ctx, callId)
+            IncomingCallRingingService.stopRinging(ctx, callId)
+            SocialNotificationHelper.cancelCallNotification(ctx, callId)
+        }
         controller?.tearDownImmediately()
         processScope.launch {
             withContext(NonCancellable) {
@@ -280,13 +364,13 @@ object AppCallRuntime {
     fun toggleCamera() = controller?.toggleCamera()
     fun switchCamera() = controller?.switchCamera()
     fun toggleNoiseCancellation() = controller?.toggleNoiseCancellation()
-    fun toggleRecording() = controller?.toggleRecording()
     fun updateVideoResolution(res: CallVideoResolution) = controller?.updateVideoResolution(res)
 
     @Synchronized
     fun releaseForSignOut() {
         OngoingCallService.onEndCallRequested = null
         OngoingCallService.onToggleMuteRequested = null
+        appContextRef?.let { IncomingCallRingingService.stopRinging(it) }
         callsCollectorJob?.cancel()
         callsCollectorJob = null
         liveSyncJob?.cancel()
@@ -295,6 +379,7 @@ object AppCallRuntime {
         uiStateMirrorJob = null
         webRtcMirrorJob?.cancel()
         webRtcMirrorJob = null
+        previouslyRingingIncomingIds.clear()
         controller?.tearDownImmediately()
         controller = null
         repository = null

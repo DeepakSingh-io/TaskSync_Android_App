@@ -70,14 +70,30 @@ object MediaAttachmentHelper {
     fun prepareImagePayload(
         context: Context,
         uri: Uri,
-        maxDimension: Int = 1080,
-        quality: Int = 74
+        maxDimension: Int? = null,
+        quality: Int? = null,
+        mediaQuality: MediaShareQuality = MediaShareQuality.STANDARD,
+        autoCompress: Boolean = true,
+        preserveOriginalFilename: Boolean = true
     ): Result<PreparedMediaPayload> = runCatching {
-        val fileName = queryDisplayName(context, uri) ?: "photo_${System.currentTimeMillis()}.jpg"
-        val bitmap = decodeScaledBitmap(context, uri, maxDimension)
+        val resolvedMaxDim = maxDimension ?: if (autoCompress) {
+            when (mediaQuality) {
+                MediaShareQuality.DATA_SAVER -> 720
+                MediaShareQuality.STANDARD -> 1280
+                MediaShareQuality.HIGH -> 1920
+            }
+        } else {
+            2400
+        }
+        val resolvedQuality = (quality ?: if (autoCompress) mediaQuality.jpegQuality else 94)
+            .coerceIn(40, 96)
+
+        val originalName = if (preserveOriginalFilename) queryDisplayName(context, uri) else null
+        val fileName = originalName?.takeIf { it.isNotBlank() } ?: "photo_${System.currentTimeMillis()}.jpg"
+        val bitmap = decodeScaledBitmap(context, uri, resolvedMaxDim)
             ?: error("Unable to read image.")
         val out = ByteArrayOutputStream()
-        bitmap.compress(Bitmap.CompressFormat.JPEG, quality, out)
+        bitmap.compress(Bitmap.CompressFormat.JPEG, resolvedQuality, out)
         bitmap.recycle()
         val bytes = out.toByteArray()
         require(bytes.size <= MAX_TOTAL_RAW_BYTES) {
@@ -97,13 +113,21 @@ object MediaAttachmentHelper {
         fallbackMimeType: String,
         extractVideoThumbnail: Boolean = false,
         extractAudioOrVideoDuration: Boolean = false,
-        maxTotalBytes: Long = MAX_TOTAL_RAW_BYTES.toLong()
+        maxTotalBytes: Long = MAX_TOTAL_RAW_BYTES.toLong(),
+        preserveOriginalFilename: Boolean = true,
+        autoCompressVideo: Boolean = false,
+        mediaQuality: MediaShareQuality = MediaShareQuality.STANDARD
     ): Result<PreparedMediaPayload> = runCatching {
         val resolver = context.contentResolver
-        val fileName = queryDisplayName(context, uri) ?: "file_${System.currentTimeMillis()}"
+        val rawDisplayName = queryDisplayName(context, uri)
         val detectedMime = resolver.getType(uri)
-            ?: guessMimeFromName(fileName)
+            ?: rawDisplayName?.let { guessMimeFromName(it) }
             ?: fallbackMimeType
+        val fileName = buildOutgoingFileName(
+            originalName = rawDisplayName,
+            mimeType = detectedMime,
+            preserveOriginalFilename = preserveOriginalFilename
+        )
 
         val dir = File(context.cacheDir, "chat_media").apply { mkdirs() }
         val stagedFile = File(dir, "upload_${System.currentTimeMillis()}_${System.nanoTime()}.tmp")
@@ -130,13 +154,29 @@ object MediaAttachmentHelper {
             throw t
         }
 
+        // Non-destructive staged video compression (original user file on device is NEVER touched)
+        var uploadFile = stagedFile
+        var uploadSize = total
+        if (autoCompressVideo && detectedMime.startsWith("video/", ignoreCase = true) && total > 1_500_000L) {
+            val compressed = runCatching {
+                compressVideoCopyToCache(stagedFile, dir, mediaQuality)
+            }.getOrNull()
+            if (compressed != null && compressed.exists() && compressed.length() in 1L until total) {
+                runCatching { stagedFile.delete() }
+                uploadFile = compressed
+                uploadSize = compressed.length()
+            } else {
+                runCatching { compressed?.delete() }
+            }
+        }
+
         var durationSec = 0
         var thumbB64: String? = null
         if (extractVideoThumbnail || extractAudioOrVideoDuration) {
             runCatching {
                 val retriever = MediaMetadataRetriever()
                 try {
-                    retriever.setDataSource(context, uri)
+                    retriever.setDataSource(uploadFile.absolutePath)
                     val durMs = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
                     durationSec = (durMs / 1000L).toInt().coerceAtLeast(0)
                     if (extractVideoThumbnail) {
@@ -159,9 +199,9 @@ object MediaAttachmentHelper {
             }
         }
 
-        if (total <= MAX_INLINE_RAW_BYTES) {
-            val inlineBytes = stagedFile.readBytes()
-            runCatching { stagedFile.delete() }
+        if (uploadSize <= MAX_INLINE_RAW_BYTES) {
+            val inlineBytes = uploadFile.readBytes()
+            runCatching { uploadFile.delete() }
             PreparedMediaPayload(
                 bytes = inlineBytes,
                 fileName = fileName.take(180),
@@ -176,11 +216,103 @@ object MediaAttachmentHelper {
                 bytes = ByteArray(0),
                 fileName = fileName.take(180),
                 mimeType = detectedMime.take(110),
-                sizeBytes = total,
+                sizeBytes = uploadSize,
                 durationSec = durationSec,
                 thumbnailBase64 = thumbB64,
-                tempFile = stagedFile
+                tempFile = uploadFile
             )
+        }
+    }
+
+    internal fun buildOutgoingFileName(
+        originalName: String?,
+        mimeType: String,
+        preserveOriginalFilename: Boolean,
+        nowMillis: Long = System.currentTimeMillis()
+    ): String {
+        if (preserveOriginalFilename && !originalName.isNullOrBlank()) {
+            return originalName.trim()
+        }
+        val ext = originalName
+            ?.substringAfterLast('.', "")
+            ?.takeIf { it.isNotBlank() && it.length <= 8 && it.all { ch -> ch.isLetterOrDigit() } }
+            ?.lowercase()
+            ?: when {
+                mimeType.startsWith("image/") -> "jpg"
+                mimeType.startsWith("video/") -> "mp4"
+                mimeType.startsWith("audio/") -> "m4a"
+                mimeType.contains("pdf") -> "pdf"
+                mimeType.contains("wordprocessingml") -> "docx"
+                else -> "bin"
+            }
+        val prefix = when {
+            mimeType.startsWith("image/") -> "photo"
+            mimeType.startsWith("video/") -> "video"
+            mimeType.startsWith("audio/") -> "audio"
+            else -> "document"
+        }
+        return "${prefix}_${nowMillis}.$ext"
+    }
+
+    /**
+     * Remuxes a staged MP4/video copy stripping non-essential metadata tracks into a compact MP4
+     * in cache when possible, leaving the user's original device file completely untouched.
+     * Falls back safely to returning null if the device codec/container is unsupported.
+     */
+    private fun compressVideoCopyToCache(
+        sourceCopy: File,
+        cacheDir: File,
+        mediaQuality: MediaShareQuality
+    ): File? {
+        if (mediaQuality == MediaShareQuality.HIGH) return null
+        val extractor = android.media.MediaExtractor()
+        var muxer: android.media.MediaMuxer? = null
+        val outFile = File(cacheDir, "compressed_${System.currentTimeMillis()}_${System.nanoTime()}.mp4")
+        return try {
+            extractor.setDataSource(sourceCopy.absolutePath)
+            val trackCount = extractor.trackCount
+            if (trackCount <= 0) return null
+            val selectedTracks = mutableListOf<Pair<Int, Int>>()
+            muxer = android.media.MediaMuxer(outFile.absolutePath, android.media.MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+            for (i in 0 until trackCount) {
+                val format = extractor.getTrackFormat(i)
+                val mime = format.getString(android.media.MediaFormat.KEY_MIME).orEmpty()
+                if (mime.startsWith("video/") || mime.startsWith("audio/")) {
+                    val outTrack = muxer.addTrack(format)
+                    selectedTracks.add(i to outTrack)
+                }
+            }
+            if (selectedTracks.isEmpty()) return null
+            muxer.start()
+            val buffer = java.nio.ByteBuffer.allocate(256 * 1024)
+            val bufferInfo = android.media.MediaCodec.BufferInfo()
+            for ((srcIdx, dstIdx) in selectedTracks) {
+                extractor.selectTrack(srcIdx)
+                extractor.seekTo(0, android.media.MediaExtractor.SEEK_TO_CLOSEST_SYNC)
+                while (true) {
+                    val sampleSize = extractor.readSampleData(buffer, 0)
+                    if (sampleSize < 0) break
+                    bufferInfo.offset = 0
+                    bufferInfo.size = sampleSize
+                    bufferInfo.presentationTimeUs = extractor.sampleTime
+                    bufferInfo.flags = if ((extractor.sampleFlags and android.media.MediaExtractor.SAMPLE_FLAG_SYNC) != 0) {
+                        android.media.MediaCodec.BUFFER_FLAG_KEY_FRAME
+                    } else {
+                        0
+                    }
+                    muxer.writeSampleData(dstIdx, buffer, bufferInfo)
+                    extractor.advance()
+                }
+                extractor.unselectTrack(srcIdx)
+            }
+            muxer.stop()
+            outFile
+        } catch (_: Throwable) {
+            runCatching { outFile.delete() }
+            null
+        } finally {
+            runCatching { muxer?.release() }
+            runCatching { extractor.release() }
         }
     }
 

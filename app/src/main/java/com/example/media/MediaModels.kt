@@ -9,8 +9,7 @@ enum class MediaCategory(val label: String) {
     AUDIO("Audio"),
     VIDEO("Video"),
     DOCUMENTS("Documents"),
-    PROGRAMS("Programs"),
-    CALL_RECORDINGS("Call Recordings")
+    PROGRAMS("Programs")
 }
 
 enum class MediaFileKind {
@@ -33,11 +32,10 @@ data class LocalMediaItem(
     val category: MediaCategory,
     val kind: MediaFileKind,
     val isPickedManually: Boolean = false,
-    val isCallRecording: Boolean = false,
     val sourceFilePath: String? = null
 ) {
     val extension: String
-        get() = if (isCallRecording) "wav" else displayName.substringAfterLast('.', "").lowercase(Locale.ROOT)
+        get() = displayName.substringAfterLast('.', "").lowercase(Locale.ROOT)
 }
 
 object MediaFormatClassifier {

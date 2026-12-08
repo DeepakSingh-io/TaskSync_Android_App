@@ -1760,4 +1760,80 @@ test("Server-synced Account Privacy & Security Preferences (/users/{userId}/acco
   );
 });
 
+test("Owner-only FCM Device Tokens (/users/{userId}/fcm_tokens/{tokenId})", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const anonDb = testEnv.unauthenticatedContext().firestore();
+  const now = new Date(Date.now() - 2000);
+
+  const validToken = {
+    token: "fcm_token_sample_abcdef1234567890",
+    platform: "ANDROID",
+    appVersionCode: 2,
+    updatedAt: now,
+  };
+
+  // Unauthenticated & cross-user writes denied
+  await assertFails(
+    anonDb.collection(`users/${ALICE_UID}/fcm_tokens`).doc("dev_1").set(validToken)
+  );
+  await assertFails(
+    bobDb.collection(`users/${ALICE_UID}/fcm_tokens`).doc("dev_1").set(validToken)
+  );
+
+  // Owner create, get, list, update succeed
+  await assertSucceeds(
+    aliceDb.collection(`users/${ALICE_UID}/fcm_tokens`).doc("dev_1").set(validToken)
+  );
+  await assertSucceeds(
+    aliceDb.collection(`users/${ALICE_UID}/fcm_tokens`).doc("dev_1").get()
+  );
+  await assertSucceeds(
+    aliceDb.collection(`users/${ALICE_UID}/fcm_tokens`).get()
+  );
+
+  // Cross-user read & list denied
+  await assertFails(
+    bobDb.collection(`users/${ALICE_UID}/fcm_tokens`).doc("dev_1").get()
+  );
+  await assertFails(
+    bobDb.collection(`users/${ALICE_UID}/fcm_tokens`).get()
+  );
+
+  // Validation failures: empty token, wrong platform, invalid versionCode, extra key
+  await assertFails(
+    aliceDb.collection(`users/${ALICE_UID}/fcm_tokens`).doc("dev_1").set({
+      ...validToken,
+      token: "",
+    })
+  );
+  await assertFails(
+    aliceDb.collection(`users/${ALICE_UID}/fcm_tokens`).doc("dev_1").set({
+      ...validToken,
+      platform: "IOS",
+    })
+  );
+  await assertFails(
+    aliceDb.collection(`users/${ALICE_UID}/fcm_tokens`).doc("dev_1").set({
+      ...validToken,
+      appVersionCode: 0,
+    })
+  );
+  await assertFails(
+    aliceDb.collection(`users/${ALICE_UID}/fcm_tokens`).doc("dev_1").set({
+      ...validToken,
+      extra: "forbidden",
+    })
+  );
+
+  // Cross-user delete denied; owner delete succeeds
+  await assertFails(
+    bobDb.collection(`users/${ALICE_UID}/fcm_tokens`).doc("dev_1").delete()
+  );
+  await assertSucceeds(
+    aliceDb.collection(`users/${ALICE_UID}/fcm_tokens`).doc("dev_1").delete()
+  );
+});
+
+
 

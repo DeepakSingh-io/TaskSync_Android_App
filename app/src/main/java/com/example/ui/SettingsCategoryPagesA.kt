@@ -1,7 +1,9 @@
 package com.example.ui
 
+import android.Manifest
 import android.app.Activity
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.media.RingtoneManager
 import android.net.Uri
 import android.os.Build
@@ -30,26 +32,11 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Chat
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
-import androidx.compose.material.icons.filled.Assignment
-import androidx.compose.material.icons.filled.Backup
-import androidx.compose.material.icons.filled.Block
-import androidx.compose.material.icons.filled.CloudDone
-import androidx.compose.material.icons.filled.CloudOff
-import androidx.compose.material.icons.filled.CloudSync
-import androidx.compose.material.icons.filled.ContentCopy
-import androidx.compose.material.icons.filled.EnhancedEncryption
-import androidx.compose.material.icons.filled.FolderZip
-import androidx.compose.material.icons.filled.GraphicEq
-import androidx.compose.material.icons.filled.HighQuality
-import androidx.compose.material.icons.filled.Key
-import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Call
+import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MusicNote
-import androidx.compose.material.icons.filled.NotificationImportant
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.NotificationsOff
-import androidx.compose.material.icons.filled.PhotoLibrary
-import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.Restore
 import androidx.compose.material.icons.filled.Vibration
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.filled.Visibility
@@ -71,6 +58,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -82,27 +70,21 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.text.AnnotatedString
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import com.example.data.SyncedProject
-import com.example.data.SyncedTask
-import com.example.friends.CallSettingsStore
-import com.example.friends.CallVideoResolution
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.friends.CommunicationPreferences
 import com.example.friends.MediaAttachmentHelper
-import com.example.friends.MediaShareQuality
 import com.example.notifications.NotificationPreferences
 import com.example.notifications.SocialNotificationHelper
 import com.example.settings.AppSettings
 import com.example.settings.AppSettingsStore
-import com.example.settings.RestoredBackupPayload
 import com.example.settings.VaultAutoLockTimeout
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -232,23 +214,77 @@ internal fun formatSettingsTimestamp(millis: Long): String {
 }
 
 // ============================================================================
-// Category 2: Chats & Communication
+// Category 2: Calls
 // ============================================================================
 
 @Composable
-internal fun SettingsChatsCommunicationPage(
-    callVideoResolution: CallVideoResolution,
+internal fun SettingsCallsPage(
     communicationPreferences: CommunicationPreferences,
-    blockedUsersCount: Int,
-    onSelectCallVideoResolution: (CallVideoResolution) -> Unit,
+    incomingCallAlertsEnabled: Boolean,
     onUpdateCommunicationPreferences: (CommunicationPreferences) -> Unit,
-    onOpenBlockedUsers: () -> Unit,
+    onOpenNotificationSettings: () -> Unit,
     onFeedback: (String) -> Unit,
     onBack: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     val commPrefs = communicationPreferences
     val saveComm: (CommunicationPreferences) -> Unit = onUpdateCommunicationPreferences
+
+    var hasMicPermission by remember {
+        mutableStateOf(
+            ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
+                PackageManager.PERMISSION_GRANTED
+        )
+    }
+    var hasCameraPermission by remember {
+        mutableStateOf(
+            ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) ==
+                PackageManager.PERMISSION_GRANTED
+        )
+    }
+
+    DisposableEffect(lifecycleOwner, context) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                hasMicPermission = ContextCompat.checkSelfPermission(
+                    context,
+                    Manifest.permission.RECORD_AUDIO
+                ) == PackageManager.PERMISSION_GRANTED
+                hasCameraPermission = ContextCompat.checkSelfPermission(
+                    context,
+                    Manifest.permission.CAMERA
+                ) == PackageManager.PERMISSION_GRANTED
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    val micPermLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        hasMicPermission = granted || ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.RECORD_AUDIO
+        ) == PackageManager.PERMISSION_GRANTED
+        if (!hasMicPermission) {
+            AppSettingsStore.openAppDetailsSettings(context)
+        }
+    }
+
+    val cameraPermLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        hasCameraPermission = granted || ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.CAMERA
+        ) == PackageManager.PERMISSION_GRANTED
+        if (!hasCameraPermission) {
+            AppSettingsStore.openAppDetailsSettings(context)
+        }
+    }
 
     LazyColumn(
         contentPadding = PaddingValues(bottom = 28.dp),
@@ -256,93 +292,24 @@ internal fun SettingsChatsCommunicationPage(
         modifier = modifier
     ) {
         item(key = "header") {
-            SettingsSubPageHeader(title = "Chats", onBack = onBack)
+            SettingsSubPageHeader(title = "Calls", onBack = onBack)
         }
 
-        // 1. Contacts (Blocked Users setting)
-        item(key = "contacts_card") {
+        // 1. Incoming Call Behavior
+        item(key = "incoming_call_behavior_card") {
             SettingsSectionCard(
-                title = "Contacts",
-                subtitle = "Manage blocked contacts and contact access"
+                title = "Incoming Call Behavior"
             ) {
-                SettingsNavRow(
-                    icon = Icons.Filled.Block,
-                    title = "Blocked Users",
-                    subtitle = if (blockedUsersCount == 0) {
-                        "No blocked contacts • Manage blocked users"
-                    } else {
-                        "$blockedUsersCount blocked • Tap to manage or unblock"
-                    },
-                    testTag = "settings_chats_blocked_users",
-                    onClick = onOpenBlockedUsers
-                )
-            }
-        }
-
-        // 2. Call Settings (Noise Fix, Video Call Resolution, Vibration on Call, Silence Unknown Calls)
-        item(key = "call_settings_card") {
-            SettingsSectionCard(
-                title = "Call Settings",
-                subtitle = "Audio noise filtering, video resolution, and call alerts"
-            ) {
-                SettingsToggleItem(
-                    icon = Icons.Filled.GraphicEq,
-                    title = "Noise Fix",
-                    subtitle = "Automatically filter background noise during voice & video calls",
-                    checked = commPrefs.noiseCancellationDefault,
-                    testTag = "comm_noise_cancel_switch",
-                    onCheckedChange = {
-                        saveComm(commPrefs.copy(noiseCancellationDefault = it))
-                        onFeedback(if (it) "Noise Fix enabled for calls" else "Noise Fix turned off")
-                    }
-                )
-
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.Videocam,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Text(
-                        text = "Video Call Resolution (${callVideoResolution.label})",
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                }
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState())
-                ) {
-                    CallVideoResolution.entries.forEach { preset ->
-                        FilterChip(
-                            selected = callVideoResolution == preset,
-                            onClick = {
-                                onSelectCallVideoResolution(preset)
-                                onFeedback("Video call resolution set to ${preset.label}")
-                            },
-                            label = { Text(preset.label) },
-                            modifier = Modifier.testTag("call_res_${preset.name.lowercase()}")
-                        )
-                    }
-                }
-
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-
                 SettingsToggleItem(
                     icon = Icons.Filled.Vibration,
                     title = "Vibration on Call",
                     subtitle = "",
                     checked = commPrefs.vibrateOnIncomingCall,
                     testTag = "comm_vibrate_incoming_switch",
-                    onCheckedChange = { saveComm(commPrefs.copy(vibrateOnIncomingCall = it)) }
+                    onCheckedChange = {
+                        saveComm(commPrefs.copy(vibrateOnIncomingCall = it))
+                        onFeedback(if (it) "Call vibration enabled" else "Call vibration turned off")
+                    }
                 )
 
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
@@ -353,57 +320,155 @@ internal fun SettingsChatsCommunicationPage(
                     subtitle = "",
                     checked = commPrefs.silenceUnknownCallers,
                     testTag = "comm_silence_unknown_switch",
-                    onCheckedChange = { saveComm(commPrefs.copy(silenceUnknownCallers = it)) }
+                    onCheckedChange = {
+                        saveComm(commPrefs.copy(silenceUnknownCallers = it))
+                        onFeedback(if (it) "Unknown callers will be silenced" else "All callers will ring normally")
+                    }
                 )
             }
         }
 
-        // 3. Media Preferences
-        item(key = "media_sharing_prefs") {
+        // 2. Audio & Video Call Settings
+        item(key = "audio_video_call_settings_card") {
             SettingsSectionCard(
-                title = "Media Preferences"
+                title = "Audio & Video Call Settings"
             ) {
-                Text(
-                    text = "Media Upload Quality",
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.SemiBold
+                SettingsToggleItem(
+                    icon = Icons.Filled.VolumeUp,
+                    title = "Start Audio Calls on Speaker",
+                    subtitle = "",
+                    checked = commPrefs.startAudioOnSpeaker,
+                    testTag = "calls_start_speaker_switch",
+                    onCheckedChange = {
+                        saveComm(commPrefs.copy(startAudioOnSpeaker = it))
+                        onFeedback(if (it) "Audio calls will start on speaker" else "Audio calls will start on earpiece")
+                    }
                 )
+
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+                SettingsToggleItem(
+                    icon = Icons.Filled.Videocam,
+                    title = "Start Video Calls with Camera On",
+                    subtitle = "",
+                    checked = commPrefs.startVideoWithCameraEnabled,
+                    testTag = "calls_start_camera_on_switch",
+                    onCheckedChange = {
+                        saveComm(commPrefs.copy(startVideoWithCameraEnabled = it))
+                        onFeedback(if (it) "Video calls will start with camera on" else "Video calls will start with camera muted")
+                    }
+                )
+            }
+        }
+
+        // 3. Incoming Call Alerts shortcut (managed in Notifications — no duplicate toggle)
+        item(key = "incoming_call_alerts_shortcut") {
+            SettingsSectionCard(
+                title = "Incoming Call Alerts"
+            ) {
+                SettingsNavRow(
+                    icon = Icons.Filled.Call,
+                    title = if (incomingCallAlertsEnabled) {
+                        "Incoming Call Alerts • Enabled"
+                    } else {
+                        "Incoming Call Alerts • Off"
+                    },
+                    testTag = "calls_open_notifications_shortcut",
+                    onClick = onOpenNotificationSettings
+                )
+            }
+        }
+
+        // 4. Call Permissions (Microphone & Camera)
+        item(key = "call_permissions_card") {
+            SettingsSectionCard(
+                title = "Call Permissions"
+            ) {
                 Row(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState())
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable {
+                            if (hasMicPermission) {
+                                AppSettingsStore.openAppDetailsSettings(context)
+                            } else {
+                                micPermLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                            }
+                        }
+                        .padding(vertical = 6.dp)
+                        .testTag("calls_perm_microphone_row")
                 ) {
-                    MediaShareQuality.entries.forEach { quality ->
-                        FilterChip(
-                            selected = commPrefs.mediaShareQuality == quality,
-                            onClick = {
-                                saveComm(commPrefs.copy(mediaShareQuality = quality))
-                                onFeedback("Media upload quality set to ${quality.label}")
-                            },
-                            label = { Text(quality.label) },
-                            modifier = Modifier.testTag("media_quality_${quality.name.lowercase()}")
+                    Icon(
+                        imageVector = Icons.Filled.Mic,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Text(
+                        text = "Microphone",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Medium,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = if (hasMicPermission) Color(0xFFDCFCE7) else MaterialTheme.colorScheme.errorContainer
+                    ) {
+                        Text(
+                            text = if (hasMicPermission) "Allowed" else "Allow",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (hasMicPermission) Color(0xFF15803D) else MaterialTheme.colorScheme.onErrorContainer,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                         )
                     }
                 }
+
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                SettingsToggleItem(
-                    icon = Icons.Filled.HighQuality,
-                    title = "Auto-Compress Chat Videos",
-                    subtitle = "Optimize encrypted video attachments for faster delivery",
-                    checked = commPrefs.autoCompressVideos,
-                    testTag = "comm_compress_video_switch",
-                    onCheckedChange = { saveComm(commPrefs.copy(autoCompressVideos = it)) }
-                )
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                SettingsToggleItem(
-                    icon = Icons.Filled.PhotoLibrary,
-                    title = "Preserve Original Filenames",
-                    subtitle = "Keep document & media filenames visible inside encrypted chats",
-                    checked = commPrefs.preserveOriginalFilenames,
-                    testTag = "comm_preserve_names_switch",
-                    onCheckedChange = { saveComm(commPrefs.copy(preserveOriginalFilenames = it)) }
-                )
+
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable {
+                            if (hasCameraPermission) {
+                                AppSettingsStore.openAppDetailsSettings(context)
+                            } else {
+                                cameraPermLauncher.launch(Manifest.permission.CAMERA)
+                            }
+                        }
+                        .padding(vertical = 6.dp)
+                        .testTag("calls_perm_camera_row")
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Videocam,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Text(
+                        text = "Camera",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Medium,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = if (hasCameraPermission) Color(0xFFDCFCE7) else MaterialTheme.colorScheme.errorContainer
+                    ) {
+                        Text(
+                            text = if (hasCameraPermission) "Allowed" else "Allow",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (hasCameraPermission) Color(0xFF15803D) else MaterialTheme.colorScheme.onErrorContainer,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                        )
+                    }
+                }
             }
         }
     }
@@ -530,11 +595,6 @@ internal fun SettingsStoragePage(
                     fraction = (breakdown.internalVaultBytes.toFloat() / totalBytes).coerceIn(0f, 1f)
                 )
                 StorageMetricRow(
-                    label = "Call Audio Recordings",
-                    bytes = breakdown.callRecordingsBytes,
-                    fraction = (breakdown.callRecordingsBytes.toFloat() / totalBytes).coerceIn(0f, 1f)
-                )
-                StorageMetricRow(
                     label = "App Cache Footprint",
                     bytes = breakdown.cacheBytes,
                     fraction = (breakdown.cacheBytes.toFloat() / totalBytes).coerceIn(0f, 1f)
@@ -619,8 +679,19 @@ internal fun SettingsNotificationsCategoryPage(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     var hasPermission by remember {
         mutableStateOf(SocialNotificationHelper.hasNotificationPermission(context))
+    }
+
+    DisposableEffect(lifecycleOwner, context) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                hasPermission = SocialNotificationHelper.hasNotificationPermission(context)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
     val permissionLauncher = rememberLauncherForActivityResult(
@@ -734,6 +805,18 @@ internal fun SettingsNotificationsCategoryPage(
                     checked = preferences.chatMessageAlerts,
                     testTag = "notif_toggle_chats",
                     onCheckedChange = { onPreferencesChange(preferences.copy(chatMessageAlerts = it)) }
+                )
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                SettingsToggleItem(
+                    icon = Icons.Filled.Call,
+                    title = "Incoming Call Notifications",
+                    subtitle = "Alert with Answer & Decline controls for incoming voice and video calls",
+                    checked = preferences.incomingCallAlerts,
+                    testTag = "notif_toggle_calls",
+                    onCheckedChange = {
+                        onPreferencesChange(preferences.copy(incomingCallAlerts = it))
+                        onFeedback(if (it) "Incoming call notifications enabled" else "Incoming call notifications turned off")
+                    }
                 )
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                 SettingsToggleItem(

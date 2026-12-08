@@ -7,6 +7,7 @@
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.VIBRATE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CAMERA" />
@@ -126,6 +127,26 @@
             android:exported="false"
             android:stopWithTask="false"
             android:foregroundServiceType="microphone|camera" />
+
+        <!-- Background/closed-app incoming call ringing, cancellation watcher, and 45s timeout service -->
+        <service
+            android:name=".notifications.IncomingCallRingingService"
+            android:exported="false"
+            android:stopWithTask="false" />
+
+        <!-- Firebase Cloud Messaging service for background/closed-app messages & call signaling -->
+        <service
+            android:name=".notifications.MediaChatMessagingService"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="com.google.firebase.MESSAGING_EVENT" />
+            </intent-filter>
+        </service>
+
+        <!-- Internal-only BroadcastReceiver for incoming call Answer/Decline/Cancel notification actions -->
+        <receiver
+            android:name=".notifications.IncomingCallActionReceiver"
+            android:exported="false" />
 
         <!-- Internal-only BroadcastReceivers for PackageInstaller update results and download cancellation -->
         <receiver

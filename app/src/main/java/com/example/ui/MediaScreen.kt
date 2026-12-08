@@ -176,19 +176,6 @@ fun MediaScreen(
         }
     }
 
-    var pendingExportRecording by remember { mutableStateOf<LocalMediaItem?>(null) }
-    var pendingDeleteRecording by remember { mutableStateOf<LocalMediaItem?>(null) }
-
-    val exportCallRecordingLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.CreateDocument("audio/wav")
-    ) { destUri ->
-        val item = pendingExportRecording
-        pendingExportRecording = null
-        if (item != null && destUri != null) {
-            viewModel.exportCallRecording(item, destUri)
-        }
-    }
-
     val launchExternalApp: (LocalMediaItem) -> Unit = { item ->
         viewModel.buildExternalOpenIntent(item) { result ->
             result
@@ -722,8 +709,6 @@ fun MediaScreen(
                                 )
                                 Text(
                                     text = when (activeFolder) {
-                                        MediaCategory.CALL_RECORDINGS ->
-                                            "Record an active voice call and your saved call audio recordings will appear here."
                                         MediaCategory.PROGRAMS ->
                                             "Tap Add Folder or Pick Program File above to view code, scripts, JSON, XML, and config files."
                                         else ->
@@ -742,17 +727,6 @@ fun MediaScreen(
                             onOpen = { viewModel.openItem(item) },
                             onRemovePicked = if (item.isPickedManually) {
                                 { viewModel.removePickedItem(item) }
-                            } else null,
-                            onExportCallRecording = if (item.isCallRecording) {
-                                {
-                                    AppLockGuard.beginExternalFlow()
-                                    pendingExportRecording = item
-                                    val safeName = item.displayName.replace(Regex("[^a-zA-Z0-9._-]"), "_")
-                                    exportCallRecordingLauncher.launch("$safeName.wav")
-                                }
-                            } else null,
-                            onDeleteCallRecording = if (item.isCallRecording) {
-                                { pendingDeleteRecording = item }
                             } else null
                         )
                     }
@@ -764,41 +738,15 @@ fun MediaScreen(
             }
         }
     }
-
-    pendingDeleteRecording?.let { rec ->
-        AlertDialog(
-            onDismissRequest = { pendingDeleteRecording = null },
-            title = { Text("Delete Call Recording?") },
-            text = { Text("Permanently remove \"${rec.displayName}\" from this device?") },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        viewModel.deleteCallRecording(rec)
-                        pendingDeleteRecording = null
-                    },
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = MaterialTheme.colorScheme.error,
-                        contentColor = MaterialTheme.colorScheme.onError
-                    )
-                ) { Text("Delete") }
-            },
-            dismissButton = {
-                TextButton(onClick = { pendingDeleteRecording = null }) { Text("Cancel") }
-            }
-        )
-    }
 }
 
 @Composable
 private fun MediaItemCard(
     item: LocalMediaItem,
     onOpen: () -> Unit,
-    onRemovePicked: (() -> Unit)?,
-    onExportCallRecording: (() -> Unit)? = null,
-    onDeleteCallRecording: (() -> Unit)? = null
+    onRemovePicked: (() -> Unit)?
 ) {
     val (icon, tintColor) = when {
-        item.isCallRecording -> Icons.Filled.Mic to AccentCoral
         item.category == MediaCategory.PROGRAMS -> Icons.Filled.Code to AccentIndigo
         item.kind == MediaFileKind.AUDIO -> Icons.Filled.AudioFile to AccentTeal
         item.kind == MediaFileKind.VIDEO -> Icons.Filled.VideoFile to AccentIndigo
@@ -847,7 +795,6 @@ private fun MediaItemCard(
                 )
                 Spacer(modifier = Modifier.height(2.dp))
                 val meta = buildList {
-                    if (item.isCallRecording) add("Call Recording")
                     if (item.extension.isNotBlank()) add(item.extension.uppercase())
                     if (item.durationMillis > 0L) add(MediaFormatClassifier.formatDuration(item.durationMillis))
                     if (item.sizeBytes > 0L) add(MediaFormatClassifier.formatFileSize(item.sizeBytes))
@@ -867,32 +814,6 @@ private fun MediaItemCard(
                         imageVector = Icons.Filled.PlayArrow,
                         contentDescription = "Play ${item.displayName}",
                         tint = MaterialTheme.colorScheme.primary
-                    )
-                }
-            }
-            if (onExportCallRecording != null) {
-                IconButton(
-                    onClick = onExportCallRecording,
-                    modifier = Modifier.testTag("media_export_recording_${item.id}")
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.Download,
-                        contentDescription = "Save call recording",
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(20.dp)
-                    )
-                }
-            }
-            if (onDeleteCallRecording != null) {
-                IconButton(
-                    onClick = onDeleteCallRecording,
-                    modifier = Modifier.testTag("media_delete_recording_${item.id}")
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.DeleteOutline,
-                        contentDescription = "Delete call recording",
-                        tint = MaterialTheme.colorScheme.error,
-                        modifier = Modifier.size(20.dp)
                     )
                 }
             }
@@ -1049,7 +970,6 @@ private fun MediaFolderCard(
         MediaCategory.VIDEO -> AccentCoral
         MediaCategory.DOCUMENTS -> AccentAmber
         MediaCategory.PROGRAMS -> AccentIndigo
-        MediaCategory.CALL_RECORDINGS -> MaterialTheme.colorScheme.primary
         MediaCategory.ALL -> MaterialTheme.colorScheme.primary
     }
 

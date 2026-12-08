@@ -19,6 +19,10 @@
 }
 -keep class com.example.update.UpdateInstallResultReceiver { *; }
 -keep class com.example.update.UpdateDownloadCancelReceiver { *; }
+-keep class com.example.notifications.MediaChatMessagingService { *; }
+-keep class com.example.notifications.IncomingCallActionReceiver { *; }
+-keep class com.example.notifications.IncomingCallRingingService { *; }
+-keep class com.example.auth.PendingLogoutCleanupWorker { *; }
 
 # Keep WebRTC native JNI classes
 -keep class org.webrtc.** { *; }

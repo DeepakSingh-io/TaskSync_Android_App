@@ -305,34 +305,6 @@ class MediaViewModel(
         }
     }
 
-    fun deleteCallRecording(item: LocalMediaItem) {
-        val path = item.sourceFilePath ?: return
-        viewModelScope.launch {
-            val deleted = repository.deleteCallRecording(path)
-            val loaded = repository.loadLibrary()
-            _uiState.update { state ->
-                state.copy(
-                    items = loaded,
-                    activeItem = if (state.activeItem?.id == item.id) null else state.activeItem,
-                    statusMessage = if (deleted) "Deleted call recording" else "Could not delete call recording"
-                )
-            }
-        }
-    }
-
-    fun exportCallRecording(item: LocalMediaItem, destUri: Uri) {
-        val path = item.sourceFilePath ?: return
-        viewModelScope.launch {
-            repository.exportCallRecording(path, destUri)
-                .onSuccess {
-                    _uiState.update { it.copy(statusMessage = "Saved recording: ${item.displayName}") }
-                }
-                .onFailure { err ->
-                    _uiState.update { it.copy(statusMessage = err.localizedMessage ?: "Couldn't export recording") }
-                }
-        }
-    }
-
     fun openItem(item: LocalMediaItem) {
         _uiState.update { it.copy(activeItem = item) }
     }

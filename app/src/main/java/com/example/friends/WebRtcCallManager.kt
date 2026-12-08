@@ -189,7 +189,6 @@ class WebRtcCallManager(
     }
 
     val eglBase: EglBase = EglBase.create()
-    private val callAudioRecorder = CallAudioRecorder(appContext)
 
     private val _connectionStatus = MutableStateFlow(WebRtcConnectionStatus.IDLE)
     val connectionStatus: StateFlow<WebRtcConnectionStatus> = _connectionStatus.asStateFlow()
@@ -293,9 +292,6 @@ class WebRtcCallManager(
 
     @Volatile
     private var iceRestartAttempts = 0
-
-    val isRecordingAudio: Boolean
-        get() = callAudioRecorder.isRecording
 
     /**
      * Enables or disables Firestore cloud video frame capture.
@@ -677,14 +673,6 @@ class WebRtcCallManager(
             .setUseHardwareNoiseSuppressor(
                 JavaAudioDeviceModule.isBuiltInNoiseSuppressorSupported()
             )
-            .setSamplesReadyCallback { samples ->
-                callAudioRecorder.onAudioSamples(
-                    audioFormat = samples.audioFormat,
-                    channels = samples.channelCount,
-                    sampleRate = samples.sampleRate,
-                    data = samples.data
-                )
-            }
             .createAudioDeviceModule()
         audioDeviceModule = adm
 
@@ -828,16 +816,6 @@ class WebRtcCallManager(
             Log.w(TAG, "Unable to toggle noise cancellation track", err)
         }
     }
-
-    fun startAudioRecording(peerName: String): Result<File> {
-        if (released) return Result.failure(IllegalStateException("Call is no longer active"))
-        return callAudioRecorder.start(
-            peerName = peerName,
-            callType = if (isVideoCall) CallType.VIDEO else CallType.AUDIO
-        )
-    }
-
-    fun stopAudioRecording(): CallRecordingItem? = callAudioRecorder.stop()
 
     fun attachLocalSink(sink: VideoSink) {
         synchronized(sinkLock) {
@@ -1445,10 +1423,9 @@ class WebRtcCallManager(
         return lines.joinToString(lineSep)
     }
 
-    fun release(): CallRecordingItem? {
-        if (released) return null
+    fun release() {
+        if (released) return
         released = true
-        val savedRecording = runCatching { callAudioRecorder.stop() }.getOrNull()
         synchronized(sinkLock) {
             runCatching { localSink?.let { localVideoTrack?.removeSink(it) } }
             runCatching { localVideoTrack?.removeSink(localFrameMonitorSink) }
@@ -1484,7 +1461,6 @@ class WebRtcCallManager(
         peerConnection = null
         factory = null
         audioDeviceModule = null
-        return savedRecording
     }
 
     private open class SimpleSdpObserver(private val label: String) : SdpObserver {

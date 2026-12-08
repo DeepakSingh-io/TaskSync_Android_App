@@ -97,8 +97,12 @@ import com.example.auth.switchGoogleAccount
 import com.example.data.TaskSyncRepository
 import com.example.friends.ChatCryptoManager
 import com.example.friends.FriendRepository
+import com.example.auth.LogoutCleanupStore
 import com.example.friends.ServerStorageLimitDialog
 import com.example.media.MediaRepository
+import com.example.notifications.FcmTokenManager
+import com.example.notifications.IncomingCallRingingService
+import com.example.notifications.PushRoutingStateStore
 import com.example.notifications.SocialNotificationHelper
 import com.example.ui.AppDestination
 import com.example.ui.AppLockOverlay
@@ -126,10 +130,12 @@ import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.auth
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.math.abs
 
 private data class MiniActionNotice(
@@ -152,6 +158,7 @@ private tailrec fun Context.findActivity(): Activity? = when (this) {
 class MainActivity : ComponentActivity() {
     private val pendingOpenChatFriendUid = MutableStateFlow<String?>(null)
     private val pendingOpenCallId = MutableStateFlow<String?>(null)
+    private val pendingAutoAnswerCall = MutableStateFlow(false)
     private val pendingOpenAppUpdates = MutableStateFlow(false)
     private val appLockRequired = MutableStateFlow(false)
     private var lastPausedMillis: Long = 0L
@@ -176,6 +183,7 @@ class MainActivity : ComponentActivity() {
             val isAppLocked by appLockRequired.collectAsStateWithLifecycle()
             val openChatUid by pendingOpenChatFriendUid.collectAsStateWithLifecycle()
             val openCallId by pendingOpenCallId.collectAsStateWithLifecycle()
+            val autoAnswerCall by pendingAutoAnswerCall.collectAsStateWithLifecycle()
             val openAppUpdates by pendingOpenAppUpdates.collectAsStateWithLifecycle()
 
             TaskSyncTheme(
@@ -212,6 +220,8 @@ class MainActivity : ComponentActivity() {
                             onConsumedOpenChatIntent = { pendingOpenChatFriendUid.value = null },
                             pendingOpenCallId = openCallId,
                             onConsumedOpenCallIntent = { pendingOpenCallId.value = null },
+                            pendingAutoAnswerCall = autoAnswerCall,
+                            onConsumedAutoAnswerCall = { pendingAutoAnswerCall.value = false },
                             pendingOpenAppUpdates = openAppUpdates,
                             onConsumedOpenAppUpdatesIntent = { pendingOpenAppUpdates.value = false }
                         )
@@ -223,6 +233,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onStop() {
         super.onStop()
+        PushRoutingStateStore.isAppUiInForeground = false
         if (!appLockRequired.value) {
             lastPausedMillis = System.currentTimeMillis()
         }
@@ -230,6 +241,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onStart() {
         super.onStart()
+        PushRoutingStateStore.isAppUiInForeground = true
         if (com.example.ui.AppLockGuard.consumeExternalFlowSuppression()) {
             lastPausedMillis = 0L
             return
@@ -254,6 +266,10 @@ class MainActivity : ComponentActivity() {
         val callId = intent?.getStringExtra(SocialNotificationHelper.EXTRA_OPEN_CALL_ID)
         if (!callId.isNullOrBlank()) {
             pendingOpenCallId.value = callId
+            IncomingCallRingingService.stopRinging(applicationContext)
+            if (intent.getBooleanExtra(SocialNotificationHelper.EXTRA_AUTO_ANSWER_CALL, false)) {
+                pendingAutoAnswerCall.value = true
+            }
         }
         if (intent?.getBooleanExtra(UpdateNotificationHelper.EXTRA_OPEN_APP_UPDATES, false) == true) {
             pendingOpenAppUpdates.value = true
@@ -273,6 +289,8 @@ fun AppContent(
     onConsumedOpenChatIntent: () -> Unit,
     pendingOpenCallId: String?,
     onConsumedOpenCallIntent: () -> Unit,
+    pendingAutoAnswerCall: Boolean = false,
+    onConsumedAutoAnswerCall: () -> Unit = {},
     pendingOpenAppUpdates: Boolean = false,
     onConsumedOpenAppUpdatesIntent: () -> Unit = {}
 ) {
@@ -343,8 +361,11 @@ fun AppContent(
                     onConsumedOpenChatIntent = onConsumedOpenChatIntent,
                     pendingOpenCallId = pendingOpenCallId,
                     onConsumedOpenCallIntent = onConsumedOpenCallIntent,
+                    pendingAutoAnswerCall = pendingAutoAnswerCall,
+                    onConsumedAutoAnswerCall = onConsumedAutoAnswerCall,
                     pendingOpenAppUpdates = pendingOpenAppUpdates,
                     onConsumedOpenAppUpdatesIntent = onConsumedOpenAppUpdatesIntent,
+                    onLocalSignedOut = { currentUser = null },
                     onSetAuthBanner = { authStatusBanner = it },
                     onSetAuthGracePopup = { authGracePopupMessage = it }
                 )
@@ -376,8 +397,11 @@ private fun AuthenticatedWorkspace(
     onConsumedOpenChatIntent: () -> Unit,
     pendingOpenCallId: String?,
     onConsumedOpenCallIntent: () -> Unit,
+    pendingAutoAnswerCall: Boolean,
+    onConsumedAutoAnswerCall: () -> Unit,
     pendingOpenAppUpdates: Boolean,
     onConsumedOpenAppUpdatesIntent: () -> Unit,
+    onLocalSignedOut: () -> Unit,
     onSetAuthBanner: (String?) -> Unit,
     onSetAuthGracePopup: (String?) -> Unit
 ) {
@@ -473,7 +497,6 @@ private fun AuthenticatedWorkspace(
     val myStatusInteractions by friendsViewModel.myStatusInteractions.collectAsStateWithLifecycle()
     val likedFriendStatusIds by friendsViewModel.likedFriendStatusIds.collectAsStateWithLifecycle()
     val calls by friendsViewModel.calls.collectAsStateWithLifecycle()
-    val callRecordings by friendsViewModel.callRecordings.collectAsStateWithLifecycle()
     val activeOrIncomingCall by friendsViewModel.activeOrIncomingCall.collectAsStateWithLifecycle()
     val liveCallState by friendsViewModel.liveCallState.collectAsStateWithLifecycle()
     val activeWebRtcManager by friendsViewModel.activeWebRtcManager.collectAsStateWithLifecycle()
@@ -482,12 +505,13 @@ private fun AuthenticatedWorkspace(
 
     LaunchedEffect(accountExpiredDeleted) {
         if (accountExpiredDeleted) {
-            friendsViewModel.releaseCallRuntimeOnSignOut()
             vaultViewModel.lockNow()
+            friendsViewModel.clearSessionStateImmediatelyForLogout()
             onSetAuthBanner("Your account was permanently deleted after the 7-day grace period.")
             signOut(
                 credentialManager = credentialManager,
-                scope = appScope
+                scope = appScope,
+                onSignOutComplete = onLocalSignedOut
             )
         }
     }
@@ -573,25 +597,46 @@ private fun AuthenticatedWorkspace(
         }
     }
 
+    // Offline-first Logout: clears all local auth/session/UI state immediately without
+    // waiting for Firebase or server responses, navigates straight to Login, and schedules
+    // deferred FCM token invalidation via WorkManager when offline or remote cleanup fails.
     val performSignOut: () -> Unit = {
-        friendsViewModel.releaseCallRuntimeOnSignOut()
+        val previousUid = currentUserId
+        val appCtx = context.applicationContext
         vaultViewModel.lockNow()
-        appScope.launch {
-            friendsViewModel.setPresenceOfflineBeforeSignOut()
-            signOut(
-                credentialManager = credentialManager,
-                scope = appScope
-            )
+        friendsViewModel.clearSessionStateImmediatelyForLogout()
+
+        val onlineNow = LogoutCleanupStore.isNetworkConnected(appCtx)
+        if (onlineNow) {
+            // Best-effort bounded remote cleanup running strictly in background; never blocks UI logout
+            appScope.launch(Dispatchers.IO) {
+                val presenceOk = friendsViewModel.setPresenceOfflineBeforeSignOut(timeoutMillis = 450L)
+                val tokenRemoved = withTimeoutOrNull(650L) {
+                    FcmTokenManager.unregisterCurrentDeviceTokenBestEffort(appCtx, previousUid)
+                    true
+                } ?: false
+                if (!presenceOk || !tokenRemoved) {
+                    LogoutCleanupStore.scheduleDeferredCleanup(appCtx)
+                }
+            }
+        } else {
+            LogoutCleanupStore.scheduleDeferredCleanup(appCtx)
         }
+
+        signOut(
+            credentialManager = credentialManager,
+            scope = appScope,
+            onSignOutComplete = onLocalSignedOut
+        )
     }
 
     val performScheduleDeleteAccount: () -> Unit = {
-        friendsViewModel.releaseCallRuntimeOnSignOut()
         vaultViewModel.lockNow()
         appScope.launch {
             friendsViewModel.scheduleAccountDeletion()
                 .onSuccess {
-                    friendsViewModel.setPresenceOfflineBeforeSignOut()
+                    friendsViewModel.setPresenceOfflineBeforeSignOut(timeoutMillis = 600L)
+                    friendsViewModel.clearSessionStateImmediatelyForLogout()
                     onSetAuthBanner("Account scheduled for deletion in 7 days. Sign in within 7 days to cancel.")
                     onSetAuthGracePopup(
                         "Your account has been scheduled for deletion.\n\n" +
@@ -599,7 +644,8 @@ private fun AuthenticatedWorkspace(
                     )
                     signOut(
                         credentialManager = credentialManager,
-                        scope = appScope
+                        scope = appScope,
+                        onSignOutComplete = onLocalSignedOut
                     )
                 }
                 .onFailure { err ->
@@ -617,9 +663,9 @@ private fun AuthenticatedWorkspace(
             credentialManager = credentialManager,
             scope = appScope,
             beforeSwitch = {
-                friendsViewModel.releaseCallRuntimeOnSignOut()
                 vaultViewModel.lockNow()
-                friendsViewModel.setPresenceOfflineBeforeSignOut()
+                friendsViewModel.setPresenceOfflineBeforeSignOut(timeoutMillis = 450L)
+                friendsViewModel.clearSessionStateImmediatelyForLogout()
             },
             onSwitchSuccess = { switchedEmail ->
                 val label = switchedEmail?.takeIf { it.isNotBlank() } ?: "new Google account"
@@ -1043,7 +1089,6 @@ private fun AuthenticatedWorkspace(
                                             appSettings = appSettings,
                                             callVideoResolution = callVideoResolution,
                                             communicationPreferences = communicationPreferences,
-                                            callRecordings = callRecordings,
                                             calls = calls,
                                             friends = friends,
                                             presences = presences,
@@ -1086,8 +1131,6 @@ private fun AuthenticatedWorkspace(
                                             },
                                             onSelectCallVideoResolution = friendsViewModel::setCallVideoResolution,
                                             onUpdateCommunicationPreferences = friendsViewModel::updateCommunicationPreferences,
-                                            onDeleteCallRecordings = friendsViewModel::deleteCallRecordings,
-                                            onExportCallRecording = friendsViewModel::exportCallRecording,
                                             onUnblockUser = friendsViewModel::unblockUser,
                                             onOpenStorageTab = { profileSubScreen = ProfileSubScreen.VAULT },
                                             onLockVaultNow = vaultViewModel::lockNow,
@@ -1210,7 +1253,8 @@ private fun AuthenticatedWorkspace(
                 onToggleCamera = friendsViewModel::toggleCallCamera,
                 onSwitchCamera = friendsViewModel::switchCallCamera,
                 onToggleNoiseCancellation = friendsViewModel::toggleCallNoiseCancellation,
-                onToggleRecording = friendsViewModel::toggleCallRecording,
+                autoAnswerCall = pendingAutoAnswerCall,
+                onAutoAnswerConsumed = onConsumedAutoAnswerCall,
                 resolvedPeerName = resolvedPeerName,
                 modifier = Modifier.fillMaxSize()
             )

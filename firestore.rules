@@ -501,6 +501,18 @@ service cloud.firestore {
              data.updatedAt <= request.time;
     }
 
+    function isValidFcmToken(data) {
+      return data.token is string &&
+             data.token.size() >= 1 &&
+             data.token.size() <= 512 &&
+             data.platform is string &&
+             data.platform == 'ANDROID' &&
+             data.appVersionCode is int &&
+             data.appVersionCode >= 1 &&
+             data.updatedAt is timestamp &&
+             data.updatedAt <= request.time;
+    }
+
     // --- PII-FREE EXACT-ID USER DIRECTORY (NO LIST / SCRAPING) ---
     match /user_directory/{handle} {
       allow get: if isSignedIn() && isValidAnyHandle(handle);
@@ -1206,6 +1218,20 @@ service cloud.firestore {
                                  isValidAccountPreferences(incoming());
 
         allow delete: if isOwner(userId) && configId == 'primary';
+      }
+
+      // Owner-only FCM device registration tokens for background/closed-app push notifications
+      match /fcm_tokens/{tokenId} {
+        allow get: if isOwner(userId) && isValidId(tokenId);
+        allow list: if isOwner(userId);
+
+        allow create, update: if isOwner(userId) &&
+                                 isValidId(tokenId) &&
+                                 incoming().keys().hasAll(['token', 'platform', 'appVersionCode', 'updatedAt']) &&
+                                 incoming().keys().hasOnly(['token', 'platform', 'appVersionCode', 'updatedAt']) &&
+                                 isValidFcmToken(incoming());
+
+        allow delete: if isOwner(userId) && isValidId(tokenId);
       }
 
       // Server-persisted user contacts (owner-only CRUD; synced across devices, never stored on Google Drive)

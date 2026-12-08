@@ -127,15 +127,19 @@ fun signOut(
     scope: CoroutineScope,
     onSignOutComplete: () -> Unit = {}
 ) {
+    // Immediately clear local Firebase Auth session synchronously so offline logout
+    // NEVER waits for network or Play Services credential cleanup.
+    runCatching { Firebase.auth.signOut() }
+    onSignOutComplete()
+
     scope.launch {
         withContext(NonCancellable) {
-            try {
-                credentialManager.clearCredentialState(ClearCredentialStateRequest())
-            } catch (e: Exception) {
-                Log.w("Auth", "Failed to clear credential state: ${e.message}")
-            } finally {
-                Firebase.auth.signOut()
-                onSignOutComplete()
+            kotlinx.coroutines.withTimeoutOrNull(1_500L) {
+                try {
+                    credentialManager.clearCredentialState(ClearCredentialStateRequest())
+                } catch (e: Exception) {
+                    Log.w("Auth", "Failed to clear credential state (offline or unavailable): ${e.message}")
+                }
             }
         }
     }
@@ -169,8 +173,10 @@ fun switchGoogleAccount(
     scope.launch {
         try {
             // Clear cached auto-select hint only (does NOT sign out of Firebase)
-            runCatching {
-                credentialManager.clearCredentialState(ClearCredentialStateRequest())
+            kotlinx.coroutines.withTimeoutOrNull(1_500L) {
+                runCatching {
+                    credentialManager.clearCredentialState(ClearCredentialStateRequest())
+                }
             }
             val signInOption = GetSignInWithGoogleOption.Builder(serverClientId = clientId).build()
             val request = GetCredentialRequest.Builder()
@@ -180,7 +186,9 @@ fun switchGoogleAccount(
             if (cred is CustomCredential && cred.type == TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
                 val token = GoogleIdTokenCredential.createFrom(cred.data).idToken
                 withContext(NonCancellable) {
-                    runCatching { beforeSwitch() }
+                    kotlinx.coroutines.withTimeoutOrNull(1_500L) {
+                        runCatching { beforeSwitch() }
+                    }
                     Firebase.auth.signInWithCredential(
                         GoogleAuthProvider.getCredential(token, null)
                     ).await()

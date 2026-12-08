@@ -23,9 +23,7 @@ data class NotificationPreferences(
     val activeCategoryCount: Int
         get() = listOf(
             chatMessageAlerts,
-            taskAlarmsEnabled,
-            assignedAlarmedTaskAlerts,
-            assignedTaskAlerts
+            incomingCallAlerts
         ).count { it }
 }
 

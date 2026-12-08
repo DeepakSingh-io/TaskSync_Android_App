@@ -35,7 +35,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.CallEnd
 import androidx.compose.material.icons.filled.Cameraswitch
-import androidx.compose.material.icons.filled.FiberManualRecord
 import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.FullscreenExit
 import androidx.compose.material.icons.filled.GraphicEq
@@ -43,7 +42,6 @@ import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MicOff
-import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.filled.VideocamOff
@@ -128,7 +126,8 @@ fun CallScreen(
     onToggleCamera: () -> Unit,
     onSwitchCamera: () -> Unit,
     onToggleNoiseCancellation: () -> Unit,
-    onToggleRecording: () -> Unit,
+    autoAnswerCall: Boolean = false,
+    onAutoAnswerConsumed: () -> Unit = {},
     resolvedPeerName: String? = null,
     modifier: Modifier = Modifier
 ) {
@@ -149,6 +148,7 @@ fun CallScreen(
     var remoteFirstFrameRendered by remember(call.id) { mutableStateOf(false) }
     var isLocalVideoPrimary by remember(call.id) { mutableStateOf(false) }
     var isImmersiveFullScreen by remember(call.id) { mutableStateOf(false) }
+    var waitingPermissionForAutoAnswer by remember(call.id) { mutableStateOf(false) }
 
     // Immediately dismiss any open chat keyboard & clear text focus so underlying screens never react
     LaunchedEffect(call.id) {
@@ -158,8 +158,34 @@ fun CallScreen(
 
     val permissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestMultiplePermissions()
-    ) { _ ->
+    ) { results ->
         onPermissionsUpdated()
+        if (waitingPermissionForAutoAnswer) {
+            waitingPermissionForAutoAnswer = false
+            val micGranted = results[Manifest.permission.RECORD_AUDIO] == true || liveState.hasAudioPermission
+            onAutoAnswerConsumed()
+            if (micGranted && isIncoming && isRinging) {
+                onAccept(call.id)
+            }
+        }
+    }
+
+    // Handle Answer action tapped from closed-app / lockscreen notification
+    LaunchedEffect(call.id, autoAnswerCall, isIncoming, isRinging) {
+        if (autoAnswerCall && isIncoming && isRinging) {
+            val needed = buildList {
+                if (!liveState.hasAudioPermission) add(Manifest.permission.RECORD_AUDIO)
+                if (isVideoCall && !liveState.hasCameraPermission) add(Manifest.permission.CAMERA)
+            }
+            if (needed.isEmpty()) {
+                onAutoAnswerConsumed()
+                onAccept(call.id)
+            } else {
+                waitingPermissionForAutoAnswer = true
+                AppLockGuard.beginExternalFlow()
+                permissionLauncher.launch(needed.toTypedArray())
+            }
+        }
     }
 
     // Request ONLY audio permission for audio calls, and audio+camera for video calls
@@ -523,70 +549,40 @@ fun CallScreen(
                     }
                 }
 
-                // Active status chips: Video Quality + Audio Recording Indicator
-                if (isActive && (isVideoCall || liveState.isRecording)) {
+                // Active status chip: Video Quality
+                if (isActive && isVideoCall) {
                     Spacer(modifier = Modifier.height(10.dp))
                     Row(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        if (isVideoCall) {
-                            val qualityText = if (hasRemoteCloudVideo && !remoteFirstFrameRendered) {
-                                "Cloud Video • ${liveState.peerCloudResolutionLabel ?: liveState.videoResolution.shortLabel}"
-                            } else {
-                                "Video • ${liveState.videoResolution.shortLabel}"
-                            }
-                            Surface(
-                                color = Color(0xFF1E3A8A).copy(alpha = 0.74f),
-                                shape = RoundedCornerShape(16.dp),
-                                border = BorderStroke(1.dp, Color(0xFF93C5FD).copy(alpha = 0.55f)),
-                                modifier = Modifier.testTag("call_video_quality_badge")
-                            ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Filled.Videocam,
-                                        contentDescription = null,
-                                        tint = Color(0xFFBFDBFE),
-                                        modifier = Modifier.size(13.dp)
-                                    )
-                                    Text(
-                                        text = qualityText,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = Color.White
-                                    )
-                                }
-                            }
+                        val qualityText = if (hasRemoteCloudVideo && !remoteFirstFrameRendered) {
+                            "Cloud Video • ${liveState.peerCloudResolutionLabel ?: liveState.videoResolution.shortLabel}"
+                        } else {
+                            "Video • ${liveState.videoResolution.shortLabel}"
                         }
-
-                        if (!isVideoCall && liveState.isRecording) {
-                            Surface(
-                                color = Color(0xFF991B1B).copy(alpha = 0.88f),
-                                shape = RoundedCornerShape(16.dp),
-                                border = BorderStroke(1.dp, Color(0xFFFCA5A5).copy(alpha = 0.65f)),
-                                modifier = Modifier.testTag("call_recording_badge")
+                        Surface(
+                            color = Color(0xFF1E3A8A).copy(alpha = 0.74f),
+                            shape = RoundedCornerShape(16.dp),
+                            border = BorderStroke(1.dp, Color(0xFF93C5FD).copy(alpha = 0.55f)),
+                            modifier = Modifier.testTag("call_video_quality_badge")
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
                             ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Filled.FiberManualRecord,
-                                        contentDescription = null,
-                                        tint = Color(0xFFFCA5A5),
-                                        modifier = Modifier.size(11.dp)
-                                    )
-                                    Text(
-                                        text = "REC ${formatCallDuration(liveState.recordingSeconds)}",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        fontWeight = FontWeight.Bold,
-                                        color = Color.White
-                                    )
-                                }
+                                Icon(
+                                    imageVector = Icons.Filled.Videocam,
+                                    contentDescription = null,
+                                    tint = Color(0xFFBFDBFE),
+                                    modifier = Modifier.size(13.dp)
+                                )
+                                Text(
+                                    text = qualityText,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = Color.White
+                                )
                             }
                         }
                     }
@@ -744,7 +740,7 @@ fun CallScreen(
                                 .fillMaxWidth()
                                 .padding(vertical = 14.dp, horizontal = 10.dp)
                         ) {
-                            // Row 1: Primary audio/video controls (Noise Fix managed in Call Settings; Recording audio-only)
+                            // Row 1: Primary audio/video controls
                             Row(
                                 horizontalArrangement = Arrangement.SpaceEvenly,
                                 verticalAlignment = Alignment.CenterVertically,
@@ -781,13 +777,11 @@ fun CallScreen(
                                     )
                                 } else {
                                     CallToggleCircle(
-                                        icon = if (liveState.isRecording) Icons.Filled.Stop else Icons.Filled.FiberManualRecord,
-                                        label = if (liveState.isRecording) "Stop Rec" else "Record",
-                                        active = liveState.isRecording,
-                                        activeBgColor = Color(0xFFDC2626),
-                                        activeFgColor = Color.White,
-                                        testTag = "call_record_button",
-                                        onClick = onToggleRecording
+                                        icon = Icons.Filled.GraphicEq,
+                                        label = "Noise Fix",
+                                        active = liveState.isNoiseCancellationOn,
+                                        testTag = "call_noise_cancel_button",
+                                        onClick = onToggleNoiseCancellation
                                     )
                                 }
                             }
@@ -848,7 +842,6 @@ fun FloatingOngoingCallBar(
     val subtitle = when {
         !isActive && isIncoming -> if (isVideo) "Incoming video call • Tap to open" else "Incoming audio call • Tap to open"
         !isActive -> if (isVideo) "Calling video… • Tap to return" else "Calling audio… • Tap to return"
-        liveState.isRecording -> "REC ${formatCallDuration(liveState.recordingSeconds)} • ${formatCallDuration(liveState.elapsedSeconds)}"
         liveState.connectionStatus == WebRtcConnectionStatus.CONNECTED ->
             "${if (isVideo) "Video" else "Audio"} • ${formatCallDuration(liveState.elapsedSeconds)} • Tap to return"
         else -> "${liveState.connectionStatus.labelFor(isVideo)} • Tap to return"

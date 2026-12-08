@@ -371,6 +371,18 @@
         "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp (FieldValue.serverTimestamp())" }
       },
       "required": ["profileVisibility", "readReceiptsEnabled", "vaultAutoLockTimeout", "updatedAt"]
+    },
+    "FcmDeviceToken": {
+      "title": "FcmDeviceToken",
+      "description": "Owner-only Firebase Cloud Messaging device token for background/closed-app incoming message and call push delivery.",
+      "type": "object",
+      "properties": {
+        "token": { "type": "string" },
+        "platform": { "type": "string", "enum": ["ANDROID"] },
+        "appVersionCode": { "type": "integer" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp (FieldValue.serverTimestamp())" }
+      },
+      "required": ["token", "platform", "appVersionCode", "updatedAt"]
     }
   },
   "firestore": {
@@ -397,6 +409,10 @@
     "/users/{userId}/account_preferences/{configId}": {
       "schema": { "$ref": "#/entities/AccountPreferences" },
       "description": "Owner-only server-persisted account privacy and vault auto-lock preferences (synced across devices; never backed up to Google Drive)."
+    },
+    "/users/{userId}/fcm_tokens/{tokenId}": {
+      "schema": { "$ref": "#/entities/FcmDeviceToken" },
+      "description": "Owner-only Firebase Cloud Messaging device tokens for background and closed-app push notifications."
     },
     "/user_directory/{handle}": {
       "schema": { "$ref": "#/entities/UserDirectoryEntry" },

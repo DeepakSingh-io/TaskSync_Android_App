@@ -1178,7 +1178,10 @@ class FriendRepository(
             val userDoc = db.collection("users").document(uid)
 
             // Delete user-owned subcollections (including any legacy tasks/projects/friends)
-            val subCollections = listOf("tasks", "projects", "friends", "blocked_users", "chat_reads", "vault_config", "chat_keys")
+            val subCollections = listOf(
+                "tasks", "projects", "friends", "blocked_users", "chat_reads",
+                "vault_config", "chat_keys", "fcm_tokens", "call_media_settings", "account_preferences"
+            )
             for (sub in subCollections) {
                 val snaps = runCatching { userDoc.collection(sub).get().await() }.getOrNull()
                 snaps?.documents?.chunked(400)?.forEach { chunk ->

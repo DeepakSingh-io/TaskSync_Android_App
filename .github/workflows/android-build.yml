@@ -57,6 +57,42 @@ jobs:
             exit 1
           fi
 
+      - name: Configure and validate google-services.json
+        shell: bash
+        env:
+          GOOGLE_SERVICES_JSON_BASE64: ${{ secrets.GOOGLE_SERVICES_JSON_BASE64 }}
+        run: |
+          set -euo pipefail
+          GS_FILE="app/google-services.json"
+          if [[ -n "${GOOGLE_SERVICES_JSON_BASE64}" ]]; then
+            printf '%s' "${GOOGLE_SERVICES_JSON_BASE64}" | tr -d '[:space:]' | base64 --decode > "${GS_FILE}"
+            chmod 600 "${GS_FILE}"
+            echo "GS_FROM_SECRET=true" >> "${GITHUB_ENV}"
+          fi
+          if [[ ! -s "${GS_FILE}" ]]; then
+            echo "::error::Missing app/google-services.json. Add the GOOGLE_SERVICES_JSON_BASE64 GitHub secret or commit app/google-services.json from Firebase Console."
+            exit 1
+          fi
+          python3 - "${GS_FILE}" <<'PY'
+          import json, sys
+          with open(sys.argv[1], "r", encoding="utf-8") as f:
+              data = json.load(f)
+          matched = next(
+              (c for c in data.get("client", [])
+               if c.get("client_info", {}).get("android_client_info", {}).get("package_name") == "com.aistudio.tasksync.vqkrmx"),
+              None,
+          )
+          if not matched:
+              print("::error::app/google-services.json does not contain package com.aistudio.tasksync.vqkrmx.", file=sys.stderr)
+              sys.exit(1)
+          oauth_clients = matched.get("oauth_client", [])
+          other_clients = matched.get("services", {}).get("appinvite_service", {}).get("other_platform_oauth_client", [])
+          if not any(o.get("client_type") == 3 and o.get("client_id") for o in (oauth_clients + other_clients)):
+              print("::error::app/google-services.json is missing a Web OAuth client (client_type: 3), so default_web_client_id cannot be generated.", file=sys.stderr)
+              sys.exit(1)
+          print("Verified app/google-services.json contains package com.aistudio.tasksync.vqkrmx and a Web OAuth client (client_type: 3).")
+          PY
+
       - name: Build signed release APK
         shell: bash
         env:
@@ -107,4 +143,7 @@ jobs:
           KEYSTORE_FILE="${RUNNER_TEMP}/my-upload-key.jks"
           if [[ -f "${KEYSTORE_FILE}" ]]; then
             shred -u "${KEYSTORE_FILE}" 2>/dev/null || rm -f "${KEYSTORE_FILE}"
+          fi
+          if [[ "${GS_FROM_SECRET:-}" == "true" && -f "app/google-services.json" ]]; then
+            rm -f "app/google-services.json"
           fi

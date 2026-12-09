@@ -2648,17 +2648,27 @@ class FriendsViewModel(
         }
     }
 
-    suspend fun decryptAttachmentToFile(message: DecryptedChatMessage): Result<File> {
+    suspend fun decryptAttachmentToFile(message: DecryptedChatMessage): Result<File> =
+        decryptAttachmentToFileWithProgress(message) {}
+
+    suspend fun decryptAttachmentToFileWithProgress(
+        message: DecryptedChatMessage,
+        onProgress: (Int) -> Unit
+    ): Result<File> {
         val state = _chatState.value
         val chatId = message.chatId.ifBlank { state.chatId }
         val peerKey = state.peerPublicKeyB64
         val peerUid = state.friend?.friendUid.orEmpty()
-        return runCatching {
+        var targetFileRef: File? = null
+        return try {
             // 1. Return already-downloaded persistent local file if present
             val existingLocal = message.localFilePath?.let { File(it) }
             if (existingLocal != null && existingLocal.exists() && existingLocal.length() > 0L) {
-                return@runCatching existingLocal
+                onProgress(100)
+                return Result.success(existingLocal)
             }
+
+            onProgress(8)
 
             // 2. Decrypt from server relay into persistent local file
             val targetFile = MediaAttachmentHelper.createPersistentMediaFileTarget(
@@ -2667,7 +2677,10 @@ class FriendsViewModel(
                 originalName = message.attachmentName ?: "attachment",
                 mimeType = message.attachmentMimeType ?: "application/octet-stream"
             )
+            targetFileRef = targetFile
+
             if (!message.inlineMediaCiphertext.isNullOrBlank()) {
+                onProgress(35)
                 val bytes = withContext(Dispatchers.Default) {
                     chatCrypto.decryptBytes(
                         chatId = chatId,
@@ -2676,15 +2689,22 @@ class FriendsViewModel(
                         encryptionMode = message.encryptionMode
                     ).getOrThrow()
                 }
+                onProgress(78)
                 withContext(Dispatchers.IO) {
                     FileOutputStream(targetFile).use { it.write(bytes) }
                 }
+                onProgress(95)
             } else if (message.attachmentChunkCount > 0) {
+                onProgress(18)
                 val chunks = repository.loadEncryptedMessageChunks(chatId, message.id, currentUserId).getOrThrow()
                 require(chunks.isNotEmpty()) { "File expired (5h limit) or already downloaded." }
+                onProgress(52)
+                val sortedChunks = chunks.sortedBy { it.chunkIndex }
+                val totalChunks = sortedChunks.size.coerceAtLeast(1)
                 withContext(Dispatchers.IO) {
                     FileOutputStream(targetFile).use { out ->
-                        chunks.sortedBy { it.chunkIndex }.forEach { chunk ->
+                        sortedChunks.forEachIndexed { index, chunk ->
+                            kotlinx.coroutines.currentCoroutineContext().ensureActive()
                             val plainChunk = chatCrypto.decryptBytes(
                                 chatId = chatId,
                                 peerPublicKeyB64 = peerKey,
@@ -2692,6 +2712,8 @@ class FriendsViewModel(
                                 encryptionMode = message.encryptionMode
                             ).getOrThrow()
                             out.write(plainChunk)
+                            val pct = 52 + (((index + 1).toFloat() / totalChunks.toFloat()) * 42f).toInt()
+                            onProgress(pct.coerceIn(52, 95))
                         }
                     }
                 }
@@ -2719,6 +2741,8 @@ class FriendsViewModel(
                 )
             }
 
+            onProgress(100)
+
             // 4. Once recipient downloads the file, delete the relay copy (+ chunks) from Firestore & send delivered receipt!
             if (!message.isMine) {
                 viewModelScope.launch(Dispatchers.IO) {
@@ -2733,13 +2757,14 @@ class FriendsViewModel(
                     }
                     repository.deleteMessageAndChunks(chatId, message.id, currentUserId)
                 }
-                if (savedMedia != null) {
-                    _actionState.update {
-                        it.copy(message = "Saved to ${savedMedia.displayFolder}")
-                    }
-                }
             }
-            targetFile
+            Result.success(targetFile)
+        } catch (ce: CancellationException) {
+            runCatching { targetFileRef?.delete() }
+            throw ce
+        } catch (t: Throwable) {
+            runCatching { targetFileRef?.delete() }
+            Result.failure(t)
         }
     }
 

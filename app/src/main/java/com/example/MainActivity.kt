@@ -1052,7 +1052,7 @@ private fun AuthenticatedWorkspace(
                                         onSendVoiceNote = { payload ->
                                             friendsViewModel.sendPreparedAudioAttachment(payload)
                                         },
-                                        onDecryptAttachmentFile = friendsViewModel::decryptAttachmentToFile,
+                                        onDecryptAttachmentFile = friendsViewModel::decryptAttachmentToFileWithProgress,
                                         onUpdateChatPassphrase = friendsViewModel::updateChatPassphrase,
                                         onDeleteChatMessagesForMe = friendsViewModel::deleteMessagesForMe,
                                         onDeleteChatMessagesForEveryone = friendsViewModel::deleteMessagesForEveryone,

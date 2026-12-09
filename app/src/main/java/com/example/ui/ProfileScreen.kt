@@ -111,7 +111,6 @@ private enum class SettingsSubPage {
     ACCOUNT_PROFILE,
     CALLS,
     BLOCKED_USERS,
-    STORAGE,
     NOTIFICATIONS,
     APPEARANCE,
     ACCESSIBILITY,
@@ -122,16 +121,11 @@ private enum class SettingsSubPage {
 }
 
 /**
- * Structured 9-Category Settings Hub:
- * 1. Account & Profile
- * 2. Calls
- * 3. Vault
- * 4. Notifications
- * 5. Appearance
- * 6. Accessibility
- * 7. Data & Networks
- * 8. Privacy & Security
- * 9. App Updates
+ * Structured Settings Hub:
+ * - Modern Account & Profile Hero Card
+ * - Calls, Notifications, Appearance, Accessibility, Data & Networks
+ * - Privacy & Security (includes Private Vault + all Vault settings)
+ * - App Updates
  */
 @Composable
 fun ProfileScreen(
@@ -315,19 +309,6 @@ fun ProfileScreen(
                 )
             }
 
-            SettingsSubPage.STORAGE -> {
-                SettingsStoragePage(
-                    currentUserId = currentUserId,
-                    appSettings = appSettings,
-                    vaultState = vaultState,
-                    onUpdateSettings = onUpdateAppSettings,
-                    onLockVaultNow = onLockVaultNow,
-                    onFeedback = onCopySuccess,
-                    onBack = { activeSubPage = SettingsSubPage.MENU },
-                    modifier = centeredMod.align(Alignment.TopCenter)
-                )
-            }
-
             SettingsSubPage.NOTIFICATIONS -> {
                 SettingsNotificationsCategoryPage(
                     preferences = notifPrefs.copy(
@@ -394,6 +375,7 @@ fun ProfileScreen(
 
             SettingsSubPage.PRIVACY_SECURITY -> {
                 SettingsPrivacySecurityPage(
+                    currentUserId = currentUserId,
                     userEmail = userEmail,
                     uniqueHandle = uniqueHandle,
                     chatPublicKeyB64 = chatPublicKeyB64,
@@ -401,7 +383,10 @@ fun ProfileScreen(
                     friends = friends,
                     blockedUsersCount = blockedUsers.size,
                     appSettings = appSettings,
+                    vaultState = vaultState,
                     onToggleShowOnlineStatus = onToggleShowOnlineStatus,
+                    onOpenPrivateVault = onOpenStorageTab,
+                    onLockVaultNow = onLockVaultNow,
                     onOpenBlockedUsers = { activeSubPage = SettingsSubPage.BLOCKED_USERS },
                     onUpdateSettings = onUpdateAppSettings,
                     onOpenPrivacyPolicy = { activeSubPage = SettingsSubPage.PRIVACY_POLICY },
@@ -1118,22 +1103,10 @@ private fun SettingsMainMenu(
 ) {
     val topCategories = listOf(
         SettingsCategoryTile(
-            page = SettingsSubPage.ACCOUNT_PROFILE,
-            icon = Icons.Filled.Person,
-            title = "Account & Profile",
-            testTag = "settings_cat_account"
-        ),
-        SettingsCategoryTile(
             page = SettingsSubPage.CALLS,
             icon = Icons.Filled.Call,
             title = "Calls",
             testTag = "settings_cat_calls"
-        ),
-        SettingsCategoryTile(
-            page = SettingsSubPage.STORAGE,
-            icon = Icons.Filled.EnhancedEncryption,
-            title = "Vault",
-            testTag = "settings_cat_storage"
         ),
         SettingsCategoryTile(
             page = SettingsSubPage.NOTIFICATIONS,
@@ -1189,38 +1162,162 @@ private fun SettingsMainMenu(
             )
         }
 
-        // Workspace App centered horizontally (Vault)
-        item(key = "settings_workspace_tools_card") {
-            Column(
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(10.dp),
+        // Upgraded Modern Account & Profile Hero Card
+        item(key = "settings_account_profile_hero_card") {
+            val primaryColor = MaterialTheme.colorScheme.primary
+            val primaryContainer = MaterialTheme.colorScheme.primaryContainer
+            val surfaceHigh = MaterialTheme.colorScheme.surfaceContainerHigh
+            Surface(
+                onClick = { onSelectPage(SettingsSubPage.ACCOUNT_PROFILE) },
+                shape = RoundedCornerShape(24.dp),
+                color = Color.Transparent,
+                border = BorderStroke(1.dp, primaryColor.copy(alpha = 0.22f)),
+                tonalElevation = 2.dp,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(top = 8.dp, bottom = 6.dp)
+                    .padding(horizontal = 16.dp, vertical = 10.dp)
+                    .clip(RoundedCornerShape(24.dp))
+                    .background(
+                        Brush.linearGradient(
+                            colors = listOf(
+                                primaryContainer.copy(alpha = 0.56f),
+                                surfaceHigh
+                            )
+                        )
+                    )
+                    .testTag("settings_cat_account")
             ) {
                 Row(
-                    horizontalArrangement = Arrangement.spacedBy(28.dp, Alignment.CenterHorizontally),
                     verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(14.dp),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 16.dp)
-                        .testTag("settings_workspace_apps_row")
+                        .padding(horizontal = 16.dp, vertical = 16.dp)
                 ) {
-                    WorkspaceAppIconTile(
-                        label = "Vault",
-                        icon = Icons.Filled.EnhancedEncryption,
-                        containerColor = MaterialTheme.colorScheme.secondaryContainer,
-                        contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
-                        badgeText = if (vaultState.isUnlocked) "Open" else null,
-                        testTag = "settings_tool_vault",
-                        onClick = onOpenVaultTool
-                    )
-                }
+                    Box(modifier = Modifier.size(64.dp)) {
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .size(64.dp)
+                                .clip(CircleShape)
+                                .border(2.dp, primaryColor.copy(alpha = 0.65f), CircleShape)
+                                .padding(3.dp)
+                                .clip(CircleShape)
+                                .clickable(enabled = !isUpdatingAvatar, onClick = onViewAvatar)
+                        ) {
+                            UserAvatar(
+                                name = resolvedDisplayName,
+                                avatarBase64 = avatarBase64,
+                                size = 58.dp
+                            )
+                            if (isUpdatingAvatar) {
+                                Box(
+                                    contentAlignment = Alignment.Center,
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .background(Color.Black.copy(alpha = 0.45f))
+                                ) {
+                                    CircularProgressIndicator(
+                                        color = Color.White,
+                                        strokeWidth = 2.dp,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
+                            }
+                        }
+                        if (showOnlineStatus) {
+                            Box(
+                                modifier = Modifier
+                                    .size(15.dp)
+                                    .align(Alignment.BottomEnd)
+                                    .clip(CircleShape)
+                                    .background(MaterialTheme.colorScheme.surface)
+                                    .padding(2.5.dp)
+                                    .clip(CircleShape)
+                                    .background(Color(0xFF22C55E))
+                            )
+                        }
+                    }
 
-                HorizontalDivider(
-                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
-                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp)
-                )
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text(
+                            text = resolvedDisplayName,
+                            style = MaterialTheme.typography.titleLarge,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = "Account & Profile",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Medium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        if (!uniqueHandle.isNullOrBlank()) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                modifier = Modifier.padding(top = 2.dp)
+                            ) {
+                                Surface(
+                                    shape = RoundedCornerShape(999.dp),
+                                    color = primaryColor.copy(alpha = 0.12f),
+                                    border = BorderStroke(0.8.dp, primaryColor.copy(alpha = 0.24f))
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                        modifier = Modifier
+                                            .clickable { onCopyId(uniqueHandle) }
+                                            .padding(horizontal = 10.dp, vertical = 4.dp)
+                                    ) {
+                                        Text(
+                                            text = uniqueHandle,
+                                            style = MaterialTheme.typography.labelSmall.copy(
+                                                fontFamily = FontFamily.Monospace,
+                                                letterSpacing = 0.5.sp
+                                            ),
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = primaryColor,
+                                            maxLines = 1
+                                        )
+                                        Icon(
+                                            imageVector = Icons.Filled.ContentCopy,
+                                            contentDescription = "Copy Profile ID",
+                                            tint = primaryColor,
+                                            modifier = Modifier.size(13.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        } else if (isLoadingHandle) {
+                            Text(
+                                text = "Loading profile ID...",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .size(34.dp)
+                            .clip(CircleShape)
+                            .background(primaryColor.copy(alpha = 0.14f))
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                            contentDescription = "Open Account & Profile",
+                            tint = primaryColor,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                }
             }
         }
 
@@ -1424,16 +1521,17 @@ private fun SettingsAccountProfilePage(
     onRequestLogout: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val primaryColor = MaterialTheme.colorScheme.primary
+    val primaryContainer = MaterialTheme.colorScheme.primaryContainer
     Column(
         modifier = modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
     ) {
-        // Top Bar matching User Profile (green circular back arrow + Profile title)
+        // Clean modern top header matching active accent palette
         Surface(
             color = MaterialTheme.colorScheme.surface,
-            tonalElevation = 2.dp,
-            shadowElevation = 1.dp,
+            tonalElevation = 1.dp,
             modifier = Modifier.fillMaxWidth()
         ) {
             Row(
@@ -1451,102 +1549,224 @@ private fun SettingsAccountProfilePage(
                         modifier = Modifier
                             .size(38.dp)
                             .clip(CircleShape)
-                            .background(Color(0xFF16A34A).copy(alpha = 0.14f))
+                            .background(primaryColor.copy(alpha = 0.13f))
                     ) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Filled.ArrowBack,
                             contentDescription = "Back",
-                            tint = Color(0xFF16A34A),
-                            modifier = Modifier.size(22.dp)
+                            tint = primaryColor,
+                            modifier = Modifier.size(20.dp)
                         )
                     }
                 }
                 Spacer(modifier = Modifier.width(6.dp))
                 Text(
-                    text = "Profile",
+                    text = "Account & Profile",
                     style = MaterialTheme.typography.titleLarge,
-                    fontWeight = FontWeight.SemiBold
+                    fontWeight = FontWeight.Bold
                 )
             }
         }
 
         LazyColumn(
             horizontalAlignment = Alignment.CenterHorizontally,
-            contentPadding = PaddingValues(horizontal = 20.dp, vertical = 24.dp),
-            verticalArrangement = Arrangement.spacedBy(18.dp),
+            contentPadding = PaddingValues(horizontal = 18.dp, vertical = 18.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
             modifier = Modifier.fillMaxSize()
         ) {
-            // 1. User Image FIRST (outside any card, matching User Profile)
+            // 1. Upgraded Profile Identity Hero Card
             item(key = "profile_avatar_hero") {
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Box(
-                        contentAlignment = Alignment.Center,
-                        modifier = Modifier
-                            .size(126.dp)
-                            .clip(CircleShape)
-                            .clickable(enabled = !isUpdatingAvatar, onClick = onViewAvatar)
-                            .testTag("profile_avatar_picker_button")
-                    ) {
-                        UserAvatar(
-                            name = resolvedDisplayName,
-                            avatarBase64 = avatarBase64,
-                            size = 126.dp
+                Surface(
+                    shape = RoundedCornerShape(28.dp),
+                    color = Color.Transparent,
+                    border = BorderStroke(1.dp, primaryColor.copy(alpha = 0.22f)),
+                    tonalElevation = 2.dp,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(28.dp))
+                        .background(
+                            Brush.verticalGradient(
+                                colors = listOf(
+                                    primaryContainer.copy(alpha = 0.55f),
+                                    MaterialTheme.colorScheme.surfaceContainerLow
+                                )
+                            )
                         )
-                        if (isUpdatingAvatar) {
+                ) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(14.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 20.dp, vertical = 24.dp)
+                    ) {
+                        Box(modifier = Modifier.size(120.dp)) {
                             Box(
                                 contentAlignment = Alignment.Center,
                                 modifier = Modifier
-                                    .size(126.dp)
+                                    .size(120.dp)
                                     .clip(CircleShape)
-                                    .background(Color.Black.copy(alpha = 0.48f))
+                                    .border(3.dp, primaryColor.copy(alpha = 0.72f), CircleShape)
+                                    .padding(4.dp)
+                                    .clip(CircleShape)
+                                    .clickable(enabled = !isUpdatingAvatar, onClick = onViewAvatar)
+                                    .testTag("profile_avatar_picker_button")
                             ) {
-                                CircularProgressIndicator(
-                                    color = Color.White,
-                                    strokeWidth = 2.5.dp,
-                                    modifier = Modifier.size(26.dp)
+                                UserAvatar(
+                                    name = resolvedDisplayName,
+                                    avatarBase64 = avatarBase64,
+                                    size = 112.dp
+                                )
+                                if (isUpdatingAvatar) {
+                                    Box(
+                                        contentAlignment = Alignment.Center,
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .clip(CircleShape)
+                                            .background(Color.Black.copy(alpha = 0.48f))
+                                    ) {
+                                        CircularProgressIndicator(
+                                            color = Color.White,
+                                            strokeWidth = 2.5.dp,
+                                            modifier = Modifier.size(26.dp)
+                                        )
+                                    }
+                                }
+                            }
+                            Surface(
+                                shape = CircleShape,
+                                color = primaryColor,
+                                border = BorderStroke(2.5.dp, MaterialTheme.colorScheme.surface),
+                                shadowElevation = 3.dp,
+                                modifier = Modifier
+                                    .size(34.dp)
+                                    .align(Alignment.BottomEnd)
+                                    .clickable(enabled = !isUpdatingAvatar, onClick = onViewAvatar)
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = Icons.Filled.CameraAlt,
+                                        contentDescription = "Update profile photo",
+                                        tint = MaterialTheme.colorScheme.onPrimary,
+                                        modifier = Modifier.size(17.dp)
+                                    )
+                                }
+                            }
+                        }
+
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.Center,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(14.dp))
+                                .clickable(onClick = onEditNameClick)
+                                .padding(horizontal = 12.dp, vertical = 4.dp)
+                                .testTag("profile_edit_name_button")
+                        ) {
+                            Text(
+                                text = resolvedDisplayName,
+                                style = MaterialTheme.typography.headlineSmall.copy(letterSpacing = 0.4.sp),
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier
+                                    .size(28.dp)
+                                    .clip(CircleShape)
+                                    .background(primaryColor.copy(alpha = 0.14f))
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Edit,
+                                    contentDescription = "Rename display name",
+                                    tint = primaryColor,
+                                    modifier = Modifier.size(15.dp)
                                 )
                             }
                         }
-                    }
 
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.Center,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(10.dp))
-                            .clickable(onClick = onEditNameClick)
-                            .padding(horizontal = 10.dp, vertical = 4.dp)
-                            .testTag("profile_edit_name_button")
-                    ) {
-                        Text(
-                            text = resolvedDisplayName,
-                            style = MaterialTheme.typography.headlineSmall.copy(letterSpacing = 0.85.sp),
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.onBackground,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Icon(
-                            imageVector = Icons.Filled.Edit,
-                            contentDescription = "Rename display name",
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(18.dp)
-                        )
+                        if (!uniqueHandle.isNullOrBlank()) {
+                            Surface(
+                                shape = RoundedCornerShape(16.dp),
+                                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.85f),
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.8f)),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(start = 14.dp, end = 8.dp, top = 8.dp, bottom = 8.dp)
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = "UNIQUE PROFILE ID",
+                                            style = MaterialTheme.typography.labelSmall.copy(letterSpacing = 0.8.sp),
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                        Text(
+                                            text = uniqueHandle,
+                                            style = MaterialTheme.typography.titleMedium.copy(
+                                                fontFamily = FontFamily.Monospace,
+                                                letterSpacing = 0.7.sp
+                                            ),
+                                            fontWeight = FontWeight.Bold,
+                                            color = primaryColor
+                                        )
+                                    }
+                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        Surface(
+                                            onClick = { onCopyId(uniqueHandle) },
+                                            shape = CircleShape,
+                                            color = primaryColor.copy(alpha = 0.12f),
+                                            modifier = Modifier
+                                                .size(40.dp)
+                                                .testTag("account_copy_id_button")
+                                        ) {
+                                            Box(contentAlignment = Alignment.Center) {
+                                                Icon(
+                                                    imageVector = Icons.Filled.ContentCopy,
+                                                    contentDescription = "Copy Profile ID",
+                                                    tint = primaryColor,
+                                                    modifier = Modifier.size(18.dp)
+                                                )
+                                            }
+                                        }
+                                        Surface(
+                                            onClick = { onShareId(uniqueHandle) },
+                                            shape = CircleShape,
+                                            color = primaryColor.copy(alpha = 0.12f),
+                                            modifier = Modifier
+                                                .size(40.dp)
+                                                .testTag("account_share_id_button")
+                                        ) {
+                                            Box(contentAlignment = Alignment.Center) {
+                                                Icon(
+                                                    imageVector = Icons.Filled.Share,
+                                                    contentDescription = "Share Profile ID",
+                                                    tint = primaryColor,
+                                                    modifier = Modifier.size(18.dp)
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }
 
-            // 2. ONLY ONE Container carrying ALL profile & account info
+            // 2. Upgraded Account & Security Controls Card
             item(key = "unified_profile_info_container") {
                 Surface(
-                    shape = RoundedCornerShape(22.dp),
+                    shape = RoundedCornerShape(24.dp),
                     color = MaterialTheme.colorScheme.surfaceContainerLow,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.8f)),
                     modifier = Modifier
                         .fillMaxWidth()
                         .testTag("my_profile_single_container")
@@ -1555,73 +1775,31 @@ private fun SettingsAccountProfilePage(
                         verticalArrangement = Arrangement.spacedBy(14.dp),
                         modifier = Modifier.padding(18.dp)
                     ) {
-                        // Unique ID (Copy & Share)
-                        if (!uniqueHandle.isNullOrBlank()) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = "Unique ID",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                    Text(
-                                        text = uniqueHandle,
-                                        style = MaterialTheme.typography.titleMedium.copy(
-                                            fontFamily = FontFamily.Monospace,
-                                            letterSpacing = 0.7.sp
-                                        ),
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = MaterialTheme.colorScheme.onSurface
-                                    )
-                                }
-                                Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                                    IconButton(
-                                        onClick = { onCopyId(uniqueHandle) },
-                                        modifier = Modifier.testTag("account_copy_id_button")
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Filled.ContentCopy,
-                                            contentDescription = "Copy Profile ID",
-                                            tint = MaterialTheme.colorScheme.primary
-                                        )
-                                    }
-                                    IconButton(
-                                        onClick = { onShareId(uniqueHandle) },
-                                        modifier = Modifier.testTag("account_share_id_button")
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Filled.Share,
-                                            contentDescription = "Share Profile ID",
-                                            tint = MaterialTheme.colorScheme.primary
-                                        )
-                                    }
-                                }
-                            }
-                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f))
-                        }
+                        Text(
+                            text = "Linked Account",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
 
                         // Google Account Email + Change Account button
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Box(
                                 contentAlignment = Alignment.Center,
                                 modifier = Modifier
-                                    .size(40.dp)
-                                    .clip(CircleShape)
-                                    .background(MaterialTheme.colorScheme.primaryContainer)
+                                    .size(44.dp)
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(primaryContainer)
                             ) {
                                 Icon(
                                     imageVector = Icons.Filled.Email,
                                     contentDescription = null,
                                     tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                                    modifier = Modifier.size(20.dp)
+                                    modifier = Modifier.size(21.dp)
                                 )
                             }
                             Column(modifier = Modifier.weight(1f)) {
@@ -1663,18 +1841,6 @@ private fun SettingsAccountProfilePage(
 
                         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f))
 
-                        // Delete Account
-                        SettingsNavRow(
-                            icon = Icons.Filled.DeleteForever,
-                            title = "Delete Account",
-                            subtitle = "Sign in within 7 days to cancel",
-                            tint = MaterialTheme.colorScheme.error,
-                            testTag = "settings_menu_delete_account",
-                            onClick = onRequestDeleteAccount
-                        )
-
-                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f))
-
                         // Logout
                         SettingsNavRow(
                             icon = Icons.AutoMirrored.Filled.Logout,
@@ -1683,6 +1849,18 @@ private fun SettingsAccountProfilePage(
                             tint = MaterialTheme.colorScheme.tertiary,
                             testTag = "profile_sign_out_button",
                             onClick = onRequestLogout
+                        )
+
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f))
+
+                        // Delete Account
+                        SettingsNavRow(
+                            icon = Icons.Filled.DeleteForever,
+                            title = "Delete Account",
+                            subtitle = "Sign in within 7 days to cancel",
+                            tint = MaterialTheme.colorScheme.error,
+                            testTag = "settings_menu_delete_account",
+                            onClick = onRequestDeleteAccount
                         )
                     }
                 }

@@ -131,6 +131,7 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -220,7 +221,7 @@ fun FriendsScreen(
     onSendMediaAttachment: (ChatMessageType, Uri, String) -> Unit,
     onCancelMediaUpload: (String) -> Unit = {},
     onSendVoiceNote: (PreparedMediaPayload) -> Unit,
-    onDecryptAttachmentFile: suspend (DecryptedChatMessage) -> Result<File>,
+    onDecryptAttachmentFile: suspend (DecryptedChatMessage, (Int) -> Unit) -> Result<File>,
     onUpdateChatPassphrase: (String) -> Unit,
     onDeleteChatMessagesForMe: (List<String>) -> Unit,
     onDeleteChatMessagesForEveryone: (List<String>) -> Unit,
@@ -1364,42 +1365,120 @@ fun FriendsScreen(
     }
 
     if (showDeleteContactsDialog && selectedFriends.isNotEmpty()) {
-        val label = if (selectedFriends.size == 1) {
+        val singleChat = selectedFriends.size == 1
+        val label = if (singleChat) {
             selectedFriends.first().resolvedDisplayName(presences[selectedFriends.first().friendUid])
         } else {
-            "${selectedFriends.size} selected chats"
+            "${selectedFriends.size} chats selected"
         }
-        AlertDialog(
+        Dialog(
             onDismissRequest = { showDeleteContactsDialog = false },
-            title = {
-                Text(if (selectedFriends.size == 1) "Delete Chat?" else "Delete ${selectedFriends.size} Chats?")
-            },
-            text = {
-                Text("Remove $label from your Chats list? You can add them again later using their Profile ID.")
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        val targets = selectedFriends
-                        showDeleteContactsDialog = false
-                        selectedFriendUids = emptySet()
-                        onRemoveFriends(targets)
-                    },
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = MaterialTheme.colorScheme.error,
-                        contentColor = MaterialTheme.colorScheme.onError
-                    ),
-                    modifier = Modifier.testTag("confirm_delete_chats_button")
+            properties = DialogProperties(usePlatformDefaultWidth = false)
+        ) {
+            Surface(
+                shape = RoundedCornerShape(28.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)),
+                shadowElevation = 14.dp,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 24.dp)
+                    .widthIn(max = 390.dp)
+            ) {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(14.dp),
+                    modifier = Modifier.padding(horizontal = 22.dp, vertical = 24.dp)
                 ) {
-                    Text("Delete")
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showDeleteContactsDialog = false }) {
-                    Text("Cancel")
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .size(58.dp)
+                            .clip(CircleShape)
+                            .background(MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.85f))
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.DeleteOutline,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.size(28.dp)
+                        )
+                    }
+
+                    Text(
+                        text = if (singleChat) "Delete Chat?" else "Delete ${selectedFriends.size} Chats?",
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        textAlign = TextAlign.Center
+                    )
+
+                    Surface(
+                        shape = RoundedCornerShape(999.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
+                        border = BorderStroke(0.8.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
+                    ) {
+                        Text(
+                            text = label,
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
+                        )
+                    }
+
+                    Text(
+                        text = if (singleChat) {
+                            "Remove this chat from your list? You can reconnect anytime using their Profile ID."
+                        } else {
+                            "Remove these ${selectedFriends.size} chats from your list? You can reconnect anytime using their Profile IDs."
+                        },
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center
+                    )
+
+                    Spacer(modifier = Modifier.height(2.dp))
+
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        OutlinedButton(
+                            onClick = { showDeleteContactsDialog = false },
+                            shape = RoundedCornerShape(14.dp),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                        ) {
+                            Text("Cancel", fontWeight = FontWeight.SemiBold)
+                        }
+                        Button(
+                            onClick = {
+                                val targets = selectedFriends
+                                showDeleteContactsDialog = false
+                                selectedFriendUids = emptySet()
+                                onRemoveFriends(targets)
+                            },
+                            shape = RoundedCornerShape(14.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = MaterialTheme.colorScheme.error,
+                                contentColor = MaterialTheme.colorScheme.onError
+                            ),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .testTag("confirm_delete_chats_button")
+                        ) {
+                            Text("Delete", fontWeight = FontWeight.SemiBold)
+                        }
+                    }
                 }
             }
-        )
+        }
     }
 
     if (showBlockContactsDialog && selectedFriends.isNotEmpty()) {
@@ -1448,35 +1527,96 @@ fun FriendsScreen(
         } else {
             "Remove ${selectedCalls.size} selected calls from your call history?"
         }
-        AlertDialog(
+        Dialog(
             onDismissRequest = { showDeleteCallsDialog = false },
-            title = { Text(titleText) },
-            text = { Text(bodyText) },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        val callIdsToDelete = selectedCalls.map { it.id }
-                        showDeleteCallsDialog = false
-                        selectedCallIds = emptySet()
-                        if (callIdsToDelete.isNotEmpty()) {
-                            onDeleteCallRecords(callIdsToDelete)
-                        }
-                    },
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = MaterialTheme.colorScheme.error,
-                        contentColor = MaterialTheme.colorScheme.onError
-                    ),
-                    modifier = Modifier.testTag("confirm_delete_calls_button")
+            properties = DialogProperties(usePlatformDefaultWidth = false)
+        ) {
+            Surface(
+                shape = RoundedCornerShape(28.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)),
+                shadowElevation = 14.dp,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 24.dp)
+                    .widthIn(max = 390.dp)
+            ) {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(14.dp),
+                    modifier = Modifier.padding(horizontal = 22.dp, vertical = 24.dp)
                 ) {
-                    Text("Delete")
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showDeleteCallsDialog = false }) {
-                    Text("Cancel")
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .size(56.dp)
+                            .clip(CircleShape)
+                            .background(MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.85f))
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.DeleteOutline,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.size(26.dp)
+                        )
+                    }
+
+                    Text(
+                        text = titleText,
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        textAlign = TextAlign.Center
+                    )
+
+                    Text(
+                        text = bodyText,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center
+                    )
+
+                    Spacer(modifier = Modifier.height(2.dp))
+
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        OutlinedButton(
+                            onClick = { showDeleteCallsDialog = false },
+                            shape = RoundedCornerShape(14.dp),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                        ) {
+                            Text("Cancel", fontWeight = FontWeight.SemiBold)
+                        }
+                        Button(
+                            onClick = {
+                                val callIdsToDelete = selectedCalls.map { it.id }
+                                showDeleteCallsDialog = false
+                                selectedCallIds = emptySet()
+                                if (callIdsToDelete.isNotEmpty()) {
+                                    onDeleteCallRecords(callIdsToDelete)
+                                }
+                            },
+                            shape = RoundedCornerShape(14.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = MaterialTheme.colorScheme.error,
+                                contentColor = MaterialTheme.colorScheme.onError
+                            ),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .testTag("confirm_delete_calls_button")
+                        ) {
+                            Text("Delete", fontWeight = FontWeight.SemiBold)
+                        }
+                    }
                 }
             }
-        )
+        }
     }
 }
 

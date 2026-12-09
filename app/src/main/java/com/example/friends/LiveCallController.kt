@@ -4,6 +4,7 @@ import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
 import android.media.AudioAttributes
+import android.media.AudioDeviceInfo
 import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.media.MediaPlayer
@@ -145,9 +146,6 @@ class LiveCallController(
                 isVideoCall = isVideo,
                 isCaller = isCaller,
                 initialVideoResolution = selectedRes,
-                onAudioSamplesReady = { rate, channels, data ->
-                    callRecorder.onAudioSamples(rate, channels, data)
-                },
                 onLocalOfferCreated = { sdp -> sendOffer(session.id, peerUid, sdp) },
                 onLocalAnswerCreated = { sdp -> sendAnswer(session.id, peerUid, sdp) },
                 onLocalIceCandidate = { cand, mid, idx -> sendIceCandidate(session.id, peerUid, cand, mid, idx) }
@@ -220,6 +218,7 @@ class LiveCallController(
      * when the user taps Accept, ensuring audio/video connects reliably even if backgrounded.
      */
     fun prepareForImmediateAccept(session: CallSession) {
+        stopRinging()
         if (!hasPermission(Manifest.permission.RECORD_AUDIO)) return
         val isIncoming = session.calleeUid == currentUserId
         val peerName = if (isIncoming) session.callerName else session.calleeName
@@ -307,6 +306,10 @@ class LiveCallController(
             launch {
                 manager.connectionStatus.collect { status ->
                     _uiState.update { it.copy(connectionStatus = status) }
+                    if (status == WebRtcConnectionStatus.CONNECTED) {
+                        configureAudioRoutingForCall()
+                        applyAudioFlags(muted = _uiState.value.isMuted, speakerOn = _uiState.value.isSpeakerOn)
+                    }
                     updateOngoingServiceNotification()
                 }
             }
@@ -358,9 +361,6 @@ class LiveCallController(
                 when (state.connectionStatus) {
                     WebRtcConnectionStatus.CONNECTED -> {
                         stuckSeconds = 0
-                        if (state.isVideoCall && state.isCameraEnabled && state.hasCameraPermission && !manager.hasFreshLocalFrames(4_500L)) {
-                            manager.recoverCameraIfStalled()
-                        }
                     }
                     WebRtcConnectionStatus.RECONNECTING -> {
                         stuckSeconds++
@@ -730,8 +730,27 @@ class LiveCallController(
         val audioManager = appContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
         runCatching {
             audioManager.isMicrophoneMute = muted
-            @Suppress("DEPRECATION")
-            audioManager.isSpeakerphoneOn = speakerOn
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                val devices = audioManager.availableCommunicationDevices
+                val targetDevice = if (speakerOn) {
+                    devices.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER }
+                } else {
+                    devices.firstOrNull {
+                        it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
+                            it.type == AudioDeviceInfo.TYPE_BLE_HEADSET ||
+                            it.type == AudioDeviceInfo.TYPE_WIRED_HEADSET ||
+                            it.type == AudioDeviceInfo.TYPE_USB_HEADSET
+                    } ?: devices.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_EARPIECE }
+                }
+                if (targetDevice != null) {
+                    audioManager.setCommunicationDevice(targetDevice)
+                } else if (!speakerOn) {
+                    audioManager.clearCommunicationDevice()
+                }
+            } else {
+                @Suppress("DEPRECATION")
+                audioManager.isSpeakerphoneOn = speakerOn
+            }
         }
     }
 
@@ -740,6 +759,9 @@ class LiveCallController(
         audioRoutingConfigured = false
         val audioManager = appContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
         runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                audioManager.clearCommunicationDevice()
+            }
             audioManager.mode = previousAudioMode
             audioManager.isMicrophoneMute = previousMicMute
             @Suppress("DEPRECATION")

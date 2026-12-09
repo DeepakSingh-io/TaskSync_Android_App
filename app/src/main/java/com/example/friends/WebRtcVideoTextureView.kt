@@ -15,17 +15,15 @@ import org.webrtc.VideoSink
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * Hardware-composited TextureView-backed WebRTC VideoSink using EglRenderer.
+ * Reliable, thread-safe TextureView-backed WebRTC VideoSink using EglRenderer.
  *
- * Used for BOTH full-screen primary video and rounded PiP previews inside Jetpack Compose:
- * - Renders directly inside Compose's View hierarchy, completely eliminating SurfaceView
- *   window z-order occlusion behind Scaffold/HorizontalPager and SurfaceHolder fixed-size freezes.
- * - Coalesces a `postInvalidateOnAnimation()` refresh whenever a new GPU frame arrives so
- *   Jetpack Compose's AndroidView RenderNode composites every frame continuously at 24–30 FPS
- *   instead of freezing on frame 1 until a screen switch forces a redraw.
- * - Releases the EGL surface asynchronously in [onSurfaceTextureDestroyed] (returning `false`
- *   and releasing the SurfaceTexture in the completion callback) so the main UI thread never
- *   blocks during swaps or teardown.
+ * Key stability fixes over previous versions:
+ * - Never calls View.postOnAnimation() from WebRTC's background decoder/camera threads (which
+ *   silently dropped runnables and permanently wedged frame compositing after frame 1).
+ * - Uses main-Looper Handler posting with guaranteed flag reset so every new GPU video frame
+ *   composites smoothly inside Jetpack Compose at full camera/remote FPS.
+ * - Cleanly binds and unbinds EGL surfaces across SurfaceTexture lifecycle events without
+ *   blocking the main thread or racing with teardown.
  */
 class WebRtcVideoTextureView @JvmOverloads constructor(
     context: Context,
@@ -37,6 +35,9 @@ class WebRtcVideoTextureView @JvmOverloads constructor(
 
     @Volatile
     private var isInitialized = false
+
+    @Volatile
+    private var isReleased = false
 
     @Volatile
     private var attachedSurfaceTexture: SurfaceTexture? = null
@@ -52,11 +53,11 @@ class WebRtcVideoTextureView @JvmOverloads constructor(
     private var firstFrameReported = false
 
     private val surfaceAttachQueued = AtomicBoolean(false)
-    private val invalidateQueued = AtomicBoolean(false)
+    private val redrawQueued = AtomicBoolean(false)
 
-    private val invalidateRunnable = Runnable {
-        invalidateQueued.set(false)
-        if (isInitialized && isAttachedToWindow) {
+    private val redrawRunnable = Runnable {
+        redrawQueued.set(false)
+        if (!isReleased && isInitialized && isAttachedToWindow) {
             invalidate()
         }
     }
@@ -72,6 +73,7 @@ class WebRtcVideoTextureView @JvmOverloads constructor(
         opaque: Boolean = true,
         onFirstFrame: (() -> Unit)? = null
     ) {
+        if (isReleased) return
         onFirstFrameRendered = onFirstFrame
         isOpaque = opaque
         if (isInitialized) {
@@ -79,8 +81,8 @@ class WebRtcVideoTextureView @JvmOverloads constructor(
             if (firstFrameReported && onFirstFrame != null) {
                 mainHandler.post { onFirstFrame.invoke() }
             }
-            ensureEglSurfaceAttached()
-            scheduleFrameComposite()
+            mainHandler.post { ensureEglSurfaceAttached() }
+            requestCompositeOnMainThread()
             return
         }
         isInitialized = true
@@ -88,11 +90,11 @@ class WebRtcVideoTextureView @JvmOverloads constructor(
         eglRenderer.init(sharedContext, EglBase.CONFIG_PLAIN, GlRectDrawer())
         eglRenderer.setMirror(mirror)
         eglRenderer.disableFpsReduction()
-        ensureEglSurfaceAttached()
+        mainHandler.post { ensureEglSurfaceAttached() }
     }
 
     private fun ensureEglSurfaceAttached() {
-        if (!isInitialized) return
+        if (isReleased || !isInitialized) return
         val candidate = pendingSurfaceTexture ?: if (isAvailable) surfaceTexture else null
         if (candidate == null) return
         if (attachedSurfaceTexture === candidate) return
@@ -101,44 +103,45 @@ class WebRtcVideoTextureView @JvmOverloads constructor(
         runCatching {
             eglRenderer.createEglSurface(candidate)
             updateLayoutAspectRatio(width, height)
-            scheduleFrameComposite()
+            requestCompositeOnMainThread()
         }.onFailure {
             attachedSurfaceTexture = null
         }
     }
 
-    private fun scheduleFrameComposite() {
-        if (!isInitialized) return
-        if (invalidateQueued.compareAndSet(false, true)) {
-            postOnAnimation(invalidateRunnable)
+    /**
+     * Thread-safe main-Looper invalidation so frames arriving from WebRTC's background camera
+     * and decoder threads ALWAYS trigger a Compose RenderNode composite without ever wedging.
+     */
+    private fun requestCompositeOnMainThread() {
+        if (isReleased || !isInitialized) return
+        if (redrawQueued.compareAndSet(false, true)) {
+            if (!mainHandler.post(redrawRunnable)) {
+                redrawQueued.set(false)
+            }
         }
     }
 
     fun setMirror(mirror: Boolean) {
-        if (isInitialized) {
+        if (isInitialized && !isReleased) {
             eglRenderer.setMirror(mirror)
         }
     }
 
-    fun clearFrame() {
-        if (isInitialized) {
-            runCatching { eglRenderer.clearImage() }
-        }
-    }
-
     fun release() {
-        if (!isInitialized) return
+        if (isReleased) return
+        isReleased = true
         isInitialized = false
         attachedSurfaceTexture = null
         pendingSurfaceTexture = null
         onFirstFrameRendered = null
-        removeCallbacks(invalidateRunnable)
-        invalidateQueued.set(false)
+        mainHandler.removeCallbacks(redrawRunnable)
+        redrawQueued.set(false)
         runCatching { eglRenderer.release() }
     }
 
     override fun onFrame(frame: VideoFrame) {
-        if (!isInitialized) return
+        if (isReleased || !isInitialized) return
         if (attachedSurfaceTexture == null && surfaceAttachQueued.compareAndSet(false, true)) {
             mainHandler.post {
                 surfaceAttachQueued.set(false)
@@ -160,10 +163,11 @@ class WebRtcVideoTextureView @JvmOverloads constructor(
             mainHandler.post { updateLayoutAspectRatio(width, height) }
         }
         eglRenderer.onFrame(frame)
-        scheduleFrameComposite()
+        requestCompositeOnMainThread()
     }
 
     override fun onSurfaceTextureAvailable(surface: SurfaceTexture, width: Int, height: Int) {
+        if (isReleased) return
         if (!isInitialized) {
             pendingSurfaceTexture = surface
             return
@@ -173,25 +177,24 @@ class WebRtcVideoTextureView @JvmOverloads constructor(
         runCatching { eglRenderer.createEglSurface(surface) }
             .onFailure { attachedSurfaceTexture = null }
         updateLayoutAspectRatio(width, height)
-        scheduleFrameComposite()
+        requestCompositeOnMainThread()
     }
 
     override fun onSurfaceTextureSizeChanged(surface: SurfaceTexture, width: Int, height: Int) {
-        if (!isInitialized) return
+        if (isReleased || !isInitialized) return
         if (attachedSurfaceTexture !== surface) {
             attachedSurfaceTexture = surface
             runCatching { eglRenderer.createEglSurface(surface) }
                 .onFailure { attachedSurfaceTexture = null }
         }
         updateLayoutAspectRatio(width, height)
-        scheduleFrameComposite()
+        requestCompositeOnMainThread()
     }
 
     override fun onSurfaceTextureDestroyed(surface: SurfaceTexture): Boolean {
         pendingSurfaceTexture = null
-        if (isInitialized && attachedSurfaceTexture === surface) {
+        if (!isReleased && isInitialized && attachedSurfaceTexture === surface) {
             attachedSurfaceTexture = null
-            // Asynchronous EGL surface teardown: never block the UI thread; release SurfaceTexture after EGL unbinds
             eglRenderer.releaseEglSurface {
                 runCatching { surface.release() }
             }
@@ -201,35 +204,34 @@ class WebRtcVideoTextureView @JvmOverloads constructor(
     }
 
     override fun onSurfaceTextureUpdated(surface: SurfaceTexture) {
-        // Trigger a single coalesced Compose RenderNode composite whenever GPU swaps a new frame
-        scheduleFrameComposite()
+        requestCompositeOnMainThread()
     }
 
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
-        if (isInitialized) {
+        if (!isReleased && isInitialized) {
             ensureEglSurfaceAttached()
-            scheduleFrameComposite()
+            requestCompositeOnMainThread()
         }
     }
 
     override fun onVisibilityChanged(changedView: View, visibility: Int) {
         super.onVisibilityChanged(changedView, visibility)
-        if (visibility == VISIBLE && isInitialized) {
+        if (visibility == VISIBLE && !isReleased && isInitialized) {
             ensureEglSurfaceAttached()
-            scheduleFrameComposite()
+            requestCompositeOnMainThread()
         }
     }
 
     override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
         super.onLayout(changed, left, top, right, bottom)
-        if (isInitialized) {
+        if (!isReleased && isInitialized) {
             updateLayoutAspectRatio(right - left, bottom - top)
         }
     }
 
     private fun updateLayoutAspectRatio(w: Int, h: Int) {
-        if (w > 0 && h > 0) {
+        if (w > 0 && h > 0 && !isReleased && isInitialized) {
             eglRenderer.setLayoutAspectRatio(w.toFloat() / h.toFloat())
         }
     }

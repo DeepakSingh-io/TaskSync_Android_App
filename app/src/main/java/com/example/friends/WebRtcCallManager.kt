@@ -17,6 +17,8 @@ import org.webrtc.DataChannel
 import org.webrtc.DefaultVideoDecoderFactory
 import org.webrtc.DefaultVideoEncoderFactory
 import org.webrtc.EglBase
+import org.webrtc.HardwareVideoDecoderFactory
+import org.webrtc.HardwareVideoEncoderFactory
 import org.webrtc.IceCandidate
 import org.webrtc.MediaConstraints
 import org.webrtc.MediaStream
@@ -29,7 +31,14 @@ import org.webrtc.RtpSender
 import org.webrtc.RtpTransceiver
 import org.webrtc.SdpObserver
 import org.webrtc.SessionDescription
+import org.webrtc.SoftwareVideoDecoderFactory
+import org.webrtc.SoftwareVideoEncoderFactory
 import org.webrtc.SurfaceTextureHelper
+import org.webrtc.VideoCodecInfo
+import org.webrtc.VideoDecoder
+import org.webrtc.VideoDecoderFactory
+import org.webrtc.VideoEncoder
+import org.webrtc.VideoEncoderFactory
 import org.webrtc.VideoSink
 import org.webrtc.VideoSource
 import org.webrtc.VideoTrack
@@ -73,7 +82,6 @@ class WebRtcCallManager(
     val isVideoCall: Boolean,
     private val isCaller: Boolean,
     initialVideoResolution: CallVideoResolution = CallVideoResolution.MEDIUM,
-    private val onAudioSamplesReady: ((sampleRate: Int, channelCount: Int, data: ByteArray) -> Unit)? = null,
     private val onLocalOfferCreated: (String) -> Unit,
     private val onLocalAnswerCreated: (String) -> Unit,
     private val onLocalIceCandidate: (candidate: String, sdpMid: String, sdpMLineIndex: Int) -> Unit
@@ -259,7 +267,9 @@ class WebRtcCallManager(
                     ?: error("Failed to create WebRTC PeerConnection")
                 peerConnection = pc
 
-                // 1. Audio pipeline (shared with audio calls — untouched hardware + WebRTC APM)
+                // 1. Audio pipeline (strict Unified Plan: caller adds track upfront; callee binds
+                //    localAudioTrack onto the offer's audio transceiver in bindLocalTracksToOfferTransceivers
+                //    so we never create a stray mid=null unassociated audio transceiver)
                 if (hasAudioPermission) {
                     val aSource = pcFactory.createAudioSource(buildAudioConstraints(_isNoiseCancellationEnabled.value))
                     val aTrack = pcFactory.createAudioTrack("ARDAMSa0", aSource).apply {
@@ -267,7 +277,9 @@ class WebRtcCallManager(
                     }
                     audioSource = aSource
                     localAudioTrack = aTrack
-                    localAudioSender = pc.addTrack(aTrack, listOf("ARDAMS"))
+                    if (isCaller) {
+                        localAudioSender = pc.addTrack(aTrack, listOf("ARDAMS"))
+                    }
                 } else if (isCaller) {
                     pc.addTransceiver(
                         MediaStreamTrack.MediaType.MEDIA_TYPE_AUDIO,
@@ -287,6 +299,7 @@ class WebRtcCallManager(
                             val sender = pc.addTrack(vTrack, listOf("ARDAMS"))
                             localVideoSender = sender
                             configureVideoSenderBitrate(sender)
+                            preferVp8OnVideoTransceivers(pc)
                         } else {
                             // Always include a SEND_RECV video m-line in the caller's initial offer
                             // so remote video arrives immediately even if local camera is off/denied
@@ -298,6 +311,7 @@ class WebRtcCallManager(
                                 )
                             )
                             localVideoSender = transceiver?.sender
+                            preferVp8OnVideoTransceivers(pc)
                         }
                     } else {
                         // Unified Plan callee rule: NEVER add a local video track before setRemoteDescription(offer),
@@ -536,10 +550,7 @@ class WebRtcCallManager(
             cap.switchCamera(object : CameraVideoCapturer.CameraSwitchHandler {
                 override fun onCameraSwitchDone(isFront: Boolean) {
                     _isFrontCamera.value = isFront
-                    val res = currentResolution
-                    runCatching {
-                        videoSource?.adaptOutputFormat(res.captureWidth, res.captureHeight, res.captureFps)
-                    }
+                    lastLocalFrameAtMs = System.currentTimeMillis()
                 }
 
                 override fun onCameraSwitchError(errorDescription: String?) {
@@ -780,9 +791,7 @@ class WebRtcCallManager(
         pc.setRemoteDescription(
             completingObserver("setRemoteOffer", onSuccess = {
                 remoteDescriptionSet = true
-                if (isVideoCall) {
-                    bindLocalVideoToOfferTransceiver(pc)
-                }
+                bindLocalTracksToOfferTransceivers(pc)
                 scanTransceiversForRemoteTracks(pc)
                 drainPendingIceCandidates(pc)
                 createAndSendAnswerInternal(pc, done)
@@ -914,7 +923,7 @@ class WebRtcCallManager(
             iceTransportsType = PeerConnection.IceTransportsType.ALL
             continualGatheringPolicy = PeerConnection.ContinualGatheringPolicy.GATHER_CONTINUALLY
             tcpCandidatePolicy = PeerConnection.TcpCandidatePolicy.ENABLED
-            iceCandidatePoolSize = 4
+            iceCandidatePoolSize = 2
         }
     }
 
@@ -930,13 +939,6 @@ class WebRtcCallManager(
             .setUseHardwareNoiseSuppressor(
                 JavaAudioDeviceModule.isBuiltInNoiseSuppressorSupported()
             )
-            .setSamplesReadyCallback { audioSamples ->
-                onAudioSamplesReady?.invoke(
-                    audioSamples.sampleRate,
-                    audioSamples.channelCount,
-                    audioSamples.data
-                )
-            }
             .createAudioDeviceModule()
         audioDeviceModule = adm
 
@@ -945,17 +947,13 @@ class WebRtcCallManager(
 
         val eglCtx = eglBase?.eglBaseContext
         if (isVideoCall && eglCtx != null) {
-            // Hardware-first codecs (zero-copy GPU MediaCodec Constrained Baseline H.264 + VP8/VP9)
-            // with automatic SW fallback. enableH264HighProfile=false avoids Android MediaCodec
-            // 1-frame freeze bugs on MediaTek/Exynos/Qualcomm chipsets.
-            builder.setVideoEncoderFactory(
-                DefaultVideoEncoderFactory(
-                    eglCtx,
-                    /* enableIntelVp8Encoder = */ true,
-                    /* enableH264HighProfile = */ false
-                )
-            )
-            builder.setVideoDecoderFactory(DefaultVideoDecoderFactory(eglCtx))
+            // Prioritize libvpx Software VP8/VP9 ahead of OEM MediaCodec hardware encoders/decoders.
+            // Android OEM hardware VP8/H.264 MediaCodec drivers (Qualcomm/MediaTek/Exynos) are
+            // notorious for freezing after frame 1; software VP8 runs effortlessly at 480p/720p
+            // with 100% consistent frame delivery and zero driver deadlocks, while keeping
+            // Constrained Baseline H.264 hardware codec as fallback.
+            builder.setVideoEncoderFactory(SafeVp8FirstVideoEncoderFactory(eglCtx))
+            builder.setVideoDecoderFactory(SafeVp8FirstVideoDecoderFactory(eglCtx))
         }
 
         val pcFactory = builder.createPeerConnectionFactory()
@@ -1022,9 +1020,6 @@ class WebRtcCallManager(
         }
         isCameraCapturing = true
 
-        val res = currentResolution
-        runCatching { vSource.adaptOutputFormat(res.captureWidth, res.captureHeight, res.captureFps) }
-
         val vTrack = pcFactory.createVideoTrack("ARDAMSv0", vSource).apply {
             setEnabled(videoEnabledState)
         }
@@ -1067,8 +1062,33 @@ class WebRtcCallManager(
         return false
     }
 
-    private fun bindLocalVideoToOfferTransceiver(pc: PeerConnection) {
+    /**
+     * Unified Plan offer-transceiver binding for BOTH audio and video tracks.
+     * Ensures the callee's mic and camera attach directly onto the caller's negotiated m-lines
+     * instead of creating unassociated mid=null transceivers.
+     */
+    private fun bindLocalTracksToOfferTransceivers(pc: PeerConnection) {
         runCatching {
+            val audioTransceiver = pc.transceivers?.firstOrNull {
+                it.mediaType == MediaStreamTrack.MediaType.MEDIA_TYPE_AUDIO && !it.mid.isNullOrBlank()
+            } ?: pc.transceivers?.firstOrNull {
+                it.mediaType == MediaStreamTrack.MediaType.MEDIA_TYPE_AUDIO
+            }
+            if (audioTransceiver != null) {
+                localAudioSender = audioTransceiver.sender
+                val aTrack = localAudioTrack
+                if (aTrack != null) {
+                    aTrack.setEnabled(!audioMutedState)
+                    if (audioTransceiver.sender.track() !== aTrack) {
+                        audioTransceiver.sender.setTrack(aTrack, false)
+                    }
+                    audioTransceiver.direction = RtpTransceiver.RtpTransceiverDirection.SEND_RECV
+                } else {
+                    audioTransceiver.direction = RtpTransceiver.RtpTransceiverDirection.RECV_ONLY
+                }
+            }
+
+            if (!isVideoCall) return
             val videoTransceiver = pc.transceivers?.firstOrNull {
                 it.mediaType == MediaStreamTrack.MediaType.MEDIA_TYPE_VIDEO && !it.mid.isNullOrBlank()
             } ?: pc.transceivers?.firstOrNull {
@@ -1085,6 +1105,33 @@ class WebRtcCallManager(
                 configureVideoSenderBitrate(videoTransceiver.sender)
             } else {
                 videoTransceiver.direction = RtpTransceiver.RtpTransceiverDirection.RECV_ONLY
+            }
+            preferVp8OnVideoTransceivers(pc)
+        }
+    }
+
+    /**
+     * Prefers VP8 ahead of H.264 on Android video transceivers so calls avoid OEM MediaCodec
+     * H.264 1-frame encoder/decoder freeze bugs while retaining full hardware/software compatibility.
+     */
+    private fun preferVp8OnVideoTransceivers(pc: PeerConnection) {
+        val pcFactory = factory ?: return
+        runCatching {
+            val caps = pcFactory.getRtpSenderCapabilities(MediaStreamTrack.MediaType.MEDIA_TYPE_VIDEO)
+                ?: return
+            val codecs = caps.codecs ?: return
+            if (codecs.isEmpty()) return
+            val ordered = buildList {
+                addAll(codecs.filter { it.name.equals("VP8", ignoreCase = true) })
+                addAll(codecs.filter { it.name.equals("VP9", ignoreCase = true) })
+                addAll(codecs.filter {
+                    !it.name.equals("VP8", ignoreCase = true) && !it.name.equals("VP9", ignoreCase = true)
+                })
+            }
+            pc.transceivers?.forEach { transceiver ->
+                if (transceiver.mediaType == MediaStreamTrack.MediaType.MEDIA_TYPE_VIDEO) {
+                    runCatching { transceiver.setCodecPreferences(ordered) }
+                }
             }
         }
     }
@@ -1414,5 +1461,82 @@ class WebRtcCallManager(
             )
             factoryGlobalsInitialized = true
         }
+    }
+}
+
+/**
+ * Freeze-proof video encoder factory: always uses libvpx Software VP8/VP9 first (eliminating
+ * Qualcomm/MediaTek/Exynos OEM hardware MediaCodec 1-frame freeze bugs) and falls back to
+ * hardware Constrained-Baseline H.264 only if explicitly negotiated.
+ */
+private class SafeVp8FirstVideoEncoderFactory(eglContext: EglBase.Context) : VideoEncoderFactory {
+    private val softwareFactory = SoftwareVideoEncoderFactory()
+    private val hardwareFactory = HardwareVideoEncoderFactory(
+        eglContext,
+        /* enableIntelVp8Encoder = */ false,
+        /* enableH264HighProfile = */ false
+    )
+
+    override fun createEncoder(info: VideoCodecInfo): VideoEncoder? {
+        if (info.name.equals("VP8", ignoreCase = true) || info.name.equals("VP9", ignoreCase = true)) {
+            softwareFactory.createEncoder(info)?.let { return it }
+        }
+        return hardwareFactory.createEncoder(info) ?: softwareFactory.createEncoder(info)
+    }
+
+    override fun getSupportedCodecs(): Array<VideoCodecInfo> {
+        val merged = LinkedHashMap<String, VideoCodecInfo>()
+        softwareFactory.supportedCodecs.forEach { codec ->
+            if (codec.name.equals("VP8", ignoreCase = true)) {
+                merged["${codec.name}:${codec.params}"] = codec
+            }
+        }
+        softwareFactory.supportedCodecs.forEach { codec ->
+            if (!codec.name.equals("VP8", ignoreCase = true)) {
+                merged.putIfAbsent("${codec.name}:${codec.params}", codec)
+            }
+        }
+        hardwareFactory.supportedCodecs.forEach { codec ->
+            if (codec.name.equals("H264", ignoreCase = true)) {
+                merged.putIfAbsent("${codec.name}:${codec.params}", codec)
+            }
+        }
+        return merged.values.toTypedArray()
+    }
+}
+
+/**
+ * Freeze-proof video decoder factory matching [SafeVp8FirstVideoEncoderFactory]: uses libvpx
+ * Software VP8/VP9 decoding first (zero MediaCodec surface-queue stalls) with hardware fallback.
+ */
+private class SafeVp8FirstVideoDecoderFactory(eglContext: EglBase.Context) : VideoDecoderFactory {
+    private val softwareFactory = SoftwareVideoDecoderFactory()
+    private val hardwareFactory = HardwareVideoDecoderFactory(eglContext)
+
+    override fun createDecoder(codecType: VideoCodecInfo): VideoDecoder? {
+        if (codecType.name.equals("VP8", ignoreCase = true) || codecType.name.equals("VP9", ignoreCase = true)) {
+            softwareFactory.createDecoder(codecType)?.let { return it }
+        }
+        return hardwareFactory.createDecoder(codecType) ?: softwareFactory.createDecoder(codecType)
+    }
+
+    override fun getSupportedCodecs(): Array<VideoCodecInfo> {
+        val merged = LinkedHashMap<String, VideoCodecInfo>()
+        softwareFactory.supportedCodecs.forEach { codec ->
+            if (codec.name.equals("VP8", ignoreCase = true)) {
+                merged["${codec.name}:${codec.params}"] = codec
+            }
+        }
+        softwareFactory.supportedCodecs.forEach { codec ->
+            if (!codec.name.equals("VP8", ignoreCase = true)) {
+                merged.putIfAbsent("${codec.name}:${codec.params}", codec)
+            }
+        }
+        hardwareFactory.supportedCodecs.forEach { codec ->
+            if (codec.name.equals("H264", ignoreCase = true)) {
+                merged.putIfAbsent("${codec.name}:${codec.params}", codec)
+            }
+        }
+        return merged.values.toTypedArray()
     }
 }

@@ -93,6 +93,7 @@ fun DocumentViewerScreen(
     onOpenPdfDescriptor: suspend (LocalMediaItem) -> Result<Pair<ParcelFileDescriptor, File?>>,
     onOpenExternalApp: (LocalMediaItem) -> Unit,
     onBack: () -> Unit,
+    viewOnlyMode: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     BackHandler { onBack() }
@@ -142,14 +143,16 @@ fun DocumentViewerScreen(
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
-                IconButton(
-                    onClick = { onOpenExternalApp(item) },
-                    modifier = Modifier.testTag("doc_viewer_external_button")
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.OpenInNew,
-                        contentDescription = "Open with external app"
-                    )
+                if (!viewOnlyMode) {
+                    IconButton(
+                        onClick = { onOpenExternalApp(item) },
+                        modifier = Modifier.testTag("doc_viewer_external_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.OpenInNew,
+                            contentDescription = "Open with external app"
+                        )
+                    }
                 }
             }
         }
@@ -168,6 +171,7 @@ fun DocumentViewerScreen(
                 TextDocumentReader(
                     item = item,
                     onLoadText = onLoadText,
+                    viewOnlyMode = viewOnlyMode,
                     modifier = Modifier.weight(1f)
                 )
             }
@@ -404,7 +408,7 @@ private fun PdfPageCard(
         }
         if (rendered != null) {
             bitmap = rendered.first
-            aspectRatio = rendered.second.coerceIn(0.4f, 2.2f)
+            aspectRatio = rendered.second.coerceIn(0.35f, 3.0f)
         }
     }
 
@@ -465,6 +469,7 @@ private fun PdfPageCard(
 private fun TextDocumentReader(
     item: LocalMediaItem,
     onLoadText: suspend (android.net.Uri, Boolean) -> Result<String>,
+    viewOnlyMode: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val isJson = item.extension == "json"
@@ -485,37 +490,39 @@ private fun TextDocumentReader(
     }
 
     Column(modifier = modifier.fillMaxSize()) {
-        // Reader toolbar (Font Size, Monospace, JSON Pretty toggle)
+        // Reader toolbar (Clean zoom-only in viewOnlyMode; full formatting chips in Media Library)
         Surface(
             color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
             modifier = Modifier.fillMaxWidth()
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
+                horizontalArrangement = if (viewOnlyMode) Arrangement.End else Arrangement.SpaceBetween,
                 modifier = Modifier
                     .fillMaxWidth()
                     .horizontalScroll(rememberScrollState())
                     .padding(horizontal = 14.dp, vertical = 6.dp)
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    FilterChip(
-                        selected = useMonospace,
-                        onClick = { useMonospace = !useMonospace },
-                        leadingIcon = {
-                            Icon(Icons.Filled.Code, contentDescription = null, modifier = Modifier.size(16.dp))
-                        },
-                        label = { Text("Mono") }
-                    )
-                    if (isJson) {
+                if (!viewOnlyMode) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
                         FilterChip(
-                            selected = prettyJson,
-                            onClick = { prettyJson = !prettyJson },
-                            label = { Text("Pretty JSON") }
+                            selected = useMonospace,
+                            onClick = { useMonospace = !useMonospace },
+                            leadingIcon = {
+                                Icon(Icons.Filled.Code, contentDescription = null, modifier = Modifier.size(16.dp))
+                            },
+                            label = { Text("Mono") }
                         )
+                        if (isJson) {
+                            FilterChip(
+                                selected = prettyJson,
+                                onClick = { prettyJson = !prettyJson },
+                                label = { Text("Pretty JSON") }
+                            )
+                        }
                     }
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {

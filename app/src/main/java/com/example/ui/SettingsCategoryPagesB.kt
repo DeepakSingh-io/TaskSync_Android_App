@@ -43,6 +43,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.AccessibilityNew
 import androidx.compose.material.icons.filled.AddPhotoAlternate
@@ -61,7 +62,6 @@ import androidx.compose.material.icons.filled.DoneAll
 import androidx.compose.material.icons.filled.EnhancedEncryption
 import androidx.compose.material.icons.filled.FontDownload
 import androidx.compose.material.icons.filled.FormatSize
-import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.Group
 import androidx.compose.material.icons.filled.HighQuality
 import androidx.compose.material.icons.filled.History
@@ -166,6 +166,7 @@ import com.example.settings.MediaDisplayResolution
 import com.example.settings.MediaDownloadPolicy
 import com.example.settings.ProfileVisibility
 import com.example.settings.SyncNetworkPreference
+import com.example.settings.VaultAutoLockTimeout
 import com.example.ui.theme.AppThemeAccent
 import com.example.ui.theme.AppThemeMode
 import com.example.ui.theme.BrandHeroNavy
@@ -1154,22 +1155,6 @@ internal fun SettingsAccessibilityPage(
             SettingsSectionCard(
                 title = "Audio & Media Optimization"
             ) {
-                SettingsToggleItem(
-                    icon = Icons.Filled.GraphicEq,
-                    title = "Noise Fix",
-                    subtitle = "Automatically filter background noise during voice & video calls",
-                    checked = communicationPreferences.noiseCancellationDefault,
-                    testTag = "comm_noise_cancel_switch",
-                    onCheckedChange = {
-                        onUpdateCommunicationPreferences(
-                            communicationPreferences.copy(noiseCancellationDefault = it)
-                        )
-                        onFeedback(if (it) "Noise Fix enabled for calls" else "Noise Fix turned off")
-                    }
-                )
-
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -1566,6 +1551,7 @@ internal fun SettingsDataNetworksPage(
 
 @Composable
 internal fun SettingsPrivacySecurityPage(
+    currentUserId: String,
     userEmail: String?,
     uniqueHandle: String?,
     chatPublicKeyB64: String?,
@@ -1573,7 +1559,10 @@ internal fun SettingsPrivacySecurityPage(
     friends: List<FriendRecord>,
     blockedUsersCount: Int,
     appSettings: AppSettings,
+    vaultState: VaultUiState,
     onToggleShowOnlineStatus: (Boolean) -> Unit,
+    onOpenPrivateVault: () -> Unit,
+    onLockVaultNow: () -> Unit,
     onOpenBlockedUsers: () -> Unit,
     onUpdateSettings: ((AppSettings) -> AppSettings) -> Unit,
     onOpenPrivacyPolicy: () -> Unit,
@@ -1586,6 +1575,13 @@ internal fun SettingsPrivacySecurityPage(
     val lifecycleOwner = LocalLifecycleOwner.current
     var showSelectContactsDialog by remember { mutableStateOf(false) }
     var permissionRefreshTick by remember { mutableIntStateOf(0) }
+    var vaultStorageBreakdown by remember(currentUserId) {
+        mutableStateOf(AppSettingsStore.computeStorageBreakdown(context, currentUserId))
+    }
+
+    LaunchedEffect(currentUserId, vaultState.items.size, vaultState.isUnlocked) {
+        vaultStorageBreakdown = AppSettingsStore.computeStorageBreakdown(context, currentUserId)
+    }
 
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
@@ -1643,6 +1639,193 @@ internal fun SettingsPrivacySecurityPage(
                             onFeedback("App Lock disabled")
                         }
                     }
+                )
+            }
+        }
+
+        // Private Vault + All Vault Settings directly below
+        item(key = "private_vault_security_card") {
+            val totalVaultManagedBytes = vaultStorageBreakdown.totalManagedBytes.coerceAtLeast(1L)
+            SettingsSectionCard(
+                title = "Private Vault",
+                subtitle = "Zero-knowledge AES-256-GCM encrypted local vault"
+            ) {
+                // Primary entry banner to open Private Vault
+                Surface(
+                    onClick = onOpenPrivateVault,
+                    shape = RoundedCornerShape(16.dp),
+                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.52f),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.24f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("settings_privacy_private_vault")
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 12.dp)
+                    ) {
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .size(44.dp)
+                                .clip(RoundedCornerShape(13.dp))
+                                .background(MaterialTheme.colorScheme.primary)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.EnhancedEncryption,
+                                contentDescription = "Open Private Vault",
+                                tint = MaterialTheme.colorScheme.onPrimary,
+                                modifier = Modifier.size(22.dp)
+                            )
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Private Vault",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = if (vaultState.isUnlocked) {
+                                    "Unlocked • ${vaultState.items.size} encrypted file${if (vaultState.items.size == 1) "" else "s"}"
+                                } else {
+                                    "Locked • Tap to open encrypted files"
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = if (vaultState.isUnlocked) {
+                                MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
+                            } else {
+                                MaterialTheme.colorScheme.surfaceVariant
+                            }
+                        ) {
+                            Text(
+                                text = if (vaultState.isUnlocked) "Open" else "Locked",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (vaultState.isUnlocked) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                },
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                            )
+                        }
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                }
+
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+                // Vault Auto-Lock Timeout
+                Text(
+                    text = "Vault Auto-Lock Timeout",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Medium
+                )
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                ) {
+                    VaultAutoLockTimeout.entries.forEach { timeout ->
+                        FilterChip(
+                            selected = appSettings.vaultAutoLockTimeout == timeout,
+                            onClick = {
+                                onUpdateSettings { it.copy(vaultAutoLockTimeout = timeout) }
+                                onFeedback("Vault auto-lock set to ${timeout.label}")
+                            },
+                            label = { Text(timeout.label) },
+                            modifier = Modifier.testTag("vault_autolock_${timeout.name.lowercase()}")
+                        )
+                    }
+                }
+
+                // Recovery Key Status & Immediate Lock
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = if (vaultState.hasRecoveryKey) {
+                            "24-Char Recovery Key: Active"
+                        } else {
+                            "Recovery Key: Configure inside Vault"
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.weight(1f)
+                    )
+                    if (vaultState.isUnlocked) {
+                        OutlinedButton(
+                            onClick = {
+                                onLockVaultNow()
+                                onFeedback("Private Vault locked immediately")
+                            },
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.testTag("settings_storage_lock_vault_now")
+                        ) {
+                            Text("Lock Now")
+                        }
+                    }
+                }
+
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+                // Vault Storage & Data Records
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = "Vault Storage & Data Records",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Medium
+                    )
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f)
+                    ) {
+                        Text(
+                            text = if (vaultState.isUnlocked) "${vaultState.items.size} files" else "Locked",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                        )
+                    }
+                }
+
+                StorageMetricRow(
+                    label = "Encrypted Vault Storage",
+                    bytes = vaultStorageBreakdown.internalVaultBytes,
+                    fraction = (vaultStorageBreakdown.internalVaultBytes.toFloat() / totalVaultManagedBytes).coerceIn(0f, 1f)
+                )
+                StorageMetricRow(
+                    label = "App Cache Footprint",
+                    bytes = vaultStorageBreakdown.cacheBytes,
+                    fraction = (vaultStorageBreakdown.cacheBytes.toFloat() / totalVaultManagedBytes).coerceIn(0f, 1f)
+                )
+                StorageMetricRow(
+                    label = "Preview Buffers",
+                    bytes = vaultStorageBreakdown.tempPreviewBytes,
+                    fraction = (vaultStorageBreakdown.tempPreviewBytes.toFloat() / totalVaultManagedBytes).coerceIn(0f, 1f)
                 )
             }
         }

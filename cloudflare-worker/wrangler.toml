@@ -1,0 +1,14 @@
+name = "mediachat-turn-broker"
+main = "src/index.js"
+compatibility_date = "2025-01-01"
+
+[vars]
+FIREBASE_PROJECT_ID = "gen-lang-client-0798846542"
+TURNIX_API_URL = "https://turnix.io/api/v1/credentials/ice"
+TURN_CREDENTIAL_TTL_SECONDS = "3600"
+MAX_REQUESTS_PER_UID_PER_MINUTE = "10"
+
+# IMPORTANT:
+# Never put TURNIX_API_TOKEN in wrangler.toml or commit it to Git.
+# Configure it securely as a Cloudflare Worker Secret:
+#   npx wrangler secret put TURNIX_API_TOKEN

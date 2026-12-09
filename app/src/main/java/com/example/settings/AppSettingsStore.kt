@@ -1075,7 +1075,7 @@ object AppSettingsStore {
             UpdateHistoryEntry(
                 version = "v${BuildConfig.VERSION_NAME} (Build ${BuildConfig.VERSION_CODE})",
                 timestampMillis = getBuildMetadata(context).lastUpdateMillis,
-                summary = "10-category structured Settings, App Lock & Biometric security, Live Accessibility scaling, Storage backup/cleanup, and Media3 player settings."
+                summary = "Fixed WebRTC video calling, integrated Turnix TURN relay via Cloudflare Worker, atomic 8-digit Account IDs, and reliability improvements."
             ),
             UpdateHistoryEntry(
                 version = "v1.0 (Core Release)",

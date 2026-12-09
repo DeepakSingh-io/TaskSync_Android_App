@@ -9,6 +9,8 @@ import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.media.MediaPlayer
 import android.media.ToneGenerator
+import android.net.ConnectivityManager
+import android.net.Network
 import android.os.Build
 import android.os.VibrationEffect
 import android.os.Vibrator
@@ -32,6 +34,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 data class LiveCallUiState(
     val callId: String? = null,
@@ -52,7 +55,9 @@ data class LiveCallUiState(
     val hasCameraPermission: Boolean = false,
     val videoResolution: CallVideoResolution = CallVideoResolution.MEDIUM,
     val isRecording: Boolean = false,
-    val recordingElapsedSeconds: Int = 0
+    val recordingElapsedSeconds: Int = 0,
+    val turnRelayStatus: TurnRelayStatus = TurnRelayStatus.DIRECT_P2P_ONLY,
+    val connectionNotice: String? = null
 )
 
 /**
@@ -86,7 +91,16 @@ class LiveCallController(
     private var elapsedTimerJob: Job? = null
     private var ringingTimeoutJob: Job? = null
     private var iceWatchdogJob: Job? = null
+    private var icePrefetchJob: Job? = null
+    private var webRtcStartJob: Job? = null
+    private var networkRecoveryJob: Job? = null
+    private var webRtcStarting: Boolean = false
+    private var quotaFeedbackNotifiedForCallId: String? = null
+    private var activeNetworkCallback: ConnectivityManager.NetworkCallback? = null
+    @Volatile
+    private var lastKnownNetworkHandle: Long? = null
     private val processedSignalIds = LinkedHashSet<String>()
+    private val turnixIceProvider = TurnixIceCredentialProvider()
 
     // Ringing tone & vibration state
     private var ringingCallKey: String? = null
@@ -167,6 +181,24 @@ class LiveCallController(
             attachManagerObservers(manager)
             startSignalCollection(session.id, manager)
 
+            // Prefetch Turnix temporary ICE credentials while ringing so call accept connects fast
+            icePrefetchJob?.cancel()
+            icePrefetchJob = scope.launch {
+                val prefetched = runCatching { turnixIceProvider.getIceConfig() }.getOrNull()
+                if (prefetched != null && activeSession?.id == session.id) {
+                    _uiState.update {
+                        it.copy(
+                            turnRelayStatus = prefetched.turnRelayStatus,
+                            connectionNotice = if (prefetched.turnRelayStatus == TurnRelayStatus.QUOTA_EXHAUSTED) {
+                                prefetched.userNotice
+                            } else {
+                                it.connectionNotice
+                            }
+                        )
+                    }
+                }
+            }
+
             // Immediately start local camera preview for outgoing video calls when camera starts enabled
             if (initialCameraEnabled && !isIncoming && hasCamera) {
                 manager.startLocalCameraPreviewIfNeeded(hasCamera)
@@ -201,12 +233,13 @@ class LiveCallController(
             ringingTimeoutJob = null
         }
 
-        // Manage active call lifecycle (WebRTC start, AudioManager, Timer, Watchdog, Background FGS)
+        // Manage active call lifecycle (WebRTC start, AudioManager, Timer, Watchdog, Network Handover, Background FGS)
         if (isActive) {
             configureAudioRoutingForCall()
             ensureElapsedTimerRunning()
             maybeStartWebRtcEngine()
             ensureIceWatchdogRunning()
+            ensureNetworkHandoverObserverRegistered()
             if (hasAudio) {
                 updateOngoingServiceNotification()
             }
@@ -278,25 +311,66 @@ class LiveCallController(
             }
             return
         }
+        if (webRtcStarting) return
 
         val hasAudio = hasPermission(Manifest.permission.RECORD_AUDIO)
         val hasCamera = hasPermission(Manifest.permission.CAMERA)
         // Start WebRTC as soon as audio permission is granted (never stall peer video waiting for camera permission)
         if (!hasAudio) return
 
-        // Apply initial mute/camera/noise flags before PeerConnection starts
-        manager.setAudioMuted(state.isMuted)
-        if (state.isVideoCall) {
-            manager.setVideoEnabled(state.isCameraEnabled)
-        }
-        manager.setNoiseCancellationEnabled(state.isNoiseCancellationOn)
-        manager.start(hasAudioPermission = hasAudio, hasCameraPermission = hasCamera)
-        _uiState.update {
-            it.copy(
-                webRtcStarted = true,
-                hasAudioPermission = hasAudio,
-                hasCameraPermission = hasCamera
-            )
+        webRtcStarting = true
+        val targetCallId = session.id
+        webRtcStartJob?.cancel()
+        webRtcStartJob = scope.launch {
+            try {
+                val resolvedIce = withTimeoutOrNull(4_500L) {
+                    runCatching { turnixIceProvider.getIceConfig() }.getOrNull()
+                } ?: TurnixIceCredentialProvider.buildStunOnlyConfig(
+                    status = TurnRelayStatus.TEMPORARILY_UNAVAILABLE
+                )
+
+                val currentSession = activeSession
+                val currentManager = _webRtcManager.value
+                if (currentSession == null ||
+                    currentSession.id != targetCallId ||
+                    currentSession.statusEnum != CallStatus.ACTIVE ||
+                    currentManager !== manager
+                ) {
+                    return@launch
+                }
+
+                val latestState = _uiState.value
+                val latestAudio = hasPermission(Manifest.permission.RECORD_AUDIO)
+                val latestCamera = hasPermission(Manifest.permission.CAMERA)
+                if (!latestAudio) return@launch
+
+                // Apply initial mute/camera/noise flags before PeerConnection starts
+                manager.setAudioMuted(latestState.isMuted)
+                if (latestState.isVideoCall) {
+                    manager.setVideoEnabled(latestState.isCameraEnabled)
+                }
+                manager.setNoiseCancellationEnabled(latestState.isNoiseCancellationOn)
+                manager.start(
+                    hasAudioPermission = latestAudio,
+                    hasCameraPermission = latestCamera,
+                    iceServers = resolvedIce.toWebRtcIceServers()
+                )
+                _uiState.update {
+                    it.copy(
+                        webRtcStarted = true,
+                        hasAudioPermission = latestAudio,
+                        hasCameraPermission = latestCamera,
+                        turnRelayStatus = resolvedIce.turnRelayStatus,
+                        connectionNotice = if (resolvedIce.turnRelayStatus == TurnRelayStatus.QUOTA_EXHAUSTED) {
+                            resolvedIce.userNotice ?: TurnixIceCredentialProvider.DEFAULT_QUOTA_EXHAUSTED_NOTICE
+                        } else {
+                            null
+                        }
+                    )
+                }
+            } finally {
+                webRtcStarting = false
+            }
         }
     }
 
@@ -305,10 +379,24 @@ class LiveCallController(
         managerObserversJob = scope.launch {
             launch {
                 manager.connectionStatus.collect { status ->
-                    _uiState.update { it.copy(connectionStatus = status) }
+                    _uiState.update { current ->
+                        val nextNotice = when {
+                            status == WebRtcConnectionStatus.CONNECTED -> null
+                            status == WebRtcConnectionStatus.FAILED &&
+                                current.turnRelayStatus == TurnRelayStatus.QUOTA_EXHAUSTED ->
+                                current.connectionNotice ?: TurnixIceCredentialProvider.DEFAULT_QUOTA_EXHAUSTED_NOTICE
+                            status == WebRtcConnectionStatus.FAILED ->
+                                current.connectionNotice
+                                    ?: "Call couldn't connect on this network. Check your connection or try Wi-Fi."
+                            else -> current.connectionNotice
+                        }
+                        current.copy(connectionStatus = status, connectionNotice = nextNotice)
+                    }
                     if (status == WebRtcConnectionStatus.CONNECTED) {
                         configureAudioRoutingForCall()
                         applyAudioFlags(muted = _uiState.value.isMuted, speakerOn = _uiState.value.isSpeakerOn)
+                    } else if (status == WebRtcConnectionStatus.FAILED) {
+                        notifyQuotaExhaustedIfNeeded()
                     }
                     updateOngoingServiceNotification()
                 }
@@ -358,6 +446,11 @@ class LiveCallController(
                 if (!state.webRtcStarted) continue
                 val manager = _webRtcManager.value ?: continue
 
+                // Recover stalled Camera2 capture on active video calls (automatically falls back to Camera1)
+                if (state.isVideoCall && state.isCameraEnabled && state.hasCameraPermission) {
+                    manager.recoverCameraIfStalled()
+                }
+
                 when (state.connectionStatus) {
                     WebRtcConnectionStatus.CONNECTED -> {
                         stuckSeconds = 0
@@ -366,6 +459,7 @@ class LiveCallController(
                         stuckSeconds++
                         if (stuckSeconds >= 5) {
                             stuckSeconds = 0
+                            refreshIceServersBeforeRestart(manager)
                             configureAudioRoutingForCall()
                             manager.triggerIceRestartIfStuck()
                         }
@@ -375,6 +469,16 @@ class LiveCallController(
                         stuckSeconds++
                         if (stuckSeconds >= 10) {
                             stuckSeconds = 0
+                            refreshIceServersBeforeRestart(manager)
+                            if (_uiState.value.turnRelayStatus == TurnRelayStatus.QUOTA_EXHAUSTED) {
+                                _uiState.update {
+                                    it.copy(
+                                        connectionNotice = it.connectionNotice
+                                            ?: TurnixIceCredentialProvider.DEFAULT_QUOTA_EXHAUSTED_NOTICE
+                                    )
+                                }
+                                notifyQuotaExhaustedIfNeeded()
+                            }
                             configureAudioRoutingForCall()
                             manager.triggerIceRestartIfStuck()
                         }
@@ -383,12 +487,115 @@ class LiveCallController(
                         stuckSeconds++
                         if (stuckSeconds >= 3) {
                             stuckSeconds = 0
-                            manager.triggerIceRestartIfStuck()
+                            refreshIceServersBeforeRestart(manager)
+                            // Allow callee fallback ICE restart if connection stays FAILED (protected by Perfect Negotiation)
+                            manager.triggerIceRestartIfStuck(allowCalleeFallback = true)
                         }
                     }
                 }
             }
         }
+    }
+
+    private suspend fun refreshIceServersBeforeRestart(manager: WebRtcCallManager) {
+        val refreshed = withTimeoutOrNull(3_000L) {
+            runCatching { turnixIceProvider.getIceConfig() }.getOrNull()
+        } ?: return
+        _uiState.update {
+            it.copy(
+                turnRelayStatus = refreshed.turnRelayStatus,
+                connectionNotice = if (refreshed.turnRelayStatus == TurnRelayStatus.QUOTA_EXHAUSTED) {
+                    refreshed.userNotice ?: TurnixIceCredentialProvider.DEFAULT_QUOTA_EXHAUSTED_NOTICE
+                } else {
+                    it.connectionNotice
+                }
+            )
+        }
+        if (refreshed.turnRelayStatus == TurnRelayStatus.TURNIX_READY) {
+            manager.updateIceServers(refreshed.toWebRtcIceServers())
+        }
+    }
+
+    private fun ensureNetworkHandoverObserverRegistered() {
+        if (activeNetworkCallback != null) return
+        val cm = appContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
+        var hasObservedInitialNetwork = false
+        var pendingRecoveryOnNextNetwork = false
+        val callback = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) {
+                val handle = network.networkHandle
+                val previous = lastKnownNetworkHandle
+                lastKnownNetworkHandle = handle
+                if (!hasObservedInitialNetwork) {
+                    hasObservedInitialNetwork = true
+                    return
+                }
+                if (pendingRecoveryOnNextNetwork || (previous != null && previous != handle)) {
+                    pendingRecoveryOnNextNetwork = false
+                    scheduleNetworkHandoverRecovery()
+                }
+            }
+
+            override fun onLost(network: Network) {
+                if (hasObservedInitialNetwork && lastKnownNetworkHandle == network.networkHandle) {
+                    pendingRecoveryOnNextNetwork = true
+                }
+            }
+        }
+        val registered = runCatching {
+            cm.registerDefaultNetworkCallback(callback)
+            true
+        }.getOrDefault(false)
+        if (registered) {
+            activeNetworkCallback = callback
+        }
+    }
+
+    private fun unregisterNetworkHandoverObserver() {
+        val callback = activeNetworkCallback ?: return
+        activeNetworkCallback = null
+        lastKnownNetworkHandle = null
+        val cm = appContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
+        runCatching { cm.unregisterNetworkCallback(callback) }
+    }
+
+    private fun scheduleNetworkHandoverRecovery() {
+        networkRecoveryJob?.cancel()
+        networkRecoveryJob = scope.launch {
+            delay(1_200L)
+            val session = activeSession ?: return@launch
+            if (session.statusEnum != CallStatus.ACTIVE) return@launch
+            val state = _uiState.value
+            if (!state.webRtcStarted) return@launch
+            val manager = _webRtcManager.value ?: return@launch
+
+            val refreshedIce = withTimeoutOrNull(3_500L) {
+                runCatching { turnixIceProvider.getIceConfig() }.getOrNull()
+            }
+            if (refreshedIce != null) {
+                _uiState.update {
+                    it.copy(
+                        turnRelayStatus = refreshedIce.turnRelayStatus,
+                        connectionNotice = if (refreshedIce.turnRelayStatus == TurnRelayStatus.QUOTA_EXHAUSTED) {
+                            refreshedIce.userNotice ?: TurnixIceCredentialProvider.DEFAULT_QUOTA_EXHAUSTED_NOTICE
+                        } else {
+                            it.connectionNotice
+                        }
+                    )
+                }
+            }
+            configureAudioRoutingForCall()
+            manager.onNetworkChanged(refreshedIce?.toWebRtcIceServers().orEmpty())
+        }
+    }
+
+    private fun notifyQuotaExhaustedIfNeeded() {
+        val sessionId = activeSession?.id ?: return
+        val state = _uiState.value
+        if (state.turnRelayStatus != TurnRelayStatus.QUOTA_EXHAUSTED) return
+        if (quotaFeedbackNotifiedForCallId == sessionId) return
+        quotaFeedbackNotifiedForCallId = sessionId
+        onFeedback(state.connectionNotice ?: TurnixIceCredentialProvider.DEFAULT_QUOTA_EXHAUSTED_NOTICE)
     }
 
     private fun startSignalCollection(callId: String, manager: WebRtcCallManager) {
@@ -462,8 +669,13 @@ class LiveCallController(
     fun toggleCamera() {
         if (!_uiState.value.isVideoCall) return
         val next = !_uiState.value.isCameraEnabled
-        _uiState.update { it.copy(isCameraEnabled = next) }
-        _webRtcManager.value?.setVideoEnabled(next)
+        val hasCamera = hasPermission(Manifest.permission.CAMERA)
+        _uiState.update { it.copy(isCameraEnabled = next, hasCameraPermission = hasCamera) }
+        val manager = _webRtcManager.value ?: return
+        manager.setVideoEnabled(next)
+        if (next && hasCamera && _uiState.value.webRtcStarted) {
+            manager.attachLocalCameraIfReady(true)
+        }
     }
 
     fun switchCamera() {
@@ -547,6 +759,15 @@ class LiveCallController(
         ringingTimeoutJob = null
         iceWatchdogJob?.cancel()
         iceWatchdogJob = null
+        icePrefetchJob?.cancel()
+        icePrefetchJob = null
+        webRtcStartJob?.cancel()
+        webRtcStartJob = null
+        networkRecoveryJob?.cancel()
+        networkRecoveryJob = null
+        unregisterNetworkHandoverObserver()
+        webRtcStarting = false
+        quotaFeedbackNotifiedForCallId = null
         processedSignalIds.clear()
 
         val manager = _webRtcManager.value

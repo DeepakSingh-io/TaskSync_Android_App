@@ -80,6 +80,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -758,6 +759,8 @@ private fun AuthenticatedWorkspace(
     )
 
     val isFullScreenCallVisible = activeOrIncomingCall != null && !liveCallState.isMinimized
+    val isFullScreenVideoCallVisible = isFullScreenCallVisible &&
+        activeOrIncomingCall?.callTypeEnum == com.example.friends.CallType.VIDEO
     val isVaultMediaActive = currentDestination == AppDestination.SETTINGS &&
         profileSubScreen == ProfileSubScreen.VAULT &&
         vaultState.activeMediaItem != null
@@ -865,6 +868,11 @@ private fun AuthenticatedWorkspace(
         val useNavRail = maxWidth >= 600.dp
 
         Scaffold(
+            modifier = Modifier.drawWithContent {
+                if (!isFullScreenVideoCallVisible) {
+                    drawContent()
+                }
+            },
             contentWindowInsets = if (isMediaPlayerActive) WindowInsets(0, 0, 0, 0) else WindowInsets.systemBars,
             containerColor = MaterialTheme.colorScheme.background,
             bottomBar = {

@@ -1,17 +1,12 @@
 const {
   onDocumentCreated,
   onDocumentUpdated,
-  onDocumentWritten,
 } = require("firebase-functions/v2/firestore");
-const { onCall, HttpsError } = require("firebase-functions/v2/https");
 const { initializeApp } = require("firebase-admin/app");
-const { getFirestore, FieldValue } = require("firebase-admin/firestore");
+const { getFirestore } = require("firebase-admin/firestore");
 const { getMessaging } = require("firebase-admin/messaging");
-const {
-  DATABASE_ID,
-  allocateAccountIdForUid,
-  syncUserProfileToDirectory,
-} = require("./accountIdService");
+
+const DATABASE_ID = "ai-studio-android-synctask-d72423cc-e20f-4536-89fb-af27524de81b";
 
 initializeApp();
 
@@ -22,94 +17,6 @@ const INVALID_TOKEN_CODES = new Set([
   "messaging/registration-token-not-registered",
   "messaging/mismatch-sender-id",
 ]);
-
-/**
- * Authenticated callable function for server-side account ID allocation.
- *
- * - Strictly derives UID from request.auth.uid (ignores any client-supplied UID).
- * - Uses Firestore transactions against the named MediaChat database to atomically
- *   reserve a cryptographically random 8-digit numeric ID ("00000000"-"99999999").
- * - Idempotent: returns existing valid 8-digit ID unchanged without regenerating.
- */
-exports.allocateAccountId = onCall(
-  {
-    maxInstances: 40,
-  },
-  async (request) => {
-    const uid = request.auth?.uid;
-    if (!uid) {
-      throw new HttpsError(
-        "unauthenticated",
-        "Sign in with Google before requesting an account ID."
-      );
-    }
-
-    const payload = request.data && typeof request.data === "object" ? request.data : {};
-    const displayNameHint =
-      typeof payload.displayNameHint === "string"
-        ? payload.displayNameHint
-        : typeof request.auth.token?.name === "string"
-          ? request.auth.token.name
-          : null;
-    const chatPublicKey =
-      typeof payload.chatPublicKey === "string" ? payload.chatPublicKey : null;
-
-    try {
-      return await allocateAccountIdForUid({
-        db,
-        FieldValue,
-        uid,
-        displayNameHint,
-        chatPublicKey,
-      });
-    } catch (error) {
-      if (error instanceof HttpsError) throw error;
-      const code =
-        error && typeof error.code === "string" ? error.code : "internal";
-      const mappedCode = [
-        "unauthenticated",
-        "invalid-argument",
-        "not-found",
-        "already-exists",
-        "permission-denied",
-        "resource-exhausted",
-        "failed-precondition",
-        "aborted",
-        "unavailable",
-      ].includes(code)
-        ? code
-        : "internal";
-      throw new HttpsError(
-        mappedCode,
-        error?.message || "Failed to allocate account ID."
-      );
-    }
-  }
-);
-
-/**
- * Keeps user_directory/{handle} synchronized when a user updates their displayName
- * or chatPublicKey in users/{uid}, and cleans up user_directory + account_id_aliases
- * when a user permanently deletes their account.
- */
-exports.onUserProfileWritten = onDocumentWritten(
-  {
-    document: "users/{uid}",
-    database: DATABASE_ID,
-  },
-  async (event) => {
-    const uid = event.params.uid;
-    const beforeData = event.data?.before?.exists ? event.data.before.data() : null;
-    const afterData = event.data?.after?.exists ? event.data.after.data() : null;
-    await syncUserProfileToDirectory({
-      db,
-      FieldValue,
-      uid,
-      beforeData,
-      afterData,
-    });
-  }
-);
 
 /**
  * Fetches all registered Android FCM tokens for a user under `/users/{uid}/fcm_tokens/*`,

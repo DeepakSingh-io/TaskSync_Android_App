@@ -2,11 +2,11 @@
   "entities": {
     "UserProfile": {
       "title": "UserProfile",
-      "description": "Private per-user profile keyed by permanent Firebase Auth UID, storing server-allocated unique 8-digit numeric ID (00000000-99999999 as string preserving leading zeros), ECDH chat public key, and online visibility preference.",
+      "description": "Private per-user profile keyed by permanent Firebase Auth UID, storing an atomically allocated unique 8-digit numeric ID (00000000-99999999 as string preserving leading zeros), ECDH chat public key, and online visibility preference.",
       "type": "object",
       "properties": {
         "userId": { "type": "string" },
-        "handle": { "type": "string", "description": "Server-allocated unique 8-digit numeric ID string (00000000-99999999, leading zeros preserved, immutable by clients)" },
+        "handle": { "type": "string", "description": "Atomically allocated unique 8-digit numeric ID string (00000000-99999999, leading zeros preserved, immutable once valid 8-digit)" },
         "displayName": { "type": "string" },
         "chatPublicKey": { "type": "string" },
         "showOnlineStatus": { "type": "boolean" },
@@ -18,7 +18,7 @@
     },
     "UserDirectoryEntry": {
       "title": "UserDirectoryEntry",
-      "description": "Server-managed PII-free exact-ID lookup entry mapping an 8-digit numeric account ID string (00000000-99999999) to permanent Firebase Auth UID, display name, and ECDH chat public key (exact get only, no list, no client writes).",
+      "description": "PII-free exact-ID lookup entry mapping an 8-digit numeric account ID string (00000000-99999999) to permanent Firebase Auth UID, display name, and ECDH chat public key (exact get only, no list; atomic 1-to-1 transactional create enforced by Firestore rules).",
       "type": "object",
       "properties": {
         "uid": { "type": "string" },
@@ -32,7 +32,7 @@
     },
     "AccountIdAlias": {
       "title": "AccountIdAlias",
-      "description": "Server-managed generic temporary compatibility alias mapping a previously migrated account ID to the account's permanent Firebase Auth UID and canonical 8-digit numeric ID (exact get only, no list, no client writes).",
+      "description": "Generic temporary compatibility alias mapping a previously migrated account ID to the account's permanent Firebase Auth UID and canonical 8-digit numeric ID (exact get only, no list; atomic legacy migration create and deletion cleanup enforced by rules).",
       "type": "object",
       "properties": {
         "aliasId": { "type": "string", "description": "Previous account ID matching the document ID" },
@@ -429,11 +429,11 @@
     },
     "/user_directory/{handle}": {
       "schema": { "$ref": "#/entities/UserDirectoryEntry" },
-      "description": "Server-managed exact-ID lookup directory keyed by 8-digit numeric ID string (exact get only, list and client writes denied)."
+      "description": "Exact-ID lookup directory keyed by 8-digit numeric ID string (exact get only, list denied; atomic 1-to-1 transactional reservation & owner-only mutable sync enforced by rules)."
     },
     "/account_id_aliases/{aliasId}": {
       "schema": { "$ref": "#/entities/AccountIdAlias" },
-      "description": "Server-managed generic temporary compatibility aliases for migrated account IDs (exact get only, list and client writes denied)."
+      "description": "Generic temporary compatibility aliases for migrated account IDs (exact get only, list denied; created only atomically during legacy migration)."
     },
     "/user_presence/{userId}": {
       "schema": { "$ref": "#/entities/UserPresence" },

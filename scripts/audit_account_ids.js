@@ -17,7 +17,7 @@ const {
   isValidEightDigitId,
   isValidLegacyHandle,
   isAliasActive,
-} = require("../functions/accountIdService");
+} = require("./account_id_utils");
 
 async function runReadOnlyAudit(db, nowMs = Date.now()) {
   const [usersSnap, dirSnap, aliasSnap, presenceSnap, requestsSnap] = await Promise.all([

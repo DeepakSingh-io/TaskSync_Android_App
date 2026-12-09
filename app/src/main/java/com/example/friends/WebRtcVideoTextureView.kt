@@ -128,6 +128,12 @@ class WebRtcVideoTextureView @JvmOverloads constructor(
         }
     }
 
+    fun clearImage() {
+        if (isInitialized && !isReleased) {
+            runCatching { eglRenderer.clearImage() }
+        }
+    }
+
     fun release() {
         if (isReleased) return
         isReleased = true

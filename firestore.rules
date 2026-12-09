@@ -130,6 +130,18 @@ service cloud.firestore {
              data.updatedAt <= request.time;
     }
 
+    function isValidAliasEntry(data, aliasId) {
+      return data.aliasId is string &&
+             data.aliasId == aliasId &&
+             isValidLegacyHandle(aliasId) &&
+             data.uid is string &&
+             data.uid == request.auth.uid &&
+             isValidNewHandle(data.currentHandle) &&
+             (!('expiresAtMillis' in data) || (data.expiresAtMillis is int && data.expiresAtMillis > 0)) &&
+             data.createdAt is timestamp &&
+             data.createdAt <= request.time;
+    }
+
     function isValidOptionalDisplayName(data) {
       return !('displayName' in data) ||
              data.displayName == null ||
@@ -513,18 +525,82 @@ service cloud.firestore {
              data.updatedAt <= request.time;
     }
 
-    // --- PII-FREE EXACT-ID USER DIRECTORY (SERVER-MANAGED; EXACT GET ONLY, NO LIST / SCRAPING) ---
+    // --- PII-FREE EXACT-ID USER DIRECTORY (ATOMIC TRANSACTIONAL ALLOCATION; EXACT GET ONLY, NO LIST / SCRAPING) ---
     match /user_directory/{handle} {
       allow get: if isSignedIn() && isValidAnyHandle(handle);
       allow list: if false;
-      allow create, update, delete: if false;
+
+      // Atomic 1-to-1 reservation paired with users/{uid} in the same Firestore transaction:
+      // - Strictly 8-digit numeric IDs ("00000000"-"99999999", leading zeros preserved).
+      // - Prevents duplicate IDs per UID, ID hijacking (create fails if doc exists), and alias collisions.
+      // - Also allows in-place directory repair for an existing valid 8-digit account without changing its ID,
+      //   or controlled one-time legacy handle (ID-XXXXXX / ID-XXXXXXXX) migration.
+      allow create: if isSignedIn() &&
+                       isValidNewHandle(handle) &&
+                       incoming().keys().hasAll(['uid', 'handle', 'displayName', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['uid', 'handle', 'displayName', 'chatPublicKey', 'createdAt', 'updatedAt']) &&
+                       isValidDirectoryEntry(incoming(), handle) &&
+                       !exists(/databases/$(database)/documents/account_id_aliases/$(handle)) &&
+                       existsAfter(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+                       getAfter(/databases/$(database)/documents/users/$(request.auth.uid)).data.handle == handle &&
+                       (
+                         !exists(/databases/$(database)/documents/users/$(request.auth.uid)) ||
+                         get(/databases/$(database)/documents/users/$(request.auth.uid)).data.handle == handle ||
+                         isValidLegacyHandle(get(/databases/$(database)/documents/users/$(request.auth.uid)).data.handle)
+                       );
+
+      // Owner-only mutable field sync (displayName, chatPublicKey, legacy avatarBase64 strip); identity fields immutable.
+      allow update: if isSignedIn() &&
+                       isValidAnyHandle(handle) &&
+                       existing().uid == request.auth.uid &&
+                       incoming().keys().hasAll(['uid', 'handle', 'displayName', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['uid', 'handle', 'displayName', 'chatPublicKey', 'createdAt', 'updatedAt']) &&
+                       isValidDirectoryEntry(incoming(), handle) &&
+                       incoming().uid == existing().uid &&
+                       incoming().handle == existing().handle &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly([
+                         'displayName', 'chatPublicKey', 'avatarBase64', 'updatedAt'
+                       ]);
+
+      // Permitted ONLY when atomically deleting users/{uid} (account deletion) or cleaning up a migrated legacy handle.
+      allow delete: if isSignedIn() &&
+                       isValidAnyHandle(handle) &&
+                       existing().uid == request.auth.uid &&
+                       (
+                         !existsAfter(/databases/$(database)/documents/users/$(request.auth.uid)) ||
+                         (
+                           isValidLegacyHandle(handle) &&
+                           existsAfter(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+                           isValidNewHandle(getAfter(/databases/$(database)/documents/users/$(request.auth.uid)).data.handle)
+                         )
+                       );
     }
 
-    // --- GENERIC TEMPORARY ACCOUNT ID COMPATIBILITY ALIASES (SERVER-MANAGED; EXACT GET ONLY) ---
+    // --- GENERIC TEMPORARY ACCOUNT ID COMPATIBILITY ALIASES (EXACT GET ONLY; ATOMIC MIGRATION CREATE / DELETION CLEANUP) ---
     match /account_id_aliases/{aliasId} {
       allow get: if isSignedIn() && isValidAnyHandle(aliasId);
       allow list: if false;
-      allow create, update, delete: if false;
+
+      // Created ONLY atomically during a one-time legacy handle migration transaction by the account owner.
+      allow create: if isSignedIn() &&
+                       isValidLegacyHandle(aliasId) &&
+                       incoming().keys().hasAll(['aliasId', 'uid', 'currentHandle', 'expiresAtMillis', 'createdAt']) &&
+                       incoming().keys().hasOnly(['aliasId', 'uid', 'currentHandle', 'expiresAtMillis', 'createdAt']) &&
+                       isValidAliasEntry(incoming(), aliasId) &&
+                       exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+                       get(/databases/$(database)/documents/users/$(request.auth.uid)).data.handle == aliasId &&
+                       existsAfter(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+                       getAfter(/databases/$(database)/documents/users/$(request.auth.uid)).data.handle == incoming().currentHandle &&
+                       existsAfter(/databases/$(database)/documents/user_directory/$(incoming().currentHandle)) &&
+                       getAfter(/databases/$(database)/documents/user_directory/$(incoming().currentHandle)).data.uid == request.auth.uid;
+
+      allow update: if false;
+
+      allow delete: if isSignedIn() &&
+                       isValidAnyHandle(aliasId) &&
+                       existing().uid == request.auth.uid &&
+                       !existsAfter(/databases/$(database)/documents/users/$(request.auth.uid));
     }
 
     // --- REAL-TIME USER PRESENCE (SCOPED TO VIEWER UIDS; NO AVATARS ON SERVER) ---
@@ -1036,24 +1112,58 @@ service cloud.firestore {
       allow get: if isOwner(userId) && isValidId(userId);
       allow list: if false;
 
-      // Account registration & ID allocation are performed exclusively by server-side allocateAccountId
-      allow create: if false;
+      // Atomic account registration paired with user_directory/{handle} in the same Firestore transaction.
+      allow create: if isOwner(userId) &&
+                       isValidId(userId) &&
+                       incoming().keys().hasAll(['userId', 'handle', 'displayName', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly([
+                         'userId', 'handle', 'displayName', 'chatPublicKey',
+                         'showOnlineStatus', 'deletionScheduledAtMillis', 'createdAt', 'updatedAt'
+                       ]) &&
+                       isValidUserProfile(incoming()) &&
+                       isValidNewHandle(incoming().handle) &&
+                       !exists(/databases/$(database)/documents/user_directory/$(incoming().handle)) &&
+                       !exists(/databases/$(database)/documents/account_id_aliases/$(incoming().handle)) &&
+                       existsAfter(/databases/$(database)/documents/user_directory/$(incoming().handle)) &&
+                       getAfter(/databases/$(database)/documents/user_directory/$(incoming().handle)).data.uid == request.auth.uid &&
+                       getAfter(/databases/$(database)/documents/user_directory/$(incoming().handle)).data.handle == incoming().handle;
 
+      // Normal updates keep valid 8-digit handles strictly immutable; one-time legacy handle migration is allowed
+      // ONLY atomically when existing().handle is a legacy ID-XXXXXX/ID-XXXXXXXX format and paired with user_directory.
       allow update: if isOwner(userId) &&
                        isValidId(userId) &&
+                       incoming().keys().hasAll(['userId', 'handle', 'displayName', 'createdAt', 'updatedAt']) &&
                        incoming().keys().hasOnly([
                          'userId', 'handle', 'displayName', 'chatPublicKey',
                          'showOnlineStatus', 'deletionScheduledAtMillis', 'createdAt', 'updatedAt'
                        ]) &&
                        isValidUserProfile(incoming()) &&
                        incoming().userId == existing().userId &&
-                       incoming().handle == existing().handle &&
                        incoming().createdAt == existing().createdAt &&
-                       incoming().diff(existing()).affectedKeys().hasOnly([
-                         'displayName', 'chatPublicKey', 'avatarBase64',
-                         'showOnlineStatus', 'themeAccent',
-                         'deletionScheduledAtMillis', 'updatedAt'
-                       ]);
+                       (
+                         (
+                           incoming().handle == existing().handle &&
+                           incoming().diff(existing()).affectedKeys().hasOnly([
+                             'displayName', 'chatPublicKey', 'avatarBase64',
+                             'showOnlineStatus', 'themeAccent',
+                             'deletionScheduledAtMillis', 'updatedAt'
+                           ])
+                         ) ||
+                         (
+                           isValidLegacyHandle(existing().handle) &&
+                           isValidNewHandle(incoming().handle) &&
+                           incoming().diff(existing()).affectedKeys().hasOnly([
+                             'handle', 'displayName', 'chatPublicKey', 'avatarBase64',
+                             'showOnlineStatus', 'themeAccent', 'updatedAt'
+                           ]) &&
+                           !exists(/databases/$(database)/documents/user_directory/$(incoming().handle)) &&
+                           !exists(/databases/$(database)/documents/account_id_aliases/$(incoming().handle)) &&
+                           existsAfter(/databases/$(database)/documents/user_directory/$(incoming().handle)) &&
+                           getAfter(/databases/$(database)/documents/user_directory/$(incoming().handle)).data.uid == request.auth.uid &&
+                           getAfter(/databases/$(database)/documents/user_directory/$(incoming().handle)).data.handle == incoming().handle &&
+                           !existsAfter(/databases/$(database)/documents/user_directory/$(existing().handle))
+                         )
+                       );
 
       allow delete: if isOwner(userId) && isValidId(userId);
 

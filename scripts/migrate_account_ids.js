@@ -32,7 +32,7 @@ const {
   isValidEightDigitId,
   allocateAccountIdForUid,
   migrateAccountToFreshId,
-} = require("../functions/accountIdService");
+} = require("./account_id_utils");
 const { runReadOnlyAudit } = require("./audit_account_ids");
 
 function parseArgs(argv) {

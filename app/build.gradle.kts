@@ -16,7 +16,7 @@ android {
     applicationId = "com.aistudio.tasksync.vqkrmx"
     minSdk = 24
     targetSdk = 36
-    versionCode = 6
+    versionCode = 7
     versionName = "1.5"
 
     val updateManifestUrl = (System.getenv("UPDATE_MANIFEST_URL")
@@ -28,6 +28,12 @@ android {
       ?: "").trim().replace("\\", "\\\\").replace("\"", "\\\"")
     buildConfigField("String", "UPDATE_MANIFEST_URL", "\"$updateManifestUrl\"")
     buildConfigField("String", "UPDATE_PINNED_CERT_SHA256", "\"$updatePinnedCertSha256\"")
+
+    val turnCredentialEndpoint = (System.getenv("TURN_CREDENTIAL_ENDPOINT")
+      ?: (project.findProperty("turnCredentialEndpoint") as? String)
+      ?: "https://mediachat-turn-broker.system-runtime-gateway.workers.dev/v1/ice-credentials")
+      .trim().replace("\\", "\\\\").replace("\"", "\\\"")
+    buildConfigField("String", "TURN_CREDENTIAL_ENDPOINT", "\"$turnCredentialEndpoint\"")
 
     val turnUrls = (System.getenv("WEBRTC_TURN_URLS")
       ?: (project.findProperty("webrtcTurnUrls") as? String)
@@ -151,7 +157,7 @@ dependencies {
   implementation(libs.firebase.firestore)
   implementation(libs.firebase.auth)
   implementation(libs.firebase.messaging)
-  implementation(libs.firebase.functions)
+  // implementation(libs.firebase.functions)
   implementation(libs.androidx.credentials)
   implementation(libs.androidx.credentials.play.services)
   implementation(libs.googleid)

@@ -1,0 +1,10 @@
+{
+  "name": "mediachat-turn-broker",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Cloudflare Worker proxy that verifies Firebase Auth ID tokens and fetches temporary Turnix Free TURN/STUN credentials for MediaChat.",
+  "scripts": {
+    "test": "node --test test/worker.test.js"
+  }
+}

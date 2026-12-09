@@ -4,6 +4,9 @@ import android.Manifest
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
+import android.content.Intent
+import android.net.Uri
+import android.provider.Settings
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -77,19 +80,19 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.friends.CallSession
 import com.example.friends.CallStatus
 import com.example.friends.CallType
 import com.example.friends.LiveCallUiState
 import com.example.friends.WebRtcCallManager
 import com.example.friends.WebRtcConnectionStatus
+import com.example.friends.WebRtcVideoTextureView
 import com.example.security.SecurityHardeningHelper
-import android.graphics.Outline
-import android.os.Build
 import android.os.Handler
 import android.os.Looper
-import android.view.View
-import android.view.ViewOutlineProvider
 import org.webrtc.EglBase
 import org.webrtc.RendererCommon
 import org.webrtc.SurfaceViewRenderer
@@ -156,6 +159,17 @@ fun CallScreen(
     LaunchedEffect(call.id) {
         focusManager.clearFocus(force = true)
         keyboardController?.hide()
+    }
+
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                onPermissionsUpdated()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
     val permissionLauncher = rememberLauncherForActivityResult(
@@ -249,15 +263,23 @@ fun CallScreen(
     val pipShowsRemote = primaryShowsLocal && canShowRemoteVideo
 
     val hasAnyVideoOnPrimary = primaryShowsLocal || primaryShowsRemote
+    val hasLiveRemoteVideo = liveState.hasRemoteVideoFrames || remoteFirstFrameRendered
     val activeVideoCanFullscreen = isVideoCall && hasAnyVideoOnPrimary
 
     // Root Box consumes ALL touch events via pointerInput so ZERO clicks leak to underlying chat UI.
-    // When live full-screen video is active, the SurfaceViewRenderer punches a clean hardware
-    // window hole directly to SurfaceFlinger while all Compose controls float crisply on top.
+    // CRITICAL: When primary video uses SurfaceViewRenderer (isMediaOverlay = false), the Activity
+    // window pixels MUST be Color.Transparent over the video region—any opaque background covers
+    // the SurfaceFlinger video layer and makes video invisible!
     Box(
         modifier = modifier
             .fillMaxSize()
-            .background(bgBrush)
+            .then(
+                if (hasAnyVideoOnPrimary) {
+                    Modifier.background(Color.Transparent)
+                } else {
+                    Modifier.background(bgBrush)
+                }
+            )
             .pointerInput(activeVideoCanFullscreen) {
                 detectTapGestures(
                     onTap = {
@@ -270,38 +292,47 @@ fun CallScreen(
                 )
             }
     ) {
-        // FULL-SCREEN PRIMARY VIDEO SURFACE (Remote Peer WebRTC OR Local Self when swapped)
-        // Uses official WebRTC SurfaceViewRenderer (hardware SurfaceFlinger compositing) so video
-        // NEVER freezes waiting for Jetpack Compose TextureView RenderNode invalidation.
-        if (primaryShowsRemote && webRtcManager != null && eglContext != null) {
-            key("primary_remote_${call.id}") {
+        // FULL-SCREEN PRIMARY VIDEO SURFACE (Single stable SurfaceViewRenderer per call so
+        // swapping local/remote updates sinks + clearImage() with zero EGL teardown races).
+        if (hasAnyVideoOnPrimary && webRtcManager != null && eglContext != null) {
+            key("primary_surface_${call.id}") {
                 WebRtcSurfaceRendererView(
                     eglContext = eglContext,
-                    mirror = false,
-                    isMediaOverlay = false,
-                    cornerRadiusDp = 0f,
-                    onAttach = { sink -> webRtcManager.attachRemoteSink(sink) },
-                    onDetach = { sink -> webRtcManager.detachRemoteSink(sink) },
-                    onFirstFrame = { remoteFirstFrameRendered = true },
-                    modifier = Modifier.fillMaxSize()
-                )
-            }
-        } else if (primaryShowsLocal && webRtcManager != null && eglContext != null) {
-            key("primary_local_${call.id}") {
-                WebRtcSurfaceRendererView(
-                    eglContext = eglContext,
-                    mirror = liveState.isFrontCamera,
-                    isMediaOverlay = false,
-                    cornerRadiusDp = 0f,
-                    onAttach = { sink -> webRtcManager.attachLocalSink(sink) },
-                    onDetach = { sink -> webRtcManager.detachLocalSink(sink) },
+                    sourceKey = if (primaryShowsLocal) "local" else "remote",
+                    mirror = if (primaryShowsLocal) liveState.isFrontCamera else false,
+                    onAttach = { sink ->
+                        if (primaryShowsLocal) {
+                            webRtcManager.attachLocalSink(sink)
+                        } else {
+                            webRtcManager.attachRemoteSink(sink)
+                        }
+                    },
+                    onDetach = { sink ->
+                        webRtcManager.detachLocalSink(sink)
+                        webRtcManager.detachRemoteSink(sink)
+                    },
+                    onFirstFrame = {
+                        if (!primaryShowsLocal) {
+                            remoteFirstFrameRendered = true
+                        }
+                    },
                     modifier = Modifier.fillMaxSize()
                 )
             }
         }
 
-        // Subtle gradient scrim only when controls are visible over video
-        if (hasAnyVideoOnPrimary && !isImmersiveFullScreen) {
+        // Smooth backdrop while remote video is negotiating its very first frame; disappears
+        // immediately when the first remote frame arrives so hardware video shines through cleanly.
+        if (primaryShowsRemote && !hasLiveRemoteVideo) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(bgBrush)
+            )
+        }
+
+        // Subtle gradient scrim only when controls are visible over live video
+        if (hasAnyVideoOnPrimary && (!primaryShowsRemote || hasLiveRemoteVideo) && !isImmersiveFullScreen) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -317,7 +348,8 @@ fun CallScreen(
             )
         }
 
-        // PICTURE-IN-PICTURE (PiP) VIDEO CARD — Tap to make THIS person Full Screen!
+        // PICTURE-IN-PICTURE (PiP) VIDEO CARD — True TextureView (WebRtcVideoTextureView) so it
+        // cleanly floats above the primary SurfaceViewRenderer with rounded corners on all API levels.
         if ((pipShowsLocal || pipShowsRemote) && webRtcManager != null && eglContext != null) {
             Box(
                 modifier = Modifier
@@ -325,33 +357,37 @@ fun CallScreen(
                     .statusBarsPadding()
                     .padding(top = if (isImmersiveFullScreen) 16.dp else 72.dp, end = 16.dp)
                     .size(width = 116.dp, height = 166.dp)
+                    .clip(RoundedCornerShape(18.dp))
+                    .background(Color(0xFF0A1020))
                     .border(1.5.dp, Color.White.copy(alpha = 0.7f), RoundedCornerShape(18.dp))
                     .clickable {
                         isLocalVideoPrimary = !isLocalVideoPrimary
                     }
                     .testTag("call_pip_swap_button")
             ) {
-                if (pipShowsLocal) {
-                    key("pip_local_${call.id}") {
-                        WebRtcPipTextureView(
-                            eglContext = eglContext,
-                            mirror = liveState.isFrontCamera,
-                            onAttach = { sink -> webRtcManager.attachLocalSink(sink) },
-                            onDetach = { sink -> webRtcManager.detachLocalSink(sink) },
-                            modifier = Modifier.fillMaxSize()
-                        )
-                    }
-                } else if (pipShowsRemote) {
-                    key("pip_remote_${call.id}") {
-                        WebRtcPipTextureView(
-                            eglContext = eglContext,
-                            mirror = false,
-                            onAttach = { sink -> webRtcManager.attachRemoteSink(sink) },
-                            onDetach = { sink -> webRtcManager.detachRemoteSink(sink) },
-                            onFirstFrame = { remoteFirstFrameRendered = true },
-                            modifier = Modifier.fillMaxSize()
-                        )
-                    }
+                key("pip_texture_${call.id}") {
+                    WebRtcPipTextureView(
+                        eglContext = eglContext,
+                        sourceKey = if (pipShowsLocal) "local" else "remote",
+                        mirror = if (pipShowsLocal) liveState.isFrontCamera else false,
+                        onAttach = { sink ->
+                            if (pipShowsLocal) {
+                                webRtcManager.attachLocalSink(sink)
+                            } else {
+                                webRtcManager.attachRemoteSink(sink)
+                            }
+                        },
+                        onDetach = { sink ->
+                            webRtcManager.detachLocalSink(sink)
+                            webRtcManager.detachRemoteSink(sink)
+                        },
+                        onFirstFrame = {
+                            if (pipShowsRemote) {
+                                remoteFirstFrameRendered = true
+                            }
+                        },
+                        modifier = Modifier.fillMaxSize()
+                    )
                 }
 
                 // Bottom label badge on PiP indicating who it is + tap-to-fullscreen icon
@@ -600,7 +636,6 @@ fun CallScreen(
                 Spacer(modifier = Modifier.height(18.dp))
 
                 // Peer Avatar & Identity (centered for audio calls or while waiting for primary remote video frames)
-                val hasLiveRemoteVideo = liveState.hasRemoteVideoFrames || remoteFirstFrameRendered
                 val showCenterAvatar = !isVideoCall ||
                     (!primaryShowsLocal && (!isActive || !hasLiveRemoteVideo))
                 if (showCenterAvatar) {
@@ -664,6 +699,25 @@ fun CallScreen(
                     )
                 }
 
+                val noticeText = liveState.connectionNotice
+                if (!noticeText.isNullOrBlank()) {
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Surface(
+                        color = Color(0xFF7C2D12).copy(alpha = 0.86f),
+                        shape = RoundedCornerShape(14.dp),
+                        border = BorderStroke(1.dp, Color(0xFFFDBA74).copy(alpha = 0.55f)),
+                        modifier = Modifier.testTag("call_connection_notice_banner")
+                    ) {
+                        Text(
+                            text = noticeText,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Color.White,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
+                        )
+                    }
+                }
+
                 // Missing permission prompt (strictly scoped to call type)
                 val missingAudio = !liveState.hasAudioPermission
                 val missingCamera = isVideoCall && !liveState.hasCameraPermission
@@ -690,17 +744,44 @@ fun CallScreen(
                                 color = Color.White,
                                 textAlign = TextAlign.Center
                             )
-                            Button(
-                                onClick = {
-                                    val req = buildList {
-                                        if (missingAudio) add(Manifest.permission.RECORD_AUDIO)
-                                        if (missingCamera) add(Manifest.permission.CAMERA)
-                                    }
-                                    AppLockGuard.beginExternalFlow()
-                                    permissionLauncher.launch(req.toTypedArray())
-                                }
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Text("Grant Permission")
+                                Button(
+                                    onClick = {
+                                        val req = buildList {
+                                            if (missingAudio) add(Manifest.permission.RECORD_AUDIO)
+                                            if (missingCamera) add(Manifest.permission.CAMERA)
+                                        }
+                                        AppLockGuard.beginExternalFlow()
+                                        permissionLauncher.launch(req.toTypedArray())
+                                    }
+                                ) {
+                                    Text("Grant Permission")
+                                }
+                                Surface(
+                                    onClick = {
+                                        AppLockGuard.beginExternalFlow()
+                                        runCatching {
+                                            val settingsIntent = Intent(
+                                                Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                                Uri.fromParts("package", context.packageName, null)
+                                            ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                            context.startActivity(settingsIntent)
+                                        }
+                                    },
+                                    color = Color.White.copy(alpha = 0.14f),
+                                    shape = RoundedCornerShape(20.dp),
+                                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.28f))
+                                ) {
+                                    Text(
+                                        text = "Settings",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = Color.White,
+                                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
+                                    )
+                                }
                             }
                         }
                     }
@@ -949,98 +1030,144 @@ fun FloatingOngoingCallBar(
 /**
  * Official WebRTC SurfaceViewRenderer wrapper for Jetpack Compose.
  *
- * Renders frames directly through Android SurfaceFlinger's hardware composer (completely
- * bypassing Compose TextureView RenderNode invalidation stalls) so both local and remote
- * video streams run smoothly at full 24–30 FPS without ever freezing after frame 1.
- *
- * - Primary fullscreen video uses `isMediaOverlay = false` (behind Compose controls).
- * - PiP corner video uses `isMediaOverlay = true` (cleanly above primary video, still behind
- *   Compose border/label overlays).
+ * Keeps ONE stable SurfaceViewRenderer per call session (initialized inside AndroidView factory)
+ * and cleanly switches sinks via [sourceKey] + clearImage() without tearing down EGL surfaces.
  */
 @Composable
 private fun WebRtcSurfaceRendererView(
     eglContext: EglBase.Context,
+    sourceKey: String,
     mirror: Boolean,
-    isMediaOverlay: Boolean,
-    cornerRadiusDp: Float = 0f,
     onAttach: (VideoSink) -> Unit,
     onDetach: (VideoSink) -> Unit,
     onFirstFrame: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
-    val context = LocalContext.current
     val mainHandler = remember { Handler(Looper.getMainLooper()) }
     val latestAttach by rememberUpdatedState(onAttach)
     val latestDetach by rememberUpdatedState(onDetach)
     val latestFirstFrame by rememberUpdatedState(onFirstFrame)
+    var rendererRef by remember(eglContext) { mutableStateOf<SurfaceViewRenderer?>(null) }
 
-    val renderer = remember(context, eglContext, isMediaOverlay) {
-        SurfaceViewRenderer(context).apply {
-            setZOrderMediaOverlay(isMediaOverlay)
-            setEnableHardwareScaler(true)
-            setScalingType(RendererCommon.ScalingType.SCALE_ASPECT_FILL)
-            if (cornerRadiusDp > 0f && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                val radiusPx = cornerRadiusDp * context.resources.displayMetrics.density
-                outlineProvider = object : ViewOutlineProvider() {
-                    override fun getOutline(view: View, outline: Outline) {
-                        outline.setRoundRect(0, 0, view.width, view.height, radiusPx)
-                    }
-                }
-                clipToOutline = true
+    DisposableEffect(rendererRef, sourceKey) {
+        val current = rendererRef
+        if (current != null) {
+            runCatching { current.clearImage() }
+            current.setMirror(mirror)
+            latestAttach(current)
+        }
+        onDispose {
+            if (current != null) {
+                latestDetach(current)
             }
-            init(
-                eglContext,
-                object : RendererCommon.RendererEvents {
-                    override fun onFirstFrameRendered() {
-                        latestFirstFrame?.let { cb -> mainHandler.post { cb() } }
-                    }
-
-                    override fun onFrameResolutionChanged(videoWidth: Int, videoHeight: Int, rotation: Int) = Unit
-                }
-            )
-            setMirror(mirror)
         }
     }
 
-    LaunchedEffect(renderer, mirror) {
-        renderer.setMirror(mirror)
+    LaunchedEffect(rendererRef, mirror) {
+        rendererRef?.setMirror(mirror)
     }
 
-    DisposableEffect(renderer) {
-        latestAttach(renderer)
+    DisposableEffect(eglContext) {
         onDispose {
-            latestDetach(renderer)
-            runCatching { renderer.release() }
+            val current = rendererRef
+            rendererRef = null
+            if (current != null) {
+                latestDetach(current)
+                runCatching { current.release() }
+            }
         }
     }
 
     AndroidView(
-        factory = { renderer },
+        factory = { viewContext ->
+            SurfaceViewRenderer(viewContext).apply {
+                setZOrderMediaOverlay(false)
+                setEnableHardwareScaler(true)
+                setScalingType(RendererCommon.ScalingType.SCALE_ASPECT_FILL)
+                init(
+                    eglContext,
+                    object : RendererCommon.RendererEvents {
+                        override fun onFirstFrameRendered() {
+                            latestFirstFrame?.let { cb -> mainHandler.post { cb() } }
+                        }
+
+                        override fun onFrameResolutionChanged(videoWidth: Int, videoHeight: Int, rotation: Int) = Unit
+                    }
+                )
+                setMirror(mirror)
+                rendererRef = this
+            }
+        },
+        update = { view ->
+            view.setMirror(mirror)
+        },
         modifier = modifier
     )
 }
 
 /**
- * Hardware SurfaceViewRenderer for the PiP corner video card (stacked above primary video via
- * setZOrderMediaOverlay(true) while keeping Compose border & label badges on top).
+ * True TextureView-backed PiP video renderer ([WebRtcVideoTextureView]) that composites cleanly
+ * inside Compose above the primary SurfaceViewRenderer with rounded corners on all Android versions.
  */
 @Composable
 private fun WebRtcPipTextureView(
     eglContext: EglBase.Context,
+    sourceKey: String,
     mirror: Boolean,
     onAttach: (VideoSink) -> Unit,
     onDetach: (VideoSink) -> Unit,
     onFirstFrame: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
-    WebRtcSurfaceRendererView(
-        eglContext = eglContext,
-        mirror = mirror,
-        isMediaOverlay = true,
-        cornerRadiusDp = 18f,
-        onAttach = onAttach,
-        onDetach = onDetach,
-        onFirstFrame = onFirstFrame,
+    val latestAttach by rememberUpdatedState(onAttach)
+    val latestDetach by rememberUpdatedState(onDetach)
+    val latestFirstFrame by rememberUpdatedState(onFirstFrame)
+    var textureViewRef by remember(eglContext) { mutableStateOf<WebRtcVideoTextureView?>(null) }
+
+    DisposableEffect(textureViewRef, sourceKey) {
+        val current = textureViewRef
+        if (current != null) {
+            current.clearImage()
+            current.setMirror(mirror)
+            latestAttach(current)
+        }
+        onDispose {
+            if (current != null) {
+                latestDetach(current)
+            }
+        }
+    }
+
+    LaunchedEffect(textureViewRef, mirror) {
+        textureViewRef?.setMirror(mirror)
+    }
+
+    DisposableEffect(eglContext) {
+        onDispose {
+            val current = textureViewRef
+            textureViewRef = null
+            if (current != null) {
+                latestDetach(current)
+                runCatching { current.release() }
+            }
+        }
+    }
+
+    AndroidView(
+        factory = { viewContext ->
+            WebRtcVideoTextureView(viewContext).apply {
+                init(
+                    sharedContext = eglContext,
+                    mirror = mirror,
+                    opaque = true,
+                    onFirstFrame = { latestFirstFrame?.invoke() }
+                )
+                textureViewRef = this
+            }
+        },
+        update = { view ->
+            view.setMirror(mirror)
+        },
         modifier = modifier
     )
 }

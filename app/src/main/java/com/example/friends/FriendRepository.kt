@@ -28,10 +28,8 @@ import kotlinx.coroutines.withTimeoutOrNull
 class FriendRepository(
     private val db: FirebaseFirestore,
     private val auth: FirebaseAuth = Firebase.auth,
-    private val accountIdAllocator: AccountIdAllocator = FirebaseAccountIdAllocator(),
     private val identityCoordinator: AccountIdentityCoordinator = AccountIdentityCoordinator(
-        store = FirestoreAccountIdentityStore(db),
-        allocator = accountIdAllocator
+        store = FirestoreAccountIdentityStore(db)
     )
 ) {
 
@@ -81,13 +79,34 @@ class FriendRepository(
         val clean = newName.trim().take(60)
         if (clean.isEmpty()) return Result.failure(IllegalArgumentException("Name cannot be empty."))
         return try {
-            // Update owner profile only; server-side onUserProfileWritten trigger mirrors displayName to user_directory.
-            db.collection("users").document(uid).update(
-                mapOf(
-                    "displayName" to clean,
-                    "updatedAt" to FieldValue.serverTimestamp()
+            val now = FieldValue.serverTimestamp()
+            val resolvedHandle = handle.trim().ifBlank {
+                runCatching { db.collection("users").document(uid).get().await().getString("handle")?.trim().orEmpty() }
+                    .getOrDefault("")
+            }
+            val dirSnap = if (AccountIdentityValidator.isValidLookupHandle(resolvedHandle)) {
+                runCatching { db.collection("user_directory").document(resolvedHandle).get().await() }.getOrNull()
+            } else {
+                null
+            }
+            val canSyncDir = dirSnap != null && dirSnap.exists() && dirSnap.getString("uid") == uid
+
+            if (canSyncDir) {
+                val batch = db.batch()
+                batch.update(
+                    db.collection("users").document(uid),
+                    mapOf("displayName" to clean, "updatedAt" to now)
                 )
-            ).await()
+                batch.update(
+                    db.collection("user_directory").document(resolvedHandle),
+                    mapOf("displayName" to clean, "updatedAt" to now)
+                )
+                batch.commit().await()
+            } else {
+                db.collection("users").document(uid).update(
+                    mapOf("displayName" to clean, "updatedAt" to now)
+                ).await()
+            }
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -256,7 +275,23 @@ class FriendRepository(
                 }
             }
 
-            // 3. user_directory is server-managed; onUserProfileWritten strips any legacy fields automatically.
+            // 3. Strip legacy avatarBase64 from user_directory/{handle} if owned by this UID
+            val currentHandle = userSnap?.getString("handle")?.trim().orEmpty()
+            if (AccountIdentityValidator.isValidLookupHandle(currentHandle)) {
+                val dirRef = db.collection("user_directory").document(currentHandle)
+                val dirSnap = runCatching { dirRef.get().await() }.getOrNull()
+                if (dirSnap != null && dirSnap.exists() && dirSnap.getString("uid") == uid && dirSnap.contains("avatarBase64")) {
+                    runCatching {
+                        dirRef.update(
+                            mapOf(
+                                "avatarBase64" to FieldValue.delete(),
+                                "updatedAt" to FieldValue.serverTimestamp()
+                            )
+                        ).await()
+                        purgedItems++
+                    }
+                }
+            }
 
             // 4. Strip avatarBase64 from user_presence/{uid}
             val presRef = db.collection("user_presence").document(uid)
@@ -826,9 +861,28 @@ class FriendRepository(
                 }
             }
 
-            // Delete presence and user profile doc; server-side onUserProfileWritten removes user_directory & aliases
+            // Resolve authoritative handle before atomic deletion of users/{uid} + user_directory/{handle}
+            val serverHandle = runCatching { userDoc.get().await().getString("handle")?.trim().orEmpty() }
+                .getOrDefault("")
+            val resolvedHandle = serverHandle.ifBlank { handle?.trim().orEmpty() }
+            val dirRef = if (AccountIdentityValidator.isValidLookupHandle(resolvedHandle)) {
+                val ref = db.collection("user_directory").document(resolvedHandle)
+                val dirSnap = runCatching { ref.get().await() }.getOrNull()
+                if (dirSnap != null && dirSnap.exists() && dirSnap.getString("uid") == uid) ref else null
+            } else {
+                null
+            }
+
+            // Delete presence and atomically delete users/{uid} + user_directory/{handle} in one batch
             runCatching { db.collection("user_presence").document(uid).delete().await() }
-            userDoc.delete().await()
+            if (dirRef != null) {
+                val batch = db.batch()
+                batch.delete(userDoc)
+                batch.delete(dirRef)
+                batch.commit().await()
+            } else {
+                userDoc.delete().await()
+            }
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e

@@ -24,13 +24,16 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
-import java.security.SecureRandom
 
 class FriendRepository(
     private val db: FirebaseFirestore,
-    private val auth: FirebaseAuth = Firebase.auth
+    private val auth: FirebaseAuth = Firebase.auth,
+    private val accountIdAllocator: AccountIdAllocator = FirebaseAccountIdAllocator(),
+    private val identityCoordinator: AccountIdentityCoordinator = AccountIdentityCoordinator(
+        store = FirestoreAccountIdentityStore(db),
+        allocator = accountIdAllocator
+    )
 ) {
-    private val secureRandom = SecureRandom()
 
     private fun requireUserId(): String {
         val uid = auth.currentUser?.uid
@@ -46,287 +49,11 @@ class FriendRepository(
     ): Result<UserProfile> {
         val uid = auth.currentUser?.uid
             ?: return Result.failure(IllegalStateException("Not signed in"))
-        val userRef = db.collection("users").document(uid)
-        return try {
-            val existingSnap = userRef.get().await()
-            val existing = if (existingSnap.exists()) {
-                existingSnap.toObject(UserProfile::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
-            } else {
-                null
-            }
-            val hasLegacyAvatar = existingSnap.exists() && existingSnap.contains("avatarBase64")
-            val hasLegacyTheme = existingSnap.exists() && existingSnap.contains("themeAccent")
-
-            if (existingSnap.exists() && existing != null) {
-                val rawExistingHandle = existing.handle.trim().uppercase()
-                val resolvedName = existing.displayName.trim().ifBlank {
-                    displayNameHint?.trim()?.takeIf { it.isNotEmpty() } ?: "MediaChat User"
-                }.take(60)
-                val resolvedKey = chatPublicKeyB64?.takeIf { it.isNotBlank() } ?: existing.chatPublicKey
-
-                var needsConflictRecovery = false
-
-                if (rawExistingHandle.matches(HANDLE_REGEX)) {
-                    val dirRef = db.collection("user_directory").document(rawExistingHandle)
-                    val dirSnap = runCatching { dirRef.get().await() }.getOrNull()
-                    val dirOwnerUid = dirSnap?.getString("uid")
-
-                    if (dirSnap != null && dirSnap.exists() && dirOwnerUid != uid) {
-                        // ID conflict detected: another account owns this user_directory slot -> self-heal via atomic re-allocation
-                        needsConflictRecovery = true
-                    } else if (dirSnap != null && !dirSnap.exists()) {
-                        // Orphaned profile whose user_directory entry is missing -> recreate atomically (fallback to conflict recovery if claimed concurrently)
-                        val dirPayload = buildMap<String, Any> {
-                            put("uid", uid)
-                            put("handle", rawExistingHandle)
-                            put("displayName", resolvedName)
-                            if (!resolvedKey.isNullOrBlank()) put("chatPublicKey", resolvedKey)
-                            put("createdAt", FieldValue.serverTimestamp())
-                            put("updatedAt", FieldValue.serverTimestamp())
-                        }
-                        val userUpdates = buildMap<String, Any> {
-                            if (existing.displayName != resolvedName) put("displayName", resolvedName)
-                            if (!resolvedKey.isNullOrBlank() && existing.chatPublicKey != resolvedKey) {
-                                put("chatPublicKey", resolvedKey)
-                            }
-                            if (hasLegacyAvatar) put("avatarBase64", FieldValue.delete())
-                            if (hasLegacyTheme) put("themeAccent", FieldValue.delete())
-                        }
-                        val repairBatch = db.batch()
-                        repairBatch.set(dirRef, dirPayload)
-                        if (userUpdates.isNotEmpty()) {
-                            repairBatch.update(
-                                userRef,
-                                userUpdates + ("updatedAt" to FieldValue.serverTimestamp())
-                            )
-                        }
-                        try {
-                            repairBatch.commit().await()
-                            return Result.success(
-                                existing.copy(
-                                    handle = rawExistingHandle,
-                                    displayName = resolvedName,
-                                    chatPublicKey = resolvedKey
-                                )
-                            )
-                        } catch (e: FirebaseFirestoreException) {
-                            if (e.code == FirebaseFirestoreException.Code.PERMISSION_DENIED) {
-                                needsConflictRecovery = true
-                            } else {
-                                throw e
-                            }
-                        }
-                    } else {
-                        // Valid 8-digit handle owned by this user -> sync chatPublicKey / displayName and strip any legacy fields
-                        val needsKeySync = !resolvedKey.isNullOrBlank() && existing.chatPublicKey != resolvedKey
-                        val needsNameFix = existing.displayName.isBlank()
-                        val dirHasLegacyAvatar = dirSnap != null && dirSnap.exists() && dirSnap.contains("avatarBase64")
-                        val dirNeedsKeySync = dirSnap != null && dirSnap.exists() &&
-                            !resolvedKey.isNullOrBlank() && dirSnap.getString("chatPublicKey") != resolvedKey
-                        if (needsKeySync || needsNameFix || hasLegacyAvatar || hasLegacyTheme || dirHasLegacyAvatar || dirNeedsKeySync) {
-                            val syncBatch = db.batch()
-                            if (needsKeySync || needsNameFix || hasLegacyAvatar || hasLegacyTheme) {
-                                val userSync = buildMap<String, Any> {
-                                    if (needsNameFix) put("displayName", resolvedName)
-                                    if (needsKeySync && !resolvedKey.isNullOrBlank()) put("chatPublicKey", resolvedKey)
-                                    if (hasLegacyAvatar) put("avatarBase64", FieldValue.delete())
-                                    if (hasLegacyTheme) put("themeAccent", FieldValue.delete())
-                                    put("updatedAt", FieldValue.serverTimestamp())
-                                }
-                                syncBatch.update(userRef, userSync)
-                            }
-                            if (dirSnap != null && dirSnap.exists() && dirOwnerUid == uid &&
-                                (needsKeySync || needsNameFix || dirHasLegacyAvatar || dirNeedsKeySync)
-                            ) {
-                                val dirSync = buildMap<String, Any> {
-                                    if (needsNameFix) put("displayName", resolvedName)
-                                    if (!resolvedKey.isNullOrBlank() && (needsKeySync || dirNeedsKeySync)) {
-                                        put("chatPublicKey", resolvedKey)
-                                    }
-                                    if (dirHasLegacyAvatar) put("avatarBase64", FieldValue.delete())
-                                    put("updatedAt", FieldValue.serverTimestamp())
-                                }
-                                syncBatch.update(dirRef, dirSync)
-                            }
-                            runCatching { syncBatch.commit().await() }
-                        }
-                        return Result.success(
-                            existing.copy(
-                                handle = rawExistingHandle,
-                                displayName = resolvedName,
-                                chatPublicKey = resolvedKey
-                            )
-                        )
-                    }
-                }
-
-                // Automatic seamless upgrade for existing accounts with legacy/blank/malformed handles OR self-healing ID conflict recovery (never deletes accounts)
-                if (needsConflictRecovery || !rawExistingHandle.matches(HANDLE_REGEX)) {
-                    val preferredMigrated = if (needsConflictRecovery) {
-                        null
-                    } else {
-                        when {
-                            rawExistingHandle in RESERVED_LEGACY_HANDLES -> RESERVED_NEW_HANDLE
-                            rawExistingHandle.matches(PREFIXED_EIGHT_DIGITS_REGEX) -> {
-                                val stripped = rawExistingHandle.removePrefix("ID-")
-                                if (stripped.startsWith('0')) null else stripped
-                            }
-                            else -> null
-                        }
-                    }
-
-                    val oldDirRef = if (rawExistingHandle.matches(ANY_HANDLE_REGEX)) {
-                        db.collection("user_directory").document(rawExistingHandle)
-                    } else {
-                        null
-                    }
-                    val oldDirSnap = oldDirRef?.let { runCatching { it.get().await() }.getOrNull() }
-
-                    var lastUpgradeError: Exception? = null
-                    for (attempt in 0 until 5) {
-                        val migratedHandle = allocateUniqueEightDigitHandle(
-                            uid = uid,
-                            preferredHandle = if (attempt == 0) preferredMigrated else null
-                        ) ?: continue
-
-                        val newDirRef = db.collection("user_directory").document(migratedHandle)
-                        val newDirSnap = runCatching { newDirRef.get().await() }.getOrNull()
-                        if (newDirSnap != null && newDirSnap.exists() && newDirSnap.getString("uid") != uid) {
-                            continue
-                        }
-
-                        val dirPayload = buildMap<String, Any> {
-                            put("uid", uid)
-                            put("handle", migratedHandle)
-                            put("displayName", resolvedName)
-                            if (!resolvedKey.isNullOrBlank()) put("chatPublicKey", resolvedKey)
-                            put("createdAt", FieldValue.serverTimestamp())
-                            put("updatedAt", FieldValue.serverTimestamp())
-                        }
-                        val userUpdate = buildMap<String, Any> {
-                            put("handle", migratedHandle)
-                            if (existing.displayName != resolvedName) {
-                                put("displayName", resolvedName)
-                            }
-                            if (!resolvedKey.isNullOrBlank() && existing.chatPublicKey != resolvedKey) {
-                                put("chatPublicKey", resolvedKey)
-                            }
-                            if (hasLegacyAvatar) put("avatarBase64", FieldValue.delete())
-                            if (hasLegacyTheme) put("themeAccent", FieldValue.delete())
-                            put("updatedAt", FieldValue.serverTimestamp())
-                        }
-
-                        val migrateBatch = db.batch()
-                        if (newDirSnap == null || !newDirSnap.exists()) {
-                            migrateBatch.set(newDirRef, dirPayload)
-                        } else {
-                            val dirUpdate = buildMap<String, Any> {
-                                put("displayName", resolvedName)
-                                if (!resolvedKey.isNullOrBlank()) put("chatPublicKey", resolvedKey)
-                                if (newDirSnap.contains("avatarBase64")) {
-                                    put("avatarBase64", FieldValue.delete())
-                                }
-                                put("updatedAt", FieldValue.serverTimestamp())
-                            }
-                            migrateBatch.update(newDirRef, dirUpdate)
-                        }
-                        migrateBatch.update(userRef, userUpdate)
-                        if (oldDirRef != null &&
-                            rawExistingHandle != migratedHandle &&
-                            oldDirSnap != null &&
-                            oldDirSnap.exists() &&
-                            oldDirSnap.getString("uid") == uid
-                        ) {
-                            migrateBatch.delete(oldDirRef)
-                        }
-
-                        try {
-                            migrateBatch.commit().await()
-                            return Result.success(
-                                existing.copy(
-                                    handle = migratedHandle,
-                                    displayName = resolvedName,
-                                    chatPublicKey = resolvedKey
-                                )
-                            )
-                        } catch (e: FirebaseFirestoreException) {
-                            lastUpgradeError = e
-                            if (e.code == FirebaseFirestoreException.Code.PERMISSION_DENIED) {
-                                continue
-                            }
-                            throw e
-                        }
-                    }
-
-                    // If upgrade couldn't complete due to transient conflict, fail if no valid handle exists
-                    if (!rawExistingHandle.matches(ANY_HANDLE_REGEX) || needsConflictRecovery) {
-                        throw (lastUpgradeError ?: IllegalStateException("Unable to upgrade User ID; please retry."))
-                    }
-                    return Result.success(existing)
-                }
-            }
-
-            val cleanName = (displayNameHint?.trim()?.takeIf { it.isNotEmpty() } ?: "MediaChat User")
-                .take(60)
-
-            var createdHandle: String? = null
-            var lastCreateError: Exception? = null
-            for (attempt in 0 until 10) {
-                val candidate = generateRandomHandle()
-                val dirRef = db.collection("user_directory").document(candidate)
-                val dirSnap = dirRef.get().await()
-                if (!dirSnap.exists()) {
-                    val dirPayload = buildMap<String, Any> {
-                        put("uid", uid)
-                        put("handle", candidate)
-                        put("displayName", cleanName)
-                        if (!chatPublicKeyB64.isNullOrBlank()) put("chatPublicKey", chatPublicKeyB64)
-                        put("createdAt", FieldValue.serverTimestamp())
-                        put("updatedAt", FieldValue.serverTimestamp())
-                    }
-                    val userPayload = buildMap<String, Any> {
-                        put("userId", uid)
-                        put("handle", candidate)
-                        put("displayName", cleanName)
-                        if (!chatPublicKeyB64.isNullOrBlank()) put("chatPublicKey", chatPublicKeyB64)
-                        put("showOnlineStatus", true)
-                        put("createdAt", FieldValue.serverTimestamp())
-                        put("updatedAt", FieldValue.serverTimestamp())
-                    }
-                    val batch = db.batch()
-                    batch.set(dirRef, dirPayload)
-                    batch.set(userRef, userPayload)
-                    try {
-                        batch.commit().await()
-                        createdHandle = candidate
-                        break
-                    } catch (e: FirebaseFirestoreException) {
-                        lastCreateError = e
-                        if (e.code == FirebaseFirestoreException.Code.PERMISSION_DENIED) {
-                            continue
-                        }
-                        throw e
-                    }
-                }
-            }
-            val finalHandle = createdHandle
-                ?: throw (lastCreateError ?: IllegalStateException("Unable to allocate unique User ID; please retry."))
-            Result.success(
-                UserProfile(
-                    id = uid,
-                    userId = uid,
-                    handle = finalHandle,
-                    displayName = cleanName,
-                    chatPublicKey = chatPublicKeyB64,
-                    showOnlineStatus = true
-                )
-            )
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.WRITE, "users/$uid")
-            Result.failure(e)
-        }
+        return identityCoordinator.ensureUserProfile(
+            uid = uid,
+            displayNameHint = displayNameHint,
+            chatPublicKeyB64 = chatPublicKeyB64
+        )
     }
 
     suspend fun updateShowOnlineStatus(showOnline: Boolean): Result<Unit> {
@@ -354,30 +81,13 @@ class FriendRepository(
         val clean = newName.trim().take(60)
         if (clean.isEmpty()) return Result.failure(IllegalArgumentException("Name cannot be empty."))
         return try {
-            val normalizedHandle = handle.trim().uppercase()
-            val batch = db.batch()
-            batch.update(
-                db.collection("users").document(uid),
+            // Update owner profile only; server-side onUserProfileWritten trigger mirrors displayName to user_directory.
+            db.collection("users").document(uid).update(
                 mapOf(
                     "displayName" to clean,
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
-            )
-            if (normalizedHandle.matches(ANY_HANDLE_REGEX)) {
-                val dirRef = db.collection("user_directory").document(normalizedHandle)
-                val dirSnap = runCatching { dirRef.get().await() }.getOrNull()
-                if (dirSnap != null && dirSnap.exists() && dirSnap.getString("uid") == uid) {
-                    val dirUpdate = buildMap<String, Any> {
-                        put("displayName", clean)
-                        if (dirSnap.contains("avatarBase64")) {
-                            put("avatarBase64", FieldValue.delete())
-                        }
-                        put("updatedAt", FieldValue.serverTimestamp())
-                    }
-                    batch.update(dirRef, dirUpdate)
-                }
-            }
-            batch.commit().await()
+            ).await()
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -546,23 +256,7 @@ class FriendRepository(
                 }
             }
 
-            // 3. Strip avatarBase64 from user_directory/{handle}
-            val normalizedHandle = handle?.trim()?.uppercase()
-            if (!normalizedHandle.isNullOrBlank() && normalizedHandle.matches(ANY_HANDLE_REGEX)) {
-                val dirRef = db.collection("user_directory").document(normalizedHandle)
-                val dirSnap = runCatching { dirRef.get().await() }.getOrNull()
-                if (dirSnap != null && dirSnap.exists() && dirSnap.getString("uid") == uid && dirSnap.contains("avatarBase64")) {
-                    runCatching {
-                        dirRef.update(
-                            mapOf(
-                                "avatarBase64" to FieldValue.delete(),
-                                "updatedAt" to FieldValue.serverTimestamp()
-                            )
-                        ).await()
-                        purgedItems++
-                    }
-                }
-            }
+            // 3. user_directory is server-managed; onUserProfileWritten strips any legacy fields automatically.
 
             // 4. Strip avatarBase64 from user_presence/{uid}
             val presRef = db.collection("user_presence").document(uid)
@@ -826,72 +520,13 @@ class FriendRepository(
     }
 
     suspend fun lookupUserByHandle(rawHandle: String): Result<UserDirectoryEntry?> {
-        val trimmed = rawHandle.trim().uppercase()
-        val normalized = if (trimmed.matches(PREFIXED_EIGHT_DIGITS_REGEX)) {
-            trimmed.removePrefix("ID-")
-        } else {
-            trimmed
-        }
-        if (!normalized.matches(ANY_HANDLE_REGEX)) {
-            return Result.failure(IllegalArgumentException("Enter a valid 8-digit ID like 12345678."))
-        }
         return try {
             requireUserId()
-            val primarySnap = db.collection("user_directory").document(normalized).get().await()
-            if (primarySnap.exists()) {
-                return Result.success(
-                    primarySnap.toObject(
-                        UserDirectoryEntry::class.java,
-                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
-                    )
-                )
-            }
-            // Fallback for peers who haven't opened the app yet to finish ID- prefix removal
-            if (normalized.matches(HANDLE_REGEX)) {
-                val legacyPrefixed = "ID-$normalized"
-                val fallbackSnap = runCatching {
-                    db.collection("user_directory").document(legacyPrefixed).get().await()
-                }.getOrNull()
-                if (fallbackSnap != null && fallbackSnap.exists()) {
-                    return Result.success(
-                        fallbackSnap.toObject(
-                            UserDirectoryEntry::class.java,
-                            DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
-                        )
-                    )
-                }
-                if (normalized == RESERVED_NEW_HANDLE) {
-                    val reservedOld = runCatching {
-                        db.collection("user_directory").document(RESERVED_LEGACY_HANDLE).get().await()
-                    }.getOrNull()
-                    if (reservedOld != null && reservedOld.exists()) {
-                        return Result.success(
-                            reservedOld.toObject(
-                                UserDirectoryEntry::class.java,
-                                DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
-                            )
-                        )
-                    }
-                }
-            } else if (normalized in RESERVED_LEGACY_HANDLES) {
-                // Reverse fallback: searching legacy ID-E6DP7X after owner upgraded to 00000000
-                val upgradedReserved = runCatching {
-                    db.collection("user_directory").document(RESERVED_NEW_HANDLE).get().await()
-                }.getOrNull()
-                if (upgradedReserved != null && upgradedReserved.exists()) {
-                    return Result.success(
-                        upgradedReserved.toObject(
-                            UserDirectoryEntry::class.java,
-                            DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
-                        )
-                    )
-                }
-            }
-            Result.success(null)
+            identityCoordinator.lookupUserByHandle(rawHandle)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.GET, "user_directory/$normalized")
+            handleFirestoreError(e, OperationType.GET, "user_directory/${rawHandle.trim()}")
             Result.failure(e)
         }
     }
@@ -1191,11 +826,8 @@ class FriendRepository(
                 }
             }
 
-            // Delete presence, directory handle, and user profile doc
+            // Delete presence and user profile doc; server-side onUserProfileWritten removes user_directory & aliases
             runCatching { db.collection("user_presence").document(uid).delete().await() }
-            if (!handle.isNullOrBlank() && handle.matches(ANY_HANDLE_REGEX)) {
-                runCatching { db.collection("user_directory").document(handle).delete().await() }
-            }
             userDoc.delete().await()
             Result.success(Unit)
         } catch (e: CancellationException) {
@@ -2685,52 +2317,8 @@ class FriendRepository(
         }
     }
 
-    private suspend fun allocateUniqueEightDigitHandle(
-        uid: String,
-        preferredHandle: String? = null
-    ): String? {
-        if (!preferredHandle.isNullOrBlank() && preferredHandle.matches(HANDLE_REGEX)) {
-            val prefSnap = runCatching {
-                db.collection("user_directory").document(preferredHandle).get().await()
-            }.getOrNull()
-            if (prefSnap != null && (!prefSnap.exists() || prefSnap.getString("uid") == uid)) {
-                return preferredHandle
-            }
-        }
-        repeat(10) {
-            val candidate = generateRandomHandle()
-            val dirSnap = runCatching {
-                db.collection("user_directory").document(candidate).get().await()
-            }.getOrNull()
-            if (dirSnap != null && !dirSnap.exists()) {
-                return candidate
-            }
-        }
-        return null
-    }
-
-    /**
-     * Generates a random pure 8-digit numeric ID (`XXXXXXXX`) that NEVER starts with '0'
-     * (first digit 1..9, remaining 7 digits 0..9). Reserved `00000000` is only assigned
-     * during migration of legacy handle `ID-E6DP7X` / `ID-00000000`.
-     */
-    private fun generateRandomHandle(): String {
-        val sb = StringBuilder(8)
-        sb.append(1 + secureRandom.nextInt(9)) // First digit: 1..9 (never starts with 0)
-        repeat(7) {
-            sb.append(secureRandom.nextInt(10)) // Remaining digits: 0..9 (0 allowed in between)
-        }
-        return sb.toString()
-    }
-
     companion object {
         const val DELETED_FOR_EVERYONE_SENTINEL = "DELETED_FOR_EVERYONE"
-        const val RESERVED_LEGACY_HANDLE = "ID-E6DP7X"
-        const val RESERVED_NEW_HANDLE = "00000000"
-        private val RESERVED_LEGACY_HANDLES = setOf("ID-E6DP7X", "ID-00000000")
-        private val HANDLE_REGEX = Regex("^[0-9]{8}$")
-        private val PREFIXED_EIGHT_DIGITS_REGEX = Regex("^ID-[0-9]{8}$")
-        private val LEGACY_HANDLE_REGEX = Regex("^(ID-[0-9]{8}|ID-[A-Z0-9]{6})$")
-        private val ANY_HANDLE_REGEX = Regex("^([0-9]{8}|ID-[0-9]{8}|ID-[A-Z0-9]{6})$")
+        private val ANY_HANDLE_REGEX = AccountIdentityValidator.ANY_HANDLE_REGEX
     }
 }

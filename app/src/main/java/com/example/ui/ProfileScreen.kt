@@ -168,6 +168,9 @@ fun ProfileScreen(
     isActivePage: Boolean = true,
     openAppUpdatesTrigger: Boolean = false,
     onConsumedOpenAppUpdates: () -> Unit = {},
+    openAccountProfileTrigger: Boolean = false,
+    onConsumedOpenAccountProfile: () -> Unit = {},
+    onExitAccountProfileOverride: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -178,6 +181,12 @@ fun ProfileScreen(
         if (openAppUpdatesTrigger) {
             activeSubPage = SettingsSubPage.APP_UPDATES
             onConsumedOpenAppUpdates()
+        }
+    }
+    LaunchedEffect(openAccountProfileTrigger) {
+        if (openAccountProfileTrigger) {
+            activeSubPage = SettingsSubPage.ACCOUNT_PROFILE
+            onConsumedOpenAccountProfile()
         }
     }
     var notifPrefs by remember { mutableStateOf(NotificationSettingsStore.load(context)) }
@@ -193,10 +202,18 @@ fun ProfileScreen(
 
     val resolvedDisplayName = userDisplayName?.takeIf { it.isNotBlank() } ?: "MediaChat User"
 
+    val exitAccountProfile: () -> Unit = {
+        activeSubPage = SettingsSubPage.MENU
+        onExitAccountProfileOverride?.invoke()
+    }
+
     BackHandler(enabled = isActivePage && activeSubPage != SettingsSubPage.MENU) {
-        activeSubPage = when (activeSubPage) {
-            SettingsSubPage.BLOCKED_USERS, SettingsSubPage.PRIVACY_POLICY -> SettingsSubPage.PRIVACY_SECURITY
-            else -> SettingsSubPage.MENU
+        when (activeSubPage) {
+            SettingsSubPage.ACCOUNT_PROFILE -> exitAccountProfile()
+            SettingsSubPage.BLOCKED_USERS, SettingsSubPage.PRIVACY_POLICY -> {
+                activeSubPage = SettingsSubPage.PRIVACY_SECURITY
+            }
+            else -> activeSubPage = SettingsSubPage.MENU
         }
     }
 
@@ -273,7 +290,7 @@ fun ProfileScreen(
                     avatarBase64 = avatarBase64,
                     isUpdatingAvatar = isUpdatingAvatar,
                     selectedAccent = selectedAccent,
-                    onBack = { activeSubPage = SettingsSubPage.MENU },
+                    onBack = exitAccountProfile,
                     onViewAvatar = { showFullscreenAvatar = true },
                     onEditNameClick = { showEditNameDialog = true },
                     onCopyId = { handle ->
@@ -1574,8 +1591,15 @@ private fun SettingsAccountProfilePage(
             verticalArrangement = Arrangement.spacedBy(16.dp),
             modifier = Modifier.fillMaxSize()
         ) {
-            // 1. Upgraded Profile Identity Hero Card
+            // Single Unified Account & Profile Card (Avatar, Name, Unique Profile ID, Linked Account, Logout, Delete Account)
             item(key = "profile_avatar_hero") {
+                val innerTileColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.85f)
+                val innerTileBorder = BorderStroke(
+                    1.dp,
+                    MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.8f)
+                )
+                val innerTileShape = RoundedCornerShape(16.dp)
+
                 Surface(
                     shape = RoundedCornerShape(28.dp),
                     color = Color.Transparent,
@@ -1592,10 +1616,11 @@ private fun SettingsAccountProfilePage(
                                 )
                             )
                         )
+                        .testTag("my_profile_single_container")
                 ) {
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(horizontal = 20.dp, vertical = 24.dp)
@@ -1690,9 +1715,9 @@ private fun SettingsAccountProfilePage(
 
                         if (!uniqueHandle.isNullOrBlank()) {
                             Surface(
-                                shape = RoundedCornerShape(16.dp),
-                                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.85f),
-                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.8f)),
+                                shape = innerTileShape,
+                                color = innerTileColor,
+                                border = innerTileBorder,
                                 modifier = Modifier.fillMaxWidth()
                             ) {
                                 Row(
@@ -1757,111 +1782,110 @@ private fun SettingsAccountProfilePage(
                                 }
                             }
                         }
-                    }
-                }
-            }
 
-            // 2. Upgraded Account & Security Controls Card
-            item(key = "unified_profile_info_container") {
-                Surface(
-                    shape = RoundedCornerShape(24.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainerLow,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.8f)),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("my_profile_single_container")
-                ) {
-                    Column(
-                        verticalArrangement = Arrangement.spacedBy(14.dp),
-                        modifier = Modifier.padding(18.dp)
-                    ) {
-                        Text(
-                            text = "Linked Account",
-                            style = MaterialTheme.typography.labelLarge,
-                            fontWeight = FontWeight.SemiBold,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-
-                        // Google Account Email + Change Account button
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        // Google Account + Change Account (same surface style as Unique Profile ID)
+                        Surface(
+                            shape = innerTileShape,
+                            color = innerTileColor,
+                            border = innerTileBorder,
                             modifier = Modifier.fillMaxWidth()
                         ) {
-                            Box(
-                                contentAlignment = Alignment.Center,
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
                                 modifier = Modifier
-                                    .size(44.dp)
-                                    .clip(RoundedCornerShape(14.dp))
-                                    .background(primaryContainer)
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 14.dp, vertical = 10.dp)
                             ) {
-                                Icon(
-                                    imageVector = Icons.Filled.Email,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                                    modifier = Modifier.size(21.dp)
-                                )
+                                Box(
+                                    contentAlignment = Alignment.Center,
+                                    modifier = Modifier
+                                        .size(40.dp)
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .background(primaryContainer)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Email,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "Google Account",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    Text(
+                                        text = userEmail?.takeIf { it.isNotBlank() } ?: "Signed in with Google",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.testTag("profile_account_email")
+                                    )
+                                }
+                                FilledTonalButton(
+                                    onClick = onChangeAccount,
+                                    shape = RoundedCornerShape(12.dp),
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                                    modifier = Modifier
+                                        .height(40.dp)
+                                        .testTag("settings_change_mail_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.SwitchAccount,
+                                        contentDescription = "Change Google Account",
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        text = "Change",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        maxLines = 1
+                                    )
+                                }
                             }
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = "Google Account",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                                Text(
-                                    text = userEmail?.takeIf { it.isNotBlank() } ?: "Signed in with Google",
-                                    style = MaterialTheme.typography.titleSmall,
-                                    fontWeight = FontWeight.SemiBold,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.testTag("profile_account_email")
-                                )
-                            }
-                            FilledTonalButton(
-                                onClick = onChangeAccount,
-                                shape = RoundedCornerShape(12.dp),
-                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-                                modifier = Modifier
-                                    .height(42.dp)
-                                    .testTag("settings_change_mail_button")
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Filled.SwitchAccount,
-                                    contentDescription = "Change Google Account",
-                                    modifier = Modifier.size(16.dp)
-                                )
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text(
-                                    text = "Change",
-                                    style = MaterialTheme.typography.labelLarge,
-                                    maxLines = 1
+                        }
+
+                        // Logout (same surface style as Unique Profile ID)
+                        Surface(
+                            shape = innerTileShape,
+                            color = innerTileColor,
+                            border = innerTileBorder,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Box(modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp)) {
+                                SettingsNavRow(
+                                    icon = Icons.AutoMirrored.Filled.Logout,
+                                    title = "Logout",
+                                    subtitle = userEmail?.takeIf { it.isNotBlank() } ?: "Sign out of MediaChat on this device",
+                                    tint = MaterialTheme.colorScheme.tertiary,
+                                    testTag = "profile_sign_out_button",
+                                    onClick = onRequestLogout
                                 )
                             }
                         }
 
-                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f))
-
-                        // Logout
-                        SettingsNavRow(
-                            icon = Icons.AutoMirrored.Filled.Logout,
-                            title = "Logout",
-                            subtitle = userEmail?.takeIf { it.isNotBlank() } ?: "Sign out of MediaChat on this device",
-                            tint = MaterialTheme.colorScheme.tertiary,
-                            testTag = "profile_sign_out_button",
-                            onClick = onRequestLogout
-                        )
-
-                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f))
-
-                        // Delete Account
-                        SettingsNavRow(
-                            icon = Icons.Filled.DeleteForever,
-                            title = "Delete Account",
-                            subtitle = "Sign in within 7 days to cancel",
-                            tint = MaterialTheme.colorScheme.error,
-                            testTag = "settings_menu_delete_account",
-                            onClick = onRequestDeleteAccount
-                        )
+                        // Delete Account (same surface style as Unique Profile ID)
+                        Surface(
+                            shape = innerTileShape,
+                            color = innerTileColor,
+                            border = innerTileBorder,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Box(modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp)) {
+                                SettingsNavRow(
+                                    icon = Icons.Filled.DeleteForever,
+                                    title = "Delete Account",
+                                    subtitle = "Sign in within 7 days to cancel",
+                                    tint = MaterialTheme.colorScheme.error,
+                                    testTag = "settings_menu_delete_account",
+                                    onClick = onRequestDeleteAccount
+                                )
+                            }
+                        }
                     }
                 }
             }

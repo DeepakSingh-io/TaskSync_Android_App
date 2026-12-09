@@ -513,37 +513,18 @@ service cloud.firestore {
              data.updatedAt <= request.time;
     }
 
-    // --- PII-FREE EXACT-ID USER DIRECTORY (NO LIST / SCRAPING) ---
+    // --- PII-FREE EXACT-ID USER DIRECTORY (SERVER-MANAGED; EXACT GET ONLY, NO LIST / SCRAPING) ---
     match /user_directory/{handle} {
       allow get: if isSignedIn() && isValidAnyHandle(handle);
       allow list: if false;
+      allow create, update, delete: if false;
+    }
 
-      allow create: if isSignedIn() &&
-                       isValidNewHandle(handle) &&
-                       incoming().keys().hasAll(['uid', 'handle', 'displayName', 'createdAt', 'updatedAt']) &&
-                       incoming().keys().hasOnly(['uid', 'handle', 'displayName', 'chatPublicKey', 'createdAt', 'updatedAt']) &&
-                       isValidDirectoryEntry(incoming(), handle) &&
-                       (
-                         handle != '00000000' ||
-                         (
-                           exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
-                           get(/databases/$(database)/documents/users/$(request.auth.uid)).data.handle in ['ID-E6DP7X', 'ID-00000000', '00000000']
-                         )
-                       );
-
-      allow update: if isSignedIn() &&
-                       isValidAnyHandle(handle) &&
-                       existing().uid == request.auth.uid &&
-                       incoming().keys().hasOnly(['uid', 'handle', 'displayName', 'chatPublicKey', 'createdAt', 'updatedAt']) &&
-                       isValidDirectoryEntry(incoming(), handle) &&
-                       incoming().uid == existing().uid &&
-                       incoming().handle == existing().handle &&
-                       incoming().createdAt == existing().createdAt &&
-                       incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'chatPublicKey', 'avatarBase64', 'updatedAt']);
-
-      allow delete: if isSignedIn() &&
-                       isValidAnyHandle(handle) &&
-                       existing().uid == request.auth.uid;
+    // --- GENERIC TEMPORARY ACCOUNT ID COMPATIBILITY ALIASES (SERVER-MANAGED; EXACT GET ONLY) ---
+    match /account_id_aliases/{aliasId} {
+      allow get: if isSignedIn() && isValidAnyHandle(aliasId);
+      allow list: if false;
+      allow create, update, delete: if false;
     }
 
     // --- REAL-TIME USER PRESENCE (SCOPED TO VIEWER UIDS; NO AVATARS ON SERVER) ---
@@ -1055,17 +1036,8 @@ service cloud.firestore {
       allow get: if isOwner(userId) && isValidId(userId);
       allow list: if false;
 
-      allow create: if isOwner(userId) &&
-                       isValidId(userId) &&
-                       incoming().keys().hasAll(['userId', 'handle', 'displayName', 'createdAt', 'updatedAt']) &&
-                       incoming().keys().hasOnly([
-                         'userId', 'handle', 'displayName', 'chatPublicKey',
-                         'showOnlineStatus', 'deletionScheduledAtMillis', 'createdAt', 'updatedAt'
-                       ]) &&
-                       isValidUserProfile(incoming()) &&
-                       isValidNewHandle(incoming().handle) &&
-                       existsAfter(/databases/$(database)/documents/user_directory/$(incoming().handle)) &&
-                       getAfter(/databases/$(database)/documents/user_directory/$(incoming().handle)).data.uid == request.auth.uid;
+      // Account registration & ID allocation are performed exclusively by server-side allocateAccountId
+      allow create: if false;
 
       allow update: if isOwner(userId) &&
                        isValidId(userId) &&
@@ -1075,35 +1047,13 @@ service cloud.firestore {
                        ]) &&
                        isValidUserProfile(incoming()) &&
                        incoming().userId == existing().userId &&
+                       incoming().handle == existing().handle &&
                        incoming().createdAt == existing().createdAt &&
-                       (
-                         (
-                           incoming().handle == existing().handle &&
-                           incoming().diff(existing()).affectedKeys().hasOnly([
-                             'displayName', 'chatPublicKey', 'avatarBase64',
-                             'showOnlineStatus', 'themeAccent',
-                             'deletionScheduledAtMillis', 'updatedAt'
-                           ])
-                         ) ||
-                         (
-                           isValidNewHandle(incoming().handle) &&
-                           (
-                             !('handle' in existing()) ||
-                             !isValidNewHandle(existing().handle) ||
-                             (
-                               exists(/databases/$(database)/documents/user_directory/$(existing().handle)) &&
-                               get(/databases/$(database)/documents/user_directory/$(existing().handle)).data.uid != request.auth.uid
-                             )
-                           ) &&
-                           existsAfter(/databases/$(database)/documents/user_directory/$(incoming().handle)) &&
-                           getAfter(/databases/$(database)/documents/user_directory/$(incoming().handle)).data.uid == request.auth.uid &&
-                           incoming().diff(existing()).affectedKeys().hasOnly([
-                             'handle', 'displayName', 'chatPublicKey', 'avatarBase64',
-                             'showOnlineStatus', 'themeAccent',
-                             'deletionScheduledAtMillis', 'updatedAt'
-                           ])
-                         )
-                       );
+                       incoming().diff(existing()).affectedKeys().hasOnly([
+                         'displayName', 'chatPublicKey', 'avatarBase64',
+                         'showOnlineStatus', 'themeAccent',
+                         'deletionScheduledAtMillis', 'updatedAt'
+                       ]);
 
       allow delete: if isOwner(userId) && isValidId(userId);
 

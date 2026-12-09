@@ -83,6 +83,7 @@ import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.UploadFile
 import androidx.compose.material.icons.filled.VerifiedUser
 import androidx.compose.material.icons.filled.Videocam
+import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.Wifi
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -1132,21 +1133,6 @@ internal fun SettingsAccessibilityPage(
                         onFeedback(if (it) "High contrast mode enabled" else "Standard contrast restored")
                     }
                 )
-
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-
-                FilledTonalButton(
-                    onClick = { AppSettingsStore.openSystemAccessibilitySettings(context) },
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(46.dp)
-                        .testTag("a11y_open_android_settings")
-                ) {
-                    Icon(Icons.Filled.AccessibilityNew, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text("Open Android Accessibility Settings")
-                }
             }
         }
 
@@ -1311,10 +1297,10 @@ internal fun SettingsDataNetworksPage(
             SettingsSubPageHeader(title = "Data & Networks", onBack = onBack)
         }
 
-        // Data Saver & Wi-Fi / Mobile Preferences
+        // Data Saver
         item(key = "data_saver_card") {
             SettingsSectionCard(
-                title = "Data Saver & Network Preference",
+                title = "Data Saver",
                 subtitle = "Control bandwidth usage on metered mobile connections"
             ) {
                 SettingsToggleItem(
@@ -1336,75 +1322,15 @@ internal fun SettingsDataNetworksPage(
                         }
                     }
                 )
-
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-
-                Text(
-                    text = "Wi-Fi / Mobile Data Sync",
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.Medium
-                )
-                SyncNetworkPreference.entries.forEach { pref ->
-                    val selected = appSettings.syncNetworkPreference == pref
-                    Surface(
-                        onClick = { onUpdateSettings { it.copy(syncNetworkPreference = pref) } },
-                        shape = RoundedCornerShape(12.dp),
-                        color = if (selected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
-                        else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
-                        border = BorderStroke(
-                            if (selected) 1.5.dp else 1.dp,
-                            if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant
-                        ),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("net_sync_pref_${pref.name.lowercase()}")
-                    ) {
-                        Row(modifier = Modifier.padding(12.dp)) {
-                            Text(pref.label, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-                        }
-                    }
-                }
             }
         }
 
-        // Media Auto-Download & Background Data
+        // Background Data
         item(key = "auto_download_card") {
             SettingsSectionCard(
-                title = "Media Auto-Download & Background Data",
-                subtitle = "Choose when chat photos, audio, and videos download automatically"
+                title = "Background Data",
+                subtitle = "Control live background sync and system data usage"
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Icon(Icons.Filled.Wifi, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
-                    Text("When Connected on Wi-Fi", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Medium)
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
-                    MediaDownloadPolicy.entries.forEach { policy ->
-                        FilterChip(
-                            selected = appSettings.autoDownloadWifi == policy,
-                            onClick = { onUpdateSettings { it.copy(autoDownloadWifi = policy) } },
-                            label = { Text(policy.label) },
-                            modifier = Modifier.testTag("net_dl_wifi_${policy.name.lowercase()}")
-                        )
-                    }
-                }
-
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Icon(Icons.Filled.CellTower, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
-                    Text("When Using Mobile Data", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Medium)
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
-                    MediaDownloadPolicy.entries.forEach { policy ->
-                        FilterChip(
-                            selected = appSettings.autoDownloadMobile == policy,
-                            onClick = { onUpdateSettings { it.copy(autoDownloadMobile = policy) } },
-                            label = { Text(policy.label) },
-                            modifier = Modifier.testTag("net_dl_mobile_${policy.name.lowercase()}")
-                        )
-                    }
-                }
-
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-
                 SettingsToggleItem(
                     icon = Icons.Filled.Sync,
                     title = "Background Data Usage",
@@ -1575,13 +1501,6 @@ internal fun SettingsPrivacySecurityPage(
     val lifecycleOwner = LocalLifecycleOwner.current
     var showSelectContactsDialog by remember { mutableStateOf(false) }
     var permissionRefreshTick by remember { mutableIntStateOf(0) }
-    var vaultStorageBreakdown by remember(currentUserId) {
-        mutableStateOf(AppSettingsStore.computeStorageBreakdown(context, currentUserId))
-    }
-
-    LaunchedEffect(currentUserId, vaultState.items.size, vaultState.isUnlocked) {
-        vaultStorageBreakdown = AppSettingsStore.computeStorageBreakdown(context, currentUserId)
-    }
 
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
@@ -1645,7 +1564,6 @@ internal fun SettingsPrivacySecurityPage(
 
         // Private Vault + All Vault Settings directly below
         item(key = "private_vault_security_card") {
-            val totalVaultManagedBytes = vaultStorageBreakdown.totalManagedBytes.coerceAtLeast(1L)
             SettingsSectionCard(
                 title = "Private Vault",
                 subtitle = "Zero-knowledge AES-256-GCM encrypted local vault"
@@ -1784,49 +1702,6 @@ internal fun SettingsPrivacySecurityPage(
                         }
                     }
                 }
-
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-
-                // Vault Storage & Data Records
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Text(
-                        text = "Vault Storage & Data Records",
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.Medium
-                    )
-                    Surface(
-                        shape = RoundedCornerShape(8.dp),
-                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f)
-                    ) {
-                        Text(
-                            text = if (vaultState.isUnlocked) "${vaultState.items.size} files" else "Locked",
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.SemiBold,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
-                        )
-                    }
-                }
-
-                StorageMetricRow(
-                    label = "Encrypted Vault Storage",
-                    bytes = vaultStorageBreakdown.internalVaultBytes,
-                    fraction = (vaultStorageBreakdown.internalVaultBytes.toFloat() / totalVaultManagedBytes).coerceIn(0f, 1f)
-                )
-                StorageMetricRow(
-                    label = "App Cache Footprint",
-                    bytes = vaultStorageBreakdown.cacheBytes,
-                    fraction = (vaultStorageBreakdown.cacheBytes.toFloat() / totalVaultManagedBytes).coerceIn(0f, 1f)
-                )
-                StorageMetricRow(
-                    label = "Preview Buffers",
-                    bytes = vaultStorageBreakdown.tempPreviewBytes,
-                    fraction = (vaultStorageBreakdown.tempPreviewBytes.toFloat() / totalVaultManagedBytes).coerceIn(0f, 1f)
-                )
             }
         }
 
@@ -1889,35 +1764,98 @@ internal fun SettingsPrivacySecurityPage(
 
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 
-                Text(
-                    text = "Profile Visibility",
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.Medium
-                )
-                ProfileVisibility.entries.forEach { vis ->
-                    val selected = appSettings.profileVisibility == vis
-                    Surface(
-                        onClick = {
-                            onUpdateSettings { it.copy(profileVisibility = vis) }
-                            if (vis == ProfileVisibility.SELECTED_FRIENDS) {
-                                showSelectContactsDialog = true
-                            } else {
-                                onFeedback("Profile visibility: ${vis.label}")
-                            }
-                        },
-                        shape = RoundedCornerShape(12.dp),
-                        color = if (selected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
-                        else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
-                        border = BorderStroke(
-                            if (selected) 1.5.dp else 1.dp,
-                            if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant
-                        ),
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .size(34.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.14f))
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Visibility,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                        Text(
+                            text = "Profile Visibility",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                    Text(
+                        text = appSettings.profileVisibility.label,
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
+
+                // Compact single-row segmented pill selector
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .testTag("sec_profile_vis_${vis.name.lowercase()}")
+                            .padding(4.dp)
                     ) {
-                        Row(modifier = Modifier.padding(12.dp)) {
-                            Text(vis.label, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                        ProfileVisibility.entries.forEach { vis ->
+                            val selected = appSettings.profileVisibility == vis
+                            val shortLabel = when (vis) {
+                                ProfileVisibility.EVERYONE -> "Everyone"
+                                ProfileVisibility.MUTUAL_FRIENDS -> "Friends"
+                                ProfileVisibility.SELECTED_FRIENDS -> "Selected"
+                            }
+                            Surface(
+                                onClick = {
+                                    onUpdateSettings { it.copy(profileVisibility = vis) }
+                                    if (vis == ProfileVisibility.SELECTED_FRIENDS) {
+                                        showSelectContactsDialog = true
+                                    } else {
+                                        onFeedback("Profile visibility: ${vis.label}")
+                                    }
+                                },
+                                shape = RoundedCornerShape(10.dp),
+                                color = if (selected) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    Color.Transparent
+                                },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(40.dp)
+                                    .testTag("sec_profile_vis_${vis.name.lowercase()}")
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Text(
+                                        text = shortLabel,
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                        color = if (selected) {
+                                            MaterialTheme.colorScheme.onPrimary
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurfaceVariant
+                                        },
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -1926,19 +1864,49 @@ internal fun SettingsPrivacySecurityPage(
                     val selectedCount = appSettings.selectedProfileViewerUids.count { uid ->
                         friends.any { it.friendUid == uid }
                     }
-                    FilledTonalButton(
+                    Surface(
                         onClick = { showSelectContactsDialog = true },
                         shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
                         modifier = Modifier
                             .fillMaxWidth()
                             .testTag("sec_choose_selected_contacts_button")
                     ) {
-                        Icon(Icons.Filled.Group, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text(
-                            if (selectedCount > 0) "Selected Contacts ($selectedCount) — Edit"
-                            else "Choose Selected Contacts"
-                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 10.dp)
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Group,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Text(
+                                    text = if (selectedCount > 0) {
+                                        "$selectedCount selected contact${if (selectedCount == 1) "" else "s"}"
+                                    } else {
+                                        "Choose contacts"
+                                    },
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                            }
+                            Text(
+                                text = "Edit",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
                     }
                 }
             }
@@ -2078,18 +2046,6 @@ internal fun SettingsPrivacySecurityPage(
                             )
                         }
                     }
-                }
-                FilledTonalButton(
-                    onClick = { AppSettingsStore.openAppDetailsSettings(context) },
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(46.dp)
-                        .testTag("sec_open_app_permissions")
-                ) {
-                    Icon(Icons.Filled.Security, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text("Manage Permissions in Android Settings")
                 }
             }
         }

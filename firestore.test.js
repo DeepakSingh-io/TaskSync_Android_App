@@ -11,12 +11,11 @@ const PROJECT_ID = process.env.GCP_PROJECT || "demo-no-project";
 const ALICE_UID = "alice_123";
 const BOB_UID = "bob_456";
 const CHARLIE_UID = "charlie_789";
-const ALICE_HANDLE = "12345678";
+const ALICE_HANDLE = "00123456";
 const BOB_HANDLE = "87654321";
+const LEADING_ZERO_HANDLE = "00000000";
 const ALICE_LEGACY_HANDLE = "ID-A1B2C3";
 const BOB_LEGACY_HANDLE = "ID-87654321";
-const RESERVED_LEGACY_HANDLE = "ID-E6DP7X";
-const RESERVED_NEW_HANDLE = "00000000";
 
 const [emulatorHost, emulatorPortStr] = (
   process.env.FIRESTORE_EMULATOR_HOST || "127.0.0.1:8085"
@@ -198,12 +197,31 @@ test("Server-Persisted User Contacts (users/{uid}/friends): owner CRUD allowed, 
   await assertSucceeds(aliceDb.collection(`users/${ALICE_UID}/friends`).doc(BOB_UID).delete());
 });
 
-test("User Directory & Profile: 8-digit ID enforcement, avatarBase64/themeAccent denied, legacy field cleanup allowed, exact-ID lookup only", async () => {
+test("User Directory, Aliases & Profile: server-only allocation, immutable handle, leading-zero exact-ID lookup, no enumeration", async () => {
   const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
   const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
   const now = new Date(Date.now() - 2000);
 
-  // Creating directory with legacy ID-XXXXXX format MUST FAIL (new accounts require 8-digit numeric ID)
+  // 1. Clients CANNOT create user_directory, account_id_aliases, or users/{uid} directly (server-only via allocateAccountId)
+  await assertFails(
+    aliceDb.collection("user_directory").doc(ALICE_HANDLE).set({
+      uid: ALICE_UID,
+      handle: ALICE_HANDLE,
+      displayName: "Alice",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+  await assertFails(
+    aliceDb.collection("user_directory").doc(LEADING_ZERO_HANDLE).set({
+      uid: ALICE_UID,
+      handle: LEADING_ZERO_HANDLE,
+      displayName: "Alice",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
   await assertFails(
     aliceDb.collection("user_directory").doc(ALICE_LEGACY_HANDLE).set({
       uid: ALICE_UID,
@@ -213,77 +231,71 @@ test("User Directory & Profile: 8-digit ID enforcement, avatarBase64/themeAccent
       updatedAt: now,
     })
   );
-
-  // Creating directory or profile with avatarBase64 MUST FAIL
   await assertFails(
-    aliceDb.collection("user_directory").doc(ALICE_HANDLE).set({
+    aliceDb.collection("users").doc(ALICE_UID).set({
+      userId: ALICE_UID,
+      handle: ALICE_HANDLE,
+      displayName: "Alice",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+  await assertFails(
+    aliceDb.collection("account_id_aliases").doc(ALICE_LEGACY_HANDLE).set({
+      aliasId: ALICE_LEGACY_HANDLE,
       uid: ALICE_UID,
+      currentHandle: ALICE_HANDLE,
+      expiresAtMillis: Date.now() + 86400000,
+      createdAt: now,
+    })
+  );
+
+  // 2. Seed server-allocated profiles (including leading-zero IDs) & generic temporary alias via Admin/rules-bypass
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const db = ctx.firestore();
+    await db.collection("users").doc(ALICE_UID).set({
+      userId: ALICE_UID,
       handle: ALICE_HANDLE,
       displayName: "Alice",
       avatarBase64: "AQIDBA==",
+      themeAccent: "TEAL",
       createdAt: now,
       updatedAt: now,
-    })
-  );
-
-  // Atomic batch creating clean 8-digit user_directory + users profile succeeds
-  const aliceBatch = aliceDb.batch();
-  aliceBatch.set(aliceDb.collection("user_directory").doc(ALICE_HANDLE), {
-    uid: ALICE_UID,
-    handle: ALICE_HANDLE,
-    displayName: "Alice",
-    createdAt: now,
-    updatedAt: now,
-  });
-  aliceBatch.set(aliceDb.collection("users").doc(ALICE_UID), {
-    userId: ALICE_UID,
-    handle: ALICE_HANDLE,
-    displayName: "Alice",
-    createdAt: now,
-    updatedAt: now,
-  });
-  await assertSucceeds(aliceBatch.commit());
-
-  // Bob CANNOT hijack Alice's handle when creating his own profile (getAfter uid ownership check)
-  await assertFails(
-    bobDb.collection("users").doc(BOB_UID).set({
-      userId: BOB_UID,
+    });
+    await db.collection("user_directory").doc(ALICE_HANDLE).set({
+      uid: ALICE_UID,
       handle: ALICE_HANDLE,
+      displayName: "Alice",
+      createdAt: now,
+      updatedAt: now,
+    });
+    await db.collection("account_id_aliases").doc(ALICE_LEGACY_HANDLE).set({
+      aliasId: ALICE_LEGACY_HANDLE,
+      uid: ALICE_UID,
+      currentHandle: ALICE_HANDLE,
+      expiresAtMillis: Date.now() + 86400000,
+      createdAt: now,
+    });
+    await db.collection("account_id_aliases").doc(LEADING_ZERO_HANDLE).set({
+      aliasId: LEADING_ZERO_HANDLE,
+      uid: ALICE_UID,
+      currentHandle: ALICE_HANDLE,
+      expiresAtMillis: Date.now() + 86400000,
+      createdAt: now,
+    });
+    await db.collection("users").doc(BOB_UID).set({
+      userId: BOB_UID,
+      handle: BOB_HANDLE,
       displayName: "Bob",
       createdAt: now,
       updatedAt: now,
-    })
-  );
-
-  // Updating profile or directory to add avatarBase64 / themeAccent MUST FAIL
-  await assertFails(
-    aliceDb.collection("users").doc(ALICE_UID).update({
-      avatarBase64: "AQIDBA==",
-      updatedAt: new Date(Date.now() - 1000),
-    })
-  );
-  await assertFails(
-    aliceDb.collection("users").doc(ALICE_UID).update({
-      themeAccent: "CORAL",
-      updatedAt: new Date(Date.now() - 1000),
-    })
-  );
-  await assertFails(
-    aliceDb.collection("user_directory").doc(ALICE_HANDLE).update({
-      avatarBase64: "AQIDBA==",
-      updatedAt: new Date(Date.now() - 1000),
-    })
-  );
-
-  // Seed legacy avatarBase64 & themeAccent fields on server docs, then verify owner can strip them
-  await testEnv.withSecurityRulesDisabled(async (ctx) => {
-    const db = ctx.firestore();
-    await db.collection("users").doc(ALICE_UID).update({
-      avatarBase64: "AQIDBA==",
-      themeAccent: "TEAL",
     });
-    await db.collection("user_directory").doc(ALICE_HANDLE).update({
-      avatarBase64: "AQIDBA==",
+    await db.collection("user_directory").doc(BOB_HANDLE).set({
+      uid: BOB_UID,
+      handle: BOB_HANDLE,
+      displayName: "Bob",
+      createdAt: now,
+      updatedAt: now,
     });
     await db.collection("user_presence").doc(ALICE_UID).set({
       uid: ALICE_UID,
@@ -304,21 +316,63 @@ test("User Directory & Profile: 8-digit ID enforcement, avatarBase64/themeAccent
     });
   });
 
+  // 3. Clients CANNOT update or delete user_directory or account_id_aliases (even for their own UID)
+  await assertFails(
+    aliceDb.collection("user_directory").doc(ALICE_HANDLE).update({
+      displayName: "Alice Hacked",
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+  await assertFails(aliceDb.collection("user_directory").doc(ALICE_HANDLE).delete());
+  await assertFails(
+    aliceDb.collection("account_id_aliases").doc(ALICE_LEGACY_HANDLE).update({
+      currentHandle: BOB_HANDLE,
+    })
+  );
+  await assertFails(aliceDb.collection("account_id_aliases").doc(ALICE_LEGACY_HANDLE).delete());
+
+  // 4. Clients CANNOT modify their account handle or hijack another user's handle through profile updates
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).update({
+      handle: "99887766",
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).update({
+      handle: BOB_HANDLE,
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+  await assertFails(
+    bobDb.collection("users").doc(BOB_UID).update({
+      handle: ALICE_HANDLE,
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+
+  // 5. Updating profile to add forbidden avatarBase64 / themeAccent MUST FAIL
+  await assertFails(
+    bobDb.collection("users").doc(BOB_UID).update({
+      avatarBase64: "AQIDBA==",
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+  await assertFails(
+    bobDb.collection("users").doc(BOB_UID).update({
+      themeAccent: "CORAL",
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+
+  // 6. Owner CAN update mutable non-identity profile fields and strip legacy fields while keeping handle immutable
   const cleanTime = new Date(Date.now() - 500);
   await assertSucceeds(
     aliceDb.collection("users").doc(ALICE_UID).set({
       userId: ALICE_UID,
       handle: ALICE_HANDLE,
-      displayName: "Alice",
-      createdAt: now,
-      updatedAt: cleanTime,
-    })
-  );
-  await assertSucceeds(
-    aliceDb.collection("user_directory").doc(ALICE_HANDLE).set({
-      uid: ALICE_UID,
-      handle: ALICE_HANDLE,
-      displayName: "Alice",
+      displayName: "Alice Updated",
+      showOnlineStatus: true,
       createdAt: now,
       updatedAt: cleanTime,
     })
@@ -344,155 +398,54 @@ test("User Directory & Profile: 8-digit ID enforcement, avatarBase64/themeAccent
     })
   );
 
-  // Bob can exact-lookup Alice by ID, but CANNOT list user_directory or read Alice's private user doc
+  // 7. Authenticated exact-ID lookup succeeds for current leading-zero IDs AND generic aliases; list/enumeration DENIED
   await assertSucceeds(bobDb.collection("user_directory").doc(ALICE_HANDLE).get());
+  await assertSucceeds(bobDb.collection("account_id_aliases").doc(ALICE_LEGACY_HANDLE).get());
+  await assertSucceeds(bobDb.collection("account_id_aliases").doc(LEADING_ZERO_HANDLE).get());
   await assertFails(bobDb.collection("user_directory").get());
+  await assertFails(bobDb.collection("account_id_aliases").get());
   await assertFails(bobDb.collection("users").doc(ALICE_UID).get());
+  await assertFails(bobDb.collection("users").get());
+  await assertFails(unauthDb.collection("user_directory").doc(ALICE_HANDLE).get());
+  await assertFails(unauthDb.collection("account_id_aliases").doc(ALICE_LEGACY_HANDLE).get());
 });
 
-test("ID Upgradation, Reserved 00000000 Guard, Legacy Field Cleanup During Upgrade, and Conflict Recovery", async () => {
-  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
-  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+test("Legacy Unmigrated Account Security: clients still cannot self-mutate handle even from legacy ID-XXXXXX", async () => {
   const charlieDb = testEnv.authenticatedContext(CHARLIE_UID).firestore();
   const now = new Date(Date.now() - 3000);
-  const upgradeTime = new Date(Date.now() - 1000);
 
-  // 1. Random user (Bob) CANNOT claim reserved handle 00000000
-  await assertFails(
-    bobDb.collection("user_directory").doc(RESERVED_NEW_HANDLE).set({
-      uid: BOB_UID,
-      handle: RESERVED_NEW_HANDLE,
-      displayName: "Bob",
-      createdAt: now,
-      updatedAt: now,
-    })
-  );
-
-  // 2. Legacy account with reserved ID-E6DP7X + legacy avatarBase64/themeAccent CAN atomically upgrade to 00000000
-  await testEnv.withSecurityRulesDisabled(async (ctx) => {
-    const db = ctx.firestore();
-    await db.collection("users").doc(ALICE_UID).set({
-      userId: ALICE_UID,
-      handle: RESERVED_LEGACY_HANDLE,
-      displayName: "Alice Reserved",
-      avatarBase64: "AQIDBA==",
-      themeAccent: "TEAL",
-      createdAt: now,
-      updatedAt: now,
-    });
-    await db.collection("user_directory").doc(RESERVED_LEGACY_HANDLE).set({
-      uid: ALICE_UID,
-      handle: RESERVED_LEGACY_HANDLE,
-      displayName: "Alice Reserved",
-      avatarBase64: "AQIDBA==",
-      createdAt: now,
-      updatedAt: now,
-    });
-  });
-
-  const reservedUpgradeBatch = aliceDb.batch();
-  reservedUpgradeBatch.set(aliceDb.collection("user_directory").doc(RESERVED_NEW_HANDLE), {
-    uid: ALICE_UID,
-    handle: RESERVED_NEW_HANDLE,
-    displayName: "Alice Reserved",
-    createdAt: upgradeTime,
-    updatedAt: upgradeTime,
-  });
-  reservedUpgradeBatch.set(aliceDb.collection("users").doc(ALICE_UID), {
-    userId: ALICE_UID,
-    handle: RESERVED_NEW_HANDLE,
-    displayName: "Alice Reserved",
-    createdAt: now,
-    updatedAt: upgradeTime,
-  });
-  reservedUpgradeBatch.delete(aliceDb.collection("user_directory").doc(RESERVED_LEGACY_HANDLE));
-  await assertSucceeds(reservedUpgradeBatch.commit());
-
-  // 3. Unconflicted 8-digit account CANNOT arbitrarily rotate to a different handle
-  const illegalRotateBatch = aliceDb.batch();
-  illegalRotateBatch.set(aliceDb.collection("user_directory").doc("99887766"), {
-    uid: ALICE_UID,
-    handle: "99887766",
-    displayName: "Alice Reserved",
-    createdAt: upgradeTime,
-    updatedAt: upgradeTime,
-  });
-  illegalRotateBatch.update(aliceDb.collection("users").doc(ALICE_UID), {
-    handle: "99887766",
-    updatedAt: new Date(Date.now() - 500),
-  });
-  await assertFails(illegalRotateBatch.commit());
-
-  // 4. Legacy ID-87654321 account upgrades to 87654321; cannot point users/{uid} to Alice's 00000000
-  await testEnv.withSecurityRulesDisabled(async (ctx) => {
-    const db = ctx.firestore();
-    await db.collection("users").doc(BOB_UID).set({
-      userId: BOB_UID,
-      handle: BOB_LEGACY_HANDLE,
-      displayName: "Bob",
-      createdAt: now,
-      updatedAt: now,
-    });
-    await db.collection("user_directory").doc(BOB_LEGACY_HANDLE).set({
-      uid: BOB_UID,
-      handle: BOB_LEGACY_HANDLE,
-      displayName: "Bob",
-      createdAt: now,
-      updatedAt: now,
-    });
-  });
-
-  // Hijack attempt: Bob tries to upgrade his handle to Alice's 00000000 -> MUST FAIL
-  await assertFails(
-    bobDb.collection("users").doc(BOB_UID).update({
-      handle: RESERVED_NEW_HANDLE,
-      updatedAt: upgradeTime,
-    })
-  );
-
-  // Legitimate upgrade for Bob: ID-87654321 -> 87654321 succeeds
-  const bobUpgradeBatch = bobDb.batch();
-  bobUpgradeBatch.set(bobDb.collection("user_directory").doc(BOB_HANDLE), {
-    uid: BOB_UID,
-    handle: BOB_HANDLE,
-    displayName: "Bob",
-    createdAt: upgradeTime,
-    updatedAt: upgradeTime,
-  });
-  bobUpgradeBatch.update(bobDb.collection("users").doc(BOB_UID), {
-    handle: BOB_HANDLE,
-    updatedAt: upgradeTime,
-  });
-  bobUpgradeBatch.delete(bobDb.collection("user_directory").doc(BOB_LEGACY_HANDLE));
-  await assertSucceeds(bobUpgradeBatch.commit());
-
-  // 5. Self-healing ID conflict recovery: Charlie's profile points to BOB_HANDLE (owned by Bob in user_directory)
-  // Charlie MUST be allowed to atomically recover by allocating a new owned 8-digit handle (without deleting Bob's entry)
   await testEnv.withSecurityRulesDisabled(async (ctx) => {
     const db = ctx.firestore();
     await db.collection("users").doc(CHARLIE_UID).set({
       userId: CHARLIE_UID,
-      handle: BOB_HANDLE,
-      displayName: "Charlie",
+      handle: BOB_LEGACY_HANDLE,
+      displayName: "Charlie Legacy",
+      createdAt: now,
+      updatedAt: now,
+    });
+    await db.collection("user_directory").doc(BOB_LEGACY_HANDLE).set({
+      uid: CHARLIE_UID,
+      handle: BOB_LEGACY_HANDLE,
+      displayName: "Charlie Legacy",
       createdAt: now,
       updatedAt: now,
     });
   });
 
-  const charlieRecoveryHandle = "55443322";
-  const recoveryBatch = charlieDb.batch();
-  recoveryBatch.set(charlieDb.collection("user_directory").doc(charlieRecoveryHandle), {
-    uid: CHARLIE_UID,
-    handle: charlieRecoveryHandle,
-    displayName: "Charlie",
-    createdAt: upgradeTime,
-    updatedAt: upgradeTime,
-  });
-  recoveryBatch.update(charlieDb.collection("users").doc(CHARLIE_UID), {
-    handle: charlieRecoveryHandle,
-    updatedAt: upgradeTime,
-  });
-  await assertSucceeds(recoveryBatch.commit());
+  // Charlie cannot arbitrarily mutate handle from client; server-side allocateAccountId / Admin migration must do it
+  await assertFails(
+    charlieDb.collection("users").doc(CHARLIE_UID).update({
+      handle: "55443322",
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+  // Charlie can still update displayName without changing handle
+  await assertSucceeds(
+    charlieDb.collection("users").doc(CHARLIE_UID).update({
+      displayName: "Charlie Renamed",
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
 });
 
 test("Friend Requests: creation, acceptance, terminal state lock, and resend after ID upgradation", async () => {
@@ -1388,22 +1341,24 @@ test("Account Deletion (7-day grace period): schedule, cancel on re-login, and o
   const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
   const now = new Date(Date.now() - 2000);
 
-  const batch = aliceDb.batch();
-  batch.set(aliceDb.collection("user_directory").doc(ALICE_HANDLE), {
-    uid: ALICE_UID,
-    handle: ALICE_HANDLE,
-    displayName: "Alice",
-    createdAt: now,
-    updatedAt: now,
+  // Seed server-allocated user profile & directory record (simulating allocateAccountId)
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const db = ctx.firestore();
+    await db.collection("user_directory").doc(ALICE_HANDLE).set({
+      uid: ALICE_UID,
+      handle: ALICE_HANDLE,
+      displayName: "Alice",
+      createdAt: now,
+      updatedAt: now,
+    });
+    await db.collection("users").doc(ALICE_UID).set({
+      userId: ALICE_UID,
+      handle: ALICE_HANDLE,
+      displayName: "Alice",
+      createdAt: now,
+      updatedAt: now,
+    });
   });
-  batch.set(aliceDb.collection("users").doc(ALICE_UID), {
-    userId: ALICE_UID,
-    handle: ALICE_HANDLE,
-    displayName: "Alice",
-    createdAt: now,
-    updatedAt: now,
-  });
-  await assertSucceeds(batch.commit());
 
   // Alice schedules deletion 7 days from now
   const sevenDaysMs = Date.now() + 7 * 24 * 60 * 60 * 1000;
@@ -1432,8 +1387,8 @@ test("Account Deletion (7-day grace period): schedule, cancel on re-login, and o
   await assertFails(bobDb.collection("users").doc(ALICE_UID).delete());
   await assertFails(bobDb.collection("user_directory").doc(ALICE_HANDLE).delete());
 
-  // Owner can permanently delete their profile and directory entry
-  await assertSucceeds(aliceDb.collection("user_directory").doc(ALICE_HANDLE).delete());
+  // Clients cannot delete user_directory directly; owner deletes users/{uid} and server trigger removes user_directory
+  await assertFails(aliceDb.collection("user_directory").doc(ALICE_HANDLE).delete());
   await assertSucceeds(aliceDb.collection("users").doc(ALICE_UID).delete());
 });
 

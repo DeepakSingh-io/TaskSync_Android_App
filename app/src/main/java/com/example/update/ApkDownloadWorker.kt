@@ -305,22 +305,28 @@ class AutoUpdateCheckWorker(
             context = applicationContext,
             isManual = false
         )
-        when (result) {
-            is UpdateCheckResult.OptionalUpdateAvailable -> {
-                UpdateNotificationHelper.showUpdateAvailableNotification(
-                    context = applicationContext,
-                    versionName = result.manifest.versionName,
-                    isMandatory = false
-                )
+        val currentPhase = AppUpdateManager.state.value.phase
+        val autoHandled = currentPhase is UpdatePhase.Downloading ||
+            currentPhase is UpdatePhase.Verifying ||
+            currentPhase is UpdatePhase.Installing
+        if (!autoHandled) {
+            when (result) {
+                is UpdateCheckResult.OptionalUpdateAvailable -> {
+                    UpdateNotificationHelper.showUpdateAvailableNotification(
+                        context = applicationContext,
+                        versionName = result.manifest.versionName,
+                        isMandatory = false
+                    )
+                }
+                is UpdateCheckResult.MandatoryUpdateRequired -> {
+                    UpdateNotificationHelper.showUpdateAvailableNotification(
+                        context = applicationContext,
+                        versionName = result.manifest.versionName,
+                        isMandatory = true
+                    )
+                }
+                else -> Unit
             }
-            is UpdateCheckResult.MandatoryUpdateRequired -> {
-                UpdateNotificationHelper.showUpdateAvailableNotification(
-                    context = applicationContext,
-                    versionName = result.manifest.versionName,
-                    isMandatory = true
-                )
-            }
-            else -> Unit
         }
         return Result.success()
     }

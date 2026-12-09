@@ -282,9 +282,9 @@ data class AppSettings(
     val selectedProfileViewerUids: Set<String> = emptySet(),
     val readReceiptsEnabled: Boolean = true,
 
-    // App Updates
+    // App Updates (default: allow updates over any network — Wi-Fi or mobile data)
     val autoUpdateChecksEnabled: Boolean = true,
-    val wifiOnlyUpdatesEnabled: Boolean = true
+    val wifiOnlyUpdatesEnabled: Boolean = false
 ) {
     val effectiveFontScaleMultiplier: Float
         get() = (fontScale * accessibilityTextScale).coerceIn(0.80f, 1.55f)
@@ -457,7 +457,7 @@ object AppSettingsStore {
             selectedProfileViewerUids = p.getStringSet(KEY_SELECTED_PROFILE_VIEWERS, emptySet())?.toSet() ?: emptySet(),
             readReceiptsEnabled = p.getBoolean(KEY_READ_RECEIPTS, true),
             autoUpdateChecksEnabled = p.getBoolean(KEY_AUTO_UPDATES, true),
-            wifiOnlyUpdatesEnabled = p.getBoolean(KEY_WIFI_ONLY_UPDATES, true)
+            wifiOnlyUpdatesEnabled = p.getBoolean(KEY_WIFI_ONLY_UPDATES, false)
         )
     }
 

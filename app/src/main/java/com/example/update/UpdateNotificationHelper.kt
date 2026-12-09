@@ -8,6 +8,8 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.os.Build
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
@@ -16,17 +18,32 @@ import com.example.MainActivity
 import com.example.R
 
 /**
- * Manages system notifications for background APK update checks, download progress,
- * cancellation action, ready-to-install prompts, and installation results.
+ * Manages system notifications for background APK update checks, pop-up MediaChat
+ * download progress with Cancel action, ready-to-install prompts, and installation results.
  */
 object UpdateNotificationHelper {
 
     const val EXTRA_OPEN_APP_UPDATES = "extra_open_app_updates"
     const val ACTION_CANCEL_UPDATE_DOWNLOAD = "com.aistudio.tasksync.ACTION_CANCEL_UPDATE_DOWNLOAD"
 
-    private const val CHANNEL_UPDATES = "mediachat_app_updates_v1"
+    private const val CHANNEL_UPDATES = "mediachat_app_updates_v2"
     const val DOWNLOAD_NOTIFICATION_ID = 7301
     private const val STATUS_NOTIFICATION_ID = 7302
+
+    @Volatile
+    private var cachedLogoBitmap: Bitmap? = null
+
+    private fun loadMediaChatLogo(context: Context): Bitmap? {
+        cachedLogoBitmap?.takeIf { !it.isRecycled }?.let { return it }
+        val decoded = runCatching {
+            BitmapFactory.decodeResource(context.resources, R.drawable.ic_mediachat_logo_1795735632346)
+                ?: BitmapFactory.decodeResource(context.resources, R.mipmap.ic_launcher)
+        }.getOrNull()
+        if (decoded != null) {
+            cachedLogoBitmap = decoded
+        }
+        return decoded
+    }
 
     fun ensureChannel(context: Context) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
@@ -35,10 +52,10 @@ object UpdateNotificationHelper {
             val channel = NotificationChannel(
                 CHANNEL_UPDATES,
                 "App Updates",
-                NotificationManager.IMPORTANCE_LOW
+                NotificationManager.IMPORTANCE_HIGH
             ).apply {
-                description = "Background download progress and verified update notifications for MediaChat"
-                setShowBadge(false)
+                description = "Pop-up download progress and verified update notifications for MediaChat"
+                setShowBadge(true)
             }
             manager.createNotificationChannel(channel)
         }
@@ -87,12 +104,14 @@ object UpdateNotificationHelper {
         statusDetail: String
     ): Notification {
         ensureChannel(context)
-        return NotificationCompat.Builder(context, CHANNEL_UPDATES)
+        val builder = NotificationCompat.Builder(context, CHANNEL_UPDATES)
             .setSmallIcon(R.mipmap.ic_launcher)
-            .setContentTitle("Downloading MediaChat v$versionName")
+            .setContentTitle("MediaChat Update v$versionName")
             .setContentText(statusDetail)
-            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .setSubText("Downloading")
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setCategory(NotificationCompat.CATEGORY_PROGRESS)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setOnlyAlertOnce(true)
             .setOngoing(true)
             .setProgress(100, progressPercent.coerceIn(0, 100), indeterminate)
@@ -102,7 +121,8 @@ object UpdateNotificationHelper {
                 "Cancel",
                 cancelDownloadPendingIntent(context)
             )
-            .build()
+        loadMediaChatLogo(context)?.let { builder.setLargeIcon(it) }
+        return builder.build()
     }
 
     fun showDownloadProgress(
@@ -148,16 +168,16 @@ object UpdateNotificationHelper {
         } else {
             "A newer signed release is available. Tap to review and update."
         }
-        val notif = NotificationCompat.Builder(context, CHANNEL_UPDATES)
+        val builder = NotificationCompat.Builder(context, CHANNEL_UPDATES)
             .setSmallIcon(R.mipmap.ic_launcher)
             .setContentTitle(title)
             .setContentText(body)
-            .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setAutoCancel(true)
             .setContentIntent(openUpdatesPendingIntent(context, STATUS_NOTIFICATION_ID))
-            .build()
+        loadMediaChatLogo(context)?.let { builder.setLargeIcon(it) }
         runCatching {
-            NotificationManagerCompat.from(context).notify(STATUS_NOTIFICATION_ID, notif)
+            NotificationManagerCompat.from(context).notify(STATUS_NOTIFICATION_ID, builder.build())
         }
     }
 
@@ -165,16 +185,16 @@ object UpdateNotificationHelper {
         cancelDownloadNotification(context)
         if (!canNotify(context)) return
         ensureChannel(context)
-        val notif = NotificationCompat.Builder(context, CHANNEL_UPDATES)
+        val builder = NotificationCompat.Builder(context, CHANNEL_UPDATES)
             .setSmallIcon(R.mipmap.ic_launcher)
             .setContentTitle("MediaChat v$versionName Ready to Install")
             .setContentText("Signature & SHA-256 verified. Tap to install update.")
-            .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setAutoCancel(true)
             .setContentIntent(openUpdatesPendingIntent(context, STATUS_NOTIFICATION_ID + 1))
-            .build()
+        loadMediaChatLogo(context)?.let { builder.setLargeIcon(it) }
         runCatching {
-            NotificationManagerCompat.from(context).notify(STATUS_NOTIFICATION_ID, notif)
+            NotificationManagerCompat.from(context).notify(STATUS_NOTIFICATION_ID, builder.build())
         }
     }
 
@@ -182,16 +202,16 @@ object UpdateNotificationHelper {
         cancelDownloadNotification(context)
         if (!canNotify(context)) return
         ensureChannel(context)
-        val notif = NotificationCompat.Builder(context, CHANNEL_UPDATES)
+        val builder = NotificationCompat.Builder(context, CHANNEL_UPDATES)
             .setSmallIcon(R.mipmap.ic_launcher)
             .setContentTitle("MediaChat Update Failed")
             .setContentText(message)
             .setPriority(NotificationCompat.PRIORITY_DEFAULT)
             .setAutoCancel(true)
             .setContentIntent(openUpdatesPendingIntent(context, STATUS_NOTIFICATION_ID + 2))
-            .build()
+        loadMediaChatLogo(context)?.let { builder.setLargeIcon(it) }
         runCatching {
-            NotificationManagerCompat.from(context).notify(STATUS_NOTIFICATION_ID, notif)
+            NotificationManagerCompat.from(context).notify(STATUS_NOTIFICATION_ID, builder.build())
         }
     }
 }

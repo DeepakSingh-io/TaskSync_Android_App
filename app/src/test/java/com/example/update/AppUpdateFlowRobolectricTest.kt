@@ -285,10 +285,18 @@ class AppUpdateFlowRobolectricTest {
         assertTrue(check is UpdateCheckResult.MandatoryUpdateRequired)
         assertTrue(AppUpdateManager.state.value.isMandatoryBlocking)
 
-        // Optional dismissal must not dismiss a mandatory update
+        // Optional dismissal must not dismiss a mandatory update (whether awaiting permission or auto-downloading)
         AppUpdateManager.dismissOptionalUpdatePrompt()
         assertTrue(AppUpdateManager.state.value.isMandatoryBlocking)
-        assertTrue(AppUpdateManager.state.value.phase is UpdatePhase.UpdateAvailable)
+        val phase = AppUpdateManager.state.value.phase
+        assertTrue(
+            "Mandatory update must stay active and never dismiss to Idle, got $phase",
+            phase is UpdatePhase.UpdateAvailable ||
+                phase is UpdatePhase.Downloading ||
+                phase is UpdatePhase.Verifying ||
+                phase is UpdatePhase.ReadyToInstall ||
+                phase is UpdatePhase.Installing
+        )
     }
 
     // -------------------------------------------------------------------------
@@ -575,5 +583,53 @@ class AppUpdateFlowRobolectricTest {
         val result = AppUpdateManager.checkForUpdates(context, isManual = true)
         assertTrue(result is UpdateCheckResult.InvalidManifest)
         assertTrue(AppUpdateManager.state.value.phase is UpdatePhase.Error)
+    }
+
+    @Test
+    fun `defaults to any network and auto-downloads then installs when install permission is allowed`() = runBlocking {
+        // Default setting must allow updates over any network (wifiOnlyUpdatesEnabled == false)
+        val defaults = AppSettingsStore.resetAllSettingsToDefaults(context)
+        assertFalse(defaults.wifiOnlyUpdatesEnabled)
+        assertTrue(defaults.autoUpdateChecksEnabled)
+
+        var installCommitted = false
+        AppUpdateManager.installLauncher = object : ApkInstallLauncher {
+            override fun canRequestPackageInstalls(context: Context): Boolean = true
+            override fun createUnknownSourcesSettingsIntent(context: Context): Intent =
+                Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES)
+
+            override suspend fun launchInstall(
+                context: Context,
+                apkFile: File,
+                manifest: UpdateManifest,
+                installedVersionCode: Long,
+                expectedPinnedCertSha256: String?,
+                metadataReader: ApkMetadataReader
+            ): ApkInstallLaunchResult {
+                installCommitted = true
+                return ApkInstallLaunchResult.SessionCommitted
+            }
+        }
+        AppUpdateManager.isUnmeteredNetworkProvider = { false } // Mobile/metered network
+        AppUpdateManager.transport = fakeTransport(
+            HttpFetchResult.Success(manifestJson(versionCode = 2L, versionName = "2.0.0"), manifestEndpoint)
+        )
+
+        val check = AppUpdateManager.checkForUpdates(context, isManual = false)
+        assertTrue(check is UpdateCheckResult.OptionalUpdateAvailable)
+
+        val phase = awaitTerminalPhase { it is UpdatePhase.Installing || it is UpdatePhase.Error }
+        assertTrue("Expected auto-install to start (Installing), got $phase", phase is UpdatePhase.Installing)
+        assertTrue(installCommitted)
+
+        // Verify download progress notification carries MediaChat title and Cancel action
+        val notif = UpdateNotificationHelper.buildDownloadProgressNotification(
+            context = context,
+            versionName = "2.0.0",
+            progressPercent = 45,
+            indeterminate = false,
+            statusDetail = "4.5 MB / 10.0 MB (45%)"
+        )
+        assertTrue(notif.actions?.any { it.title?.toString() == "Cancel" } == true)
     }
 }

@@ -400,6 +400,14 @@ object AppUpdateManager {
                                 }
                             )
                         }
+                        if (!isManual) {
+                            maybeAutoDownloadAndInstall(
+                                app = app,
+                                manifest = manifest,
+                                isMandatory = false,
+                                cachedVerifiedApk = cached
+                            )
+                        }
                     }
 
                     is UpdateCheckResult.MandatoryUpdateRequired -> {
@@ -427,6 +435,14 @@ object AppUpdateManager {
                                 }
                             )
                         }
+                        if (!isManual) {
+                            maybeAutoDownloadAndInstall(
+                                app = app,
+                                manifest = manifest,
+                                isMandatory = true,
+                                cachedVerifiedApk = cached
+                            )
+                        }
                     }
 
                     else -> Unit
@@ -434,6 +450,35 @@ object AppUpdateManager {
 
                 evaluated
             }
+        }
+    }
+
+    private suspend fun maybeAutoDownloadAndInstall(
+        app: Context,
+        manifest: UpdateManifest,
+        isMandatory: Boolean,
+        cachedVerifiedApk: File?
+    ) {
+        val settings = AppSettingsStore.ensureLoaded(app)
+        if (!settings.autoUpdateChecksEnabled) return
+        if (!installLauncher.canRequestPackageInstalls(app)) return
+        if (settings.wifiOnlyUpdatesEnabled && !isUnmeteredNetworkProvider(app)) return
+
+        if (cachedVerifiedApk != null) {
+            installVerifiedUpdate(
+                context = app,
+                manifest = manifest,
+                isMandatory = isMandatory,
+                verifiedApkPath = cachedVerifiedApk.absolutePath
+            )
+        } else {
+            startDownload(
+                context = app,
+                manifest = manifest,
+                isMandatory = isMandatory,
+                overrideWifiOnly = false,
+                autoInstallOnVerified = true
+            )
         }
     }
 
@@ -445,7 +490,8 @@ object AppUpdateManager {
         context: Context,
         manifest: UpdateManifest,
         isMandatory: Boolean,
-        overrideWifiOnly: Boolean = false
+        overrideWifiOnly: Boolean = false,
+        autoInstallOnVerified: Boolean = false
     ) {
         val app = context.applicationContext
         val installedCode = installedVersionCodeProvider(app)
@@ -524,6 +570,16 @@ object AppUpdateManager {
         val policy = if (overrideWifiOnly) ExistingWorkPolicy.REPLACE else ExistingWorkPolicy.KEEP
         workManager.enqueueUniqueWork(workName, policy, workRequest)
 
+        if (!(requireWifi && !onWifiNow)) {
+            UpdateNotificationHelper.showDownloadProgress(
+                context = app,
+                versionName = manifest.versionName,
+                progressPercent = 0,
+                indeterminate = true,
+                statusDetail = "Downloading update…"
+            )
+        }
+
         _state.update {
             it.copy(
                 phase = if (requireWifi && !onWifiNow) {
@@ -541,14 +597,15 @@ object AppUpdateManager {
             )
         }
 
-        observeDownloadWork(app, workName, manifest, isMandatory)
+        observeDownloadWork(app, workName, manifest, isMandatory, autoInstallOnVerified)
     }
 
     private fun observeDownloadWork(
         appContext: Context,
         workName: String,
         manifest: UpdateManifest,
-        isMandatory: Boolean
+        isMandatory: Boolean,
+        autoInstallOnVerified: Boolean = false
     ) {
         activeWorkObserverJob?.cancel()
         activeWorkObserverJob = scope.launch {
@@ -616,6 +673,16 @@ object AppUpdateManager {
                                         verifiedApkPath = path
                                     )
                                 )
+                            }
+                            if (autoInstallOnVerified && installLauncher.canRequestPackageInstalls(appContext)) {
+                                scope.launch {
+                                    installVerifiedUpdate(
+                                        context = appContext,
+                                        manifest = manifest,
+                                        isMandatory = isMandatory,
+                                        verifiedApkPath = path
+                                    )
+                                }
                             }
                         } else {
                             _state.update {

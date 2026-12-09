@@ -802,10 +802,10 @@ internal fun SettingsNotificationsCategoryPage(
             }
         }
 
-        // Vibration & System Channels
+        // Vibration
         item(key = "notif_vibration_channels") {
             SettingsSectionCard(
-                title = "Vibration & Channels"
+                title = "Vibration"
             ) {
                 SettingsToggleItem(
                     icon = Icons.Filled.Vibration,
@@ -814,19 +814,6 @@ internal fun SettingsNotificationsCategoryPage(
                     testTag = "notif_toggle_vibration",
                     onCheckedChange = { onPreferencesChange(preferences.copy(vibrationEnabled = it)) }
                 )
-
-                FilledTonalButton(
-                    onClick = { SocialNotificationHelper.openSystemNotificationSettings(context) },
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(46.dp)
-                        .testTag("notif_open_system_settings_button")
-                ) {
-                    Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text("Android Notification Channels")
-                }
             }
         }
 

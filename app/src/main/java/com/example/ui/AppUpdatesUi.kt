@@ -29,6 +29,7 @@ import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.GppBad
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.InstallMobile
+import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.SystemUpdate
@@ -266,16 +267,16 @@ internal fun SettingsAppUpdatesPage(
             }
         }
 
-        // Automatic Updates & Wi-Fi-Only Downloads
+        // Automatic Updates & Network Preferences (Any Network vs Wi-Fi Only)
         item(key = "update_preferences") {
             SettingsSectionCard(
                 title = "Update Preferences",
-                subtitle = "Configure how MediaChat checks and downloads signed releases"
+                subtitle = "Configure automatic detection, download network, and installation"
             ) {
                 SettingsToggleItem(
                     icon = Icons.Filled.SystemUpdate,
                     title = "Automatic Updates",
-                    subtitle = "Automatically check for updates on launch and in the background",
+                    subtitle = "Automatically detect, download, and install updates when permitted",
                     checked = appSettings.autoUpdateChecksEnabled,
                     testTag = "updates_auto_switch",
                     onCheckedChange = { enabled ->
@@ -289,9 +290,26 @@ internal fun SettingsAppUpdatesPage(
                 )
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                 SettingsToggleItem(
+                    icon = Icons.Filled.Public,
+                    title = "Update Over Any Network",
+                    subtitle = "Download updates on Wi-Fi or mobile data",
+                    checked = !appSettings.wifiOnlyUpdatesEnabled,
+                    testTag = "updates_any_network_switch",
+                    onCheckedChange = { allowAnyNetwork ->
+                        val nextWifiOnly = !allowAnyNetwork
+                        onUpdateSettings { s -> s.copy(wifiOnlyUpdatesEnabled = nextWifiOnly) }
+                        AppUpdateManager.schedulePeriodicAutoUpdateCheck(
+                            context = context,
+                            enabled = appSettings.autoUpdateChecksEnabled,
+                            wifiOnly = nextWifiOnly
+                        )
+                    }
+                )
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                SettingsToggleItem(
                     icon = Icons.Filled.Wifi,
                     title = "Wi-Fi-Only Downloads",
-                    subtitle = "Defer background APK downloads until connected to Wi-Fi",
+                    subtitle = "Only download updates when connected to Wi-Fi",
                     checked = appSettings.wifiOnlyUpdatesEnabled,
                     testTag = "updates_wifi_only_switch",
                     onCheckedChange = { wifiOnly ->

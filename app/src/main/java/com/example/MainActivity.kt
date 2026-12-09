@@ -563,6 +563,8 @@ private fun AuthenticatedWorkspace(
         currentDestinationName = dest.name
     }
     var profileSubScreen by remember { mutableStateOf(ProfileSubScreen.NONE) }
+    var pendingOpenAccountProfile by remember { mutableStateOf(false) }
+    var accountProfileReturnDestination by remember { mutableStateOf<AppDestination?>(null) }
     var notificationsOpen by remember { mutableStateOf(false) }
 
     // Keep MainActivity's saved instance state synced with the currently open chat
@@ -574,6 +576,9 @@ private fun AuthenticatedWorkspace(
     LaunchedEffect(currentDestination, profileSubScreen) {
         if (!(currentDestination == AppDestination.SETTINGS && profileSubScreen == ProfileSubScreen.VAULT)) {
             vaultViewModel.lockNow()
+        }
+        if (currentDestination != AppDestination.SETTINGS && !pendingOpenAccountProfile) {
+            accountProfileReturnDestination = null
         }
     }
 
@@ -1026,7 +1031,13 @@ private fun AuthenticatedWorkspace(
                                         onOpenNotifications = { notificationsOpen = true },
                                         onUpdateMyAvatar = friendsViewModel::updateProfileAvatar,
                                         onUpdateMyDisplayName = friendsViewModel::updateProfileDisplayName,
+                                        onOpenAccountProfile = {
+                                            accountProfileReturnDestination = pageDestination
+                                            pendingOpenAccountProfile = true
+                                            navigateToDestination(AppDestination.SETTINGS)
+                                        },
                                         onOpenSettings = {
+                                            accountProfileReturnDestination = null
                                             navigateToDestination(AppDestination.SETTINGS)
                                         },
                                         onSearchQueryChange = friendsViewModel::updateSearchQuery,
@@ -1194,7 +1205,17 @@ private fun AuthenticatedWorkspace(
                                             onScheduleDeleteAccount = performScheduleDeleteAccount,
                                             onSignOut = performSignOut,
                                             openAppUpdatesTrigger = pendingOpenAppUpdates,
-                                            onConsumedOpenAppUpdates = onConsumedOpenAppUpdatesIntent
+                                            onConsumedOpenAppUpdates = onConsumedOpenAppUpdatesIntent,
+                                            openAccountProfileTrigger = pendingOpenAccountProfile,
+                                            onConsumedOpenAccountProfile = {
+                                                pendingOpenAccountProfile = false
+                                            },
+                                            onExitAccountProfileOverride = accountProfileReturnDestination?.let { returnDest ->
+                                                {
+                                                    accountProfileReturnDestination = null
+                                                    navigateToDestination(returnDest)
+                                                }
+                                            }
                                         )
                                     }
                                 }

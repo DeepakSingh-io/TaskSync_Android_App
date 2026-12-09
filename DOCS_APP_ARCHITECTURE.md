@@ -16,7 +16,7 @@ On phones, the app uses a bottom `NavigationBar` defaulting directly to **Chats*
 2. **Media** — App-made Media3 audio/video player with **all video playback controls and interactive Settings overlay directly on the video surface** (responsive in both portrait and horizontal fullscreen), plain-text bottom description with no container, **strict Documents-only reading** (PDF, PPT/PPTX, DOC/DOCX, XLS/XLSX, ODT/ODS/ODP, RTF, CSV, TXT/MD, EPUB), a dedicated **Programs** tab gated behind its own **Special Programs File Permission** (Android SAF folder/file access with instant Grant & Revoke), a **Call Recordings** tab, and `ACTION_VIEW` support.
 3. **Vault** *(renamed from Storage)* — Zero-knowledge local encrypted file vault that **instantly locks whenever switching to any other app section**, clean unlocked header (Key + Lock icons only, task/select icon removed beside Key), per-item **Share, Rename, and Download** actions (Delete icon removed from cards), and opens every file in-app via MediaChat Media.
 4. **Tasks** *(updated `AssignmentTurnedIn` Task logo)* — Unified single-container horizontally sliding **Task | Alarmed Task** switcher where **ONLY the top `Task | Alarmed Task` switcher stays fixed while everything below scrolls smoothly** across both modes, strict separation of non-alarmed vs. alarmed task creation, built-in Alarm Settings (`Alarm | Alarmed Task` cards), dual-mode Date Picker (`Calendar | Date Only` with live Day-Name card), clean "All Clear & Synced" empty card, and spacious Time Picker.
-5. **Settings** — Static Profile banner with Copy/Share Unique ID (`ID-XXXXXX`), **Local-Only Custom Font Upload** (stored strictly on-device, never uploaded to cloud), identical **smooth continuous Text Size line bars** across Appearance and Accessibility, **Storage & Vault**, upgraded **Account Delete** & **Logout** icons, one-tap **Reset All Settings**, and verified App Lock password reset.
+5. **Settings** — Static Profile banner with Copy/Share Unique ID (8-digit numeric string, e.g., `04829135`), **Local-Only Custom Font Upload** (stored strictly on-device, never uploaded to cloud), identical **smooth continuous Text Size line bars** across Appearance and Accessibility, **Storage & Vault**, upgraded **Account Delete** & **Logout** icons, one-tap **Reset All Settings**, and verified App Lock password reset.
 
 ---
 
@@ -26,7 +26,7 @@ On phones, the app uses a bottom `NavigationBar` defaulting directly to **Chats*
 The Chats tab is the default landing tab and is divided into three sub-tabs: **Chats**, **Status**, and **Calls**.
 
 #### A. Adding Contacts (Smooth Inline Unique ID Finder & Redesigned Friend Request Card)
-- Every user gets a random 9-character handle (`ID-XXXXXX`, e.g., `ID-A7K2P9`).
+- Every user gets a server-allocated cryptographically random 8-digit numeric account ID (`00000000`–`99999999`, stored as a string preserving leading zeros) via the authenticated `allocateAccountId` Cloud Function, while Firebase Auth UID remains the permanent internal identity across all relationships.
 - **Inline Unique ID Search:** Tapping the **Add Chat (`PersonAdd`)** icon in the Chats top bar smoothly expands a `12dp`-rounded Unique ID search bar directly to the left of the action icons (with the **Search icon inside the input field** and keyboard Search action) while keeping the **"Chats"** title and all header icons cleanly visible without layout jumps.
 - **Redesigned Incoming Friend Request Card (`NotificationsSheet`):** Displays the sender's avatar, bold spaced display name, a `NEW` badge, a monospace Unique ID pill, clear context text, and balanced full-width **Decline** and **Accept** action buttons.
 - Directory listing/scraping is blocked in Firestore rules; only exact ID lookup is permitted. Mutual acceptance unlocks messaging, presence, statuses, task sharing, and calls.
@@ -43,7 +43,7 @@ The Chats tab is the default landing tab and is divided into three sub-tabs: **C
 - **Inline Downward-Animated Chat Profile View:**
   - Tapping a contact's name/avatar in the chat header animates **downward on the same screen** (no pop-up dialog).
   - Features a **green back arrow icon (`#16A34A`)** on the top-left to return to the chat.
-  - Displays sections in exact order: **Profile Picture**, **Name** (with inline custom nickname editing), **Information** (Unique ID with copy, profile name, activity status, E2E encryption status), **Caller** (direct Audio & Video call buttons), and **Share Account** (shares the contact's name and `ID-XXXXXX` via Android's share sheet).
+  - Displays sections in exact order: **Profile Picture**, **Name** (with inline custom nickname editing), **Information** (Unique ID with copy, profile name, activity status, E2E encryption status), **Caller** (direct Audio & Video call buttons), and **Share Account** (shares the contact's name and 8-digit Profile ID via Android's share sheet).
 
 #### C. Status Sub-Tab (24-Hour Stories)
 - **Posting a Status:** Tapping My Status (`+`) or the bottom-right `+` button opens a **WhatsApp-style Bottom Sheet** with 5 options:
@@ -129,7 +129,7 @@ The Chats tab is the default landing tab and is divided into three sub-tabs: **C
 ---
 
 ### Section 5: Settings (`ProfileScreen`, `SettingsCategoryPagesA`, `SettingsCategoryPagesB`, `SettingsSubPages`, `AppLockOverlay`, `AppSettingsStore`)
-Settings starts with a clean, non-clickable **Profile Banner** displaying the user avatar, display name, and Unique ID (`ID-XXXXXX`) with instant **Copy** and **Share** buttons (no arrow/navigation), followed by **10 streamlined, non-duplicated functional categories** plus **Reset All Settings**:
+Settings starts with a clean, non-clickable **Profile Banner** displaying the user avatar, display name, and 8-digit Unique ID with instant **Copy** and **Share** buttons (no arrow/navigation), followed by **10 streamlined, non-duplicated functional categories** plus **Reset All Settings**:
 1. **Account & Profile:** Edit profile photo & display name, view Account Information (**Google email only**, no Account UID or duplicate Unique ID), switch Google Account, and Account Actions ordered as **Delete Account** (`DeleteForever` icon, 2-step verified deletion — *"Sign in within 7 days to cancel"*) followed by **Logout** (`Logout` icon).
 2. **Chats & Communication:** Organized cleanly into **1. Contacts** (Blocked Users & unblock management), **2. Call Settings** (**Noise Fix** toggle, **Video Call Resolution** with `Data Saver`, `Standard`, `High Quality`, and `Auto` presets, **Vibration on Call**, and **Silence Unknown Calls**), and **3. Media Preferences** (Data Saver / Standard / High upload quality, auto-compress videos, preserve filenames).
 3. **Tasks & Actions:** Configurable **Snooze Duration** (`3m`–`30m`, read live by `AlarmRingingService`), **Missed Alarm Handling** (auto-snooze / silence / keep ringing), Cloud Sync Center (`SyncCenterScreen`), Automatic/Manual Sync toggle, Force Sync Now, and live sync status & last sync timestamp.
@@ -163,7 +163,8 @@ All cloud data is stored in **Firebase Firestore** (with local persistent offlin
 | `users/{uid}/chat_reads/{chatId}` | Last-read timestamp per chat for unread badge calculation | Owner only |
 | `users/{uid}/chat_keys/primary` | Account-wrapped backup of your ECDH P-256 identity keypair (prevents losing chat history after reinstalls/updates) | Owner only |
 | `users/{uid}/vault_config/primary` | Zero-knowledge wrapped Vault Master Key blobs (`pbkdf2Salt`, `wrappedMaster`, `recoverySalt`, `recoveryWrappedMaster`) — **NO actual vault files or plaintext passwords** | Owner only |
-| `user_directory/{ID-XXXXXX}` | PII-free lookup entry (`uid`, `handle`, `displayName`, `chatPublicKey`, `avatarBase64`) | Exact `get` by ID only (`list` is forbidden to prevent scraping) |
+| `user_directory/{accountId}` | Server-managed PII-free exact-ID lookup entry (`uid`, `handle`, `displayName`, `chatPublicKey`) | Exact `get` by authenticated users only (`list` and client writes forbidden) |
+| `account_id_aliases/{aliasId}` | Server-managed generic temporary compatibility alias mapping a migrated account ID to `uid` and canonical `currentHandle` | Exact `get` by authenticated users only (`list` and client writes forbidden) |
 | `user_presence/{uid}` | Online boolean, `lastSeenMillis`, avatar/name, `viewerUids` | Owner + mutual friends in `viewerUids` |
 | `friend_requests/{fromUid}_{toUid}` | Pending / Accepted / Rejected friend requests | Sender and recipient only (blocked users rejected by rules) |
 | `friend_chats/{chatId}` | Thread summary (`lastMessageSenderUid`, `lastMessageAtMillis`, `lastMessageType`) — no plaintext message content | The 2 mutually accepted participants only |
@@ -238,5 +239,5 @@ All cloud data is stored in **Firebase Firestore** (with local persistent offlin
 
 ## 5. Security & Privacy Highlights
 - **Zero-Trust Firestore Rules (`firestore.rules`):** Default-deny fallback; strict schema, field-type, length, and timestamp validation on every write; mutual friendship checks enforced server-side before allowing chat messages, calls, or task shares.
-- **No Directory Enumeration:** `user_directory` forbids `list` queries—other users can only find you if you explicitly share your `ID-XXXXXX`.
+- **No Directory Enumeration:** `user_directory` and `account_id_aliases` forbid `list` queries and all client writes—other users can only find you if you explicitly share your 8-digit Profile ID.
 - **Google Play Policy Compliance:** Uses zero-permission Android Photo Picker (`PickVisualMedia`) and Storage Access Framework (`OpenDocument` / `OpenDocumentTree`) for both Documents and the Special Programs File Permission rather than requesting broad all-files storage permissions (`MANAGE_EXTERNAL_STORAGE`).

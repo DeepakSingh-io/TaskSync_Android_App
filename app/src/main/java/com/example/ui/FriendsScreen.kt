@@ -205,6 +205,7 @@ fun FriendsScreen(
     onOpenNotifications: () -> Unit,
     onUpdateMyAvatar: (Uri?) -> Unit = {},
     onUpdateMyDisplayName: (String) -> Unit = {},
+    onOpenAccountProfile: () -> Unit = {},
     onOpenSettings: () -> Unit = {},
     onSearchQueryChange: (String) -> Unit,
     onSearchById: () -> Unit,
@@ -276,7 +277,6 @@ fun FriendsScreen(
     }
 
     val context = LocalContext.current
-    val clipboard = LocalClipboardManager.current
     var mutedChatUids by remember {
         mutableStateOf(NotificationSettingsStore.load(context).mutedChatUids)
     }
@@ -288,9 +288,6 @@ fun FriendsScreen(
 
     var chatFilterQuery by remember { mutableStateOf("") }
     var chatListFilter by remember { mutableStateOf(ChatListFilter.ALL) }
-    var showProfileAvatarSheet by remember { mutableStateOf(false) }
-    var showEditMyNameDialog by remember { mutableStateOf(false) }
-    var showFullMyAvatar by remember { mutableStateOf(false) }
     var viewingFriendAvatar by remember { mutableStateOf<Pair<String, String?>?>(null) }
     var selectedFriendUids by remember { mutableStateOf<Set<String>>(emptySet()) }
     var showDeleteContactsDialog by remember { mutableStateOf(false) }
@@ -300,18 +297,9 @@ fun FriendsScreen(
     var showCreateStatusDialog by remember { mutableStateOf(false) }
     var viewingStatuses by remember { mutableStateOf<Pair<List<FriendStatus>, Int>?>(null) }
 
-    val quickAvatarPicker = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.PickVisualMedia()
-    ) { uri ->
-        if (uri != null) {
-            onUpdateMyAvatar(uri)
-        }
-    }
-
-    // Auto-lookup exact 8-digit Profile IDs (and legacy ID- formats) right from the unified Chats search bar
+    // Auto-lookup exact 8-digit numeric Profile IDs (preserving leading zeros) and temporary legacy aliases
     LaunchedEffect(chatFilterQuery) {
-        val normalized = chatFilterQuery.trim().uppercase()
-        if (normalized.matches(Regex("^([0-9]{8}|ID-[0-9]{8}|ID-[A-Z0-9]{6})$"))) {
+        if (com.example.friends.AccountIdentityValidator.isValidLookupHandle(chatFilterQuery)) {
             onSearchById()
         }
     }
@@ -381,9 +369,8 @@ fun FriendsScreen(
     }
     val isCallSelectionMode = activeSection == WhatsAppMainTab.CALLS && selectedCalls.isNotEmpty()
 
-    BackHandler(enabled = isActivePage && (showProfileAvatarSheet || isSelectionMode || isCallSelectionMode)) {
+    BackHandler(enabled = isActivePage && (isSelectionMode || isCallSelectionMode)) {
         when {
-            showProfileAvatarSheet -> showProfileAvatarSheet = false
             isSelectionMode -> selectedFriendUids = emptySet()
             isCallSelectionMode -> selectedCallIds = emptySet()
         }
@@ -475,14 +462,14 @@ fun FriendsScreen(
 
                         Spacer(modifier = Modifier.weight(1f))
 
-                        // Clean upper-right User Profile Avatar (no camera badge outside)
+                        // Clean upper-right User Profile Avatar opening Account & Profile
                         Box(
                             contentAlignment = Alignment.Center,
                             modifier = Modifier
-                                .size(44.dp)
+                                .size(48.dp)
                                 .clip(CircleShape)
                                 .clickable(enabled = !actionState.isUpdatingProfile) {
-                                    showProfileAvatarSheet = true
+                                    onOpenAccountProfile()
                                 }
                                 .testTag("chats_user_avatar_button")
                         ) {
@@ -511,7 +498,7 @@ fun FriendsScreen(
                 }
             }
 
-            // Unified Search Bar inside Chats: filters existing friends AND finds new users by ID-XXXXXX
+            // Unified Search Bar inside Chats: filters existing friends AND finds new users by 8-digit numeric ID
             if (activeSection == WhatsAppMainTab.CHATS && !isSelectionMode) {
                 Surface(
                     shape = RoundedCornerShape(999.dp),
@@ -866,446 +853,6 @@ fun FriendsScreen(
                 Icon(Icons.Filled.Add, contentDescription = "Post new status")
             }
         }
-    }
-
-    if (showProfileAvatarSheet) {
-        val myAvatar = actionState.profile?.avatarBase64
-        val myHandle = actionState.profile?.handle?.takeIf { it.isNotBlank() }
-        val reducedAnimations = LocalAppSettings.current.reducedAnimations
-        val activeAccent = LocalAppThemeAccent.current
-        val profileCardBrush = remember {
-            Brush.linearGradient(listOf(BrandHeroNavy, BrandHeroNavyDeep))
-        }
-        val scope = rememberCoroutineScope()
-        var panelVisible by remember { mutableStateOf(false) }
-
-        LaunchedEffect(Unit) {
-            panelVisible = true
-        }
-
-        val closeWithAnimation: () -> Unit = {
-            if (reducedAnimations) {
-                showProfileAvatarSheet = false
-            } else if (panelVisible) {
-                panelVisible = false
-                scope.launch {
-                    delay(190)
-                    showProfileAvatarSheet = false
-                }
-            }
-        }
-
-        val profileEnter = if (reducedAnimations) {
-            fadeIn(tween(100))
-        } else {
-            slideInVertically(
-                initialOffsetY = { fullHeight -> -fullHeight },
-                animationSpec = tween(durationMillis = 340)
-            ) + fadeIn(animationSpec = tween(durationMillis = 220))
-        }
-        val profileExit = if (reducedAnimations) {
-            fadeOut(tween(80))
-        } else {
-            slideOutVertically(
-                targetOffsetY = { fullHeight -> -fullHeight },
-                animationSpec = tween(durationMillis = 260)
-            ) + fadeOut(animationSpec = tween(durationMillis = 160))
-        }
-
-        Dialog(
-            onDismissRequest = closeWithAnimation,
-            properties = DialogProperties(
-                usePlatformDefaultWidth = false,
-                decorFitsSystemWindows = false
-            )
-        ) {
-            Box(
-                contentAlignment = Alignment.TopCenter,
-                modifier = Modifier.fillMaxSize()
-            ) {
-                AnimatedVisibility(
-                    visible = panelVisible,
-                    enter = profileEnter,
-                    exit = profileExit,
-                    modifier = Modifier.fillMaxSize()
-                ) {
-                    Surface(
-                        color = MaterialTheme.colorScheme.background,
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .testTag("chats_profile_fullscreen_screen")
-                    ) {
-                        Box(
-                            contentAlignment = Alignment.TopCenter,
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .statusBarsPadding()
-                                .navigationBarsPadding()
-                        ) {
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .widthIn(max = 760.dp)
-                            ) {
-                                // Top Bar matching User Profile (green circular Back arrow + Profile title)
-                                Surface(
-                                    color = MaterialTheme.colorScheme.surface,
-                                    tonalElevation = 2.dp,
-                                    shadowElevation = 1.dp,
-                                    modifier = Modifier.fillMaxWidth()
-                                ) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(horizontal = 8.dp, vertical = 8.dp)
-                                    ) {
-                                        IconButton(
-                                            onClick = closeWithAnimation,
-                                            modifier = Modifier.testTag("chats_profile_back_button")
-                                        ) {
-                                            Box(
-                                                contentAlignment = Alignment.Center,
-                                                modifier = Modifier
-                                                    .size(38.dp)
-                                                    .clip(CircleShape)
-                                                    .background(Color(0xFF16A34A).copy(alpha = 0.14f))
-                                            ) {
-                                                Icon(
-                                                    imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                                                    contentDescription = "Back",
-                                                    tint = Color(0xFF16A34A),
-                                                    modifier = Modifier.size(22.dp)
-                                                )
-                                            }
-                                        }
-                                        Spacer(modifier = Modifier.width(6.dp))
-                                        Text(
-                                            text = "Profile",
-                                            style = MaterialTheme.typography.titleLarge,
-                                            fontWeight = FontWeight.SemiBold,
-                                            color = MaterialTheme.colorScheme.onSurface
-                                        )
-                                    }
-                                }
-
-                                Column(
-                                    horizontalAlignment = Alignment.CenterHorizontally,
-                                    verticalArrangement = Arrangement.spacedBy(18.dp),
-                                    modifier = Modifier
-                                        .fillMaxSize()
-                                        .verticalScroll(rememberScrollState())
-                                        .padding(horizontal = 20.dp, vertical = 24.dp)
-                                ) {
-                                    // 1. User Image FIRST (outside any card, matching User Profile)
-                                    Box(
-                                        contentAlignment = Alignment.Center,
-                                        modifier = Modifier
-                                            .size(126.dp)
-                                            .clip(CircleShape)
-                                            .clickable(enabled = !actionState.isUpdatingProfile) {
-                                                showFullMyAvatar = true
-                                            }
-                                            .testTag("chats_upload_avatar_button")
-                                    ) {
-                                        UserAvatar(
-                                            name = myDisplayName,
-                                            avatarBase64 = resolvedMyAvatar,
-                                            size = 126.dp
-                                        )
-                                        if (actionState.isUpdatingProfile) {
-                                            Box(
-                                                contentAlignment = Alignment.Center,
-                                                modifier = Modifier
-                                                    .size(126.dp)
-                                                    .clip(CircleShape)
-                                                    .background(Color.Black.copy(alpha = 0.45f))
-                                            ) {
-                                                CircularProgressIndicator(
-                                                    color = Color.White,
-                                                    strokeWidth = 2.5.dp,
-                                                    modifier = Modifier.size(26.dp)
-                                                )
-                                            }
-                                        }
-                                    }
-
-                                    // Name directly below photo with Rename icon
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.Center,
-                                        modifier = Modifier
-                                            .clip(RoundedCornerShape(10.dp))
-                                            .clickable { showEditMyNameDialog = true }
-                                            .padding(horizontal = 10.dp, vertical = 4.dp)
-                                            .testTag("chats_profile_rename_button")
-                                    ) {
-                                        Text(
-                                            text = myDisplayName,
-                                            style = MaterialTheme.typography.headlineSmall.copy(letterSpacing = 0.85.sp),
-                                            color = MaterialTheme.colorScheme.onBackground,
-                                            fontWeight = FontWeight.Bold,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                        Spacer(modifier = Modifier.width(6.dp))
-                                        Icon(
-                                            imageVector = Icons.Filled.Edit,
-                                            contentDescription = "Rename display name",
-                                            tint = MaterialTheme.colorScheme.primary,
-                                            modifier = Modifier.size(18.dp)
-                                        )
-                                    }
-
-                                    // 2. ONLY ONE Container carrying ALL profile info & actions
-                                    Surface(
-                                        shape = RoundedCornerShape(22.dp),
-                                        color = MaterialTheme.colorScheme.surfaceContainerLow,
-                                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .testTag("chats_profile_card_dialog")
-                                    ) {
-                                        Column(
-                                            verticalArrangement = Arrangement.spacedBy(14.dp),
-                                            modifier = Modifier.padding(18.dp)
-                                        ) {
-                                            // Unique ID row
-                                            Row(
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.SpaceBetween,
-                                                modifier = Modifier.fillMaxWidth()
-                                            ) {
-                                                Column(modifier = Modifier.weight(1f)) {
-                                                    Text(
-                                                        text = "Unique ID",
-                                                        style = MaterialTheme.typography.labelSmall,
-                                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                                    )
-                                                    Text(
-                                                        text = when {
-                                                            actionState.isLoadingProfile && myHandle.isNullOrBlank() -> "Loading ID…"
-                                                            !myHandle.isNullOrBlank() -> myHandle
-                                                            else -> "—"
-                                                        },
-                                                        style = MaterialTheme.typography.titleMedium.copy(
-                                                            fontFamily = FontFamily.Monospace,
-                                                            letterSpacing = 0.7.sp
-                                                        ),
-                                                        fontWeight = FontWeight.SemiBold,
-                                                        color = MaterialTheme.colorScheme.onSurface
-                                                    )
-                                                }
-                                                if (!myHandle.isNullOrBlank()) {
-                                                    IconButton(
-                                                        onClick = {
-                                                            clipboard.setText(AnnotatedString(myHandle))
-                                                            onFeedback("Copied ID $myHandle")
-                                                        },
-                                                        modifier = Modifier.testTag("chats_profile_copy_id_button")
-                                                    ) {
-                                                        Icon(
-                                                            imageVector = Icons.Filled.ContentCopy,
-                                                            contentDescription = "Copy Unique ID",
-                                                            tint = MaterialTheme.colorScheme.primary
-                                                        )
-                                                    }
-                                                }
-                                            }
-
-                                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
-
-                                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                                Text(
-                                                    text = "Profile Name",
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                                )
-                                                Text(
-                                                    text = myDisplayName,
-                                                    style = MaterialTheme.typography.bodyMedium,
-                                                    fontWeight = FontWeight.Medium
-                                                )
-                                            }
-
-                                            Row(
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                            ) {
-                                                Icon(
-                                                    imageVector = Icons.Filled.EnhancedEncryption,
-                                                    contentDescription = null,
-                                                    tint = MaterialTheme.colorScheme.primary,
-                                                    modifier = Modifier.size(16.dp)
-                                                )
-                                                Text(
-                                                    text = "End-to-end encrypted account",
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                                )
-                                            }
-
-                                            if (!myHandle.isNullOrBlank()) {
-                                                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
-                                                Row(
-                                                    verticalAlignment = Alignment.CenterVertically,
-                                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                                    modifier = Modifier
-                                                        .fillMaxWidth()
-                                                        .clip(RoundedCornerShape(12.dp))
-                                                        .clickable {
-                                                            val shareIntent = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
-                                                                type = "text/plain"
-                                                                putExtra(
-                                                                    android.content.Intent.EXTRA_TEXT,
-                                                                    "Connect with me on MediaChat! My ID: $myHandle"
-                                                                )
-                                                            }
-                                                            runCatching {
-                                                                context.startActivity(android.content.Intent.createChooser(shareIntent, "Share MediaChat ID"))
-                                                            }
-                                                        }
-                                                        .padding(vertical = 8.dp, horizontal = 4.dp)
-                                                        .testTag("chats_profile_share_id_button")
-                                                ) {
-                                                    Box(
-                                                        contentAlignment = Alignment.Center,
-                                                        modifier = Modifier
-                                                            .size(38.dp)
-                                                            .clip(CircleShape)
-                                                            .background(MaterialTheme.colorScheme.primaryContainer)
-                                                    ) {
-                                                        Icon(
-                                                            imageVector = Icons.Filled.Share,
-                                                            contentDescription = null,
-                                                            tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                                                            modifier = Modifier.size(18.dp)
-                                                        )
-                                                    }
-                                                    Column(modifier = Modifier.weight(1f)) {
-                                                        Text(
-                                                            text = "Share Account",
-                                                            style = MaterialTheme.typography.titleSmall,
-                                                            fontWeight = FontWeight.SemiBold
-                                                        )
-                                                        Text(
-                                                            text = "Share $myHandle with others",
-                                                            style = MaterialTheme.typography.labelSmall,
-                                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                                        )
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    if (showEditMyNameDialog) {
-        var nameDraft by remember(myDisplayName) { mutableStateOf(myDisplayName) }
-        val activeAccent = LocalAppThemeAccent.current
-        Dialog(
-            onDismissRequest = { showEditMyNameDialog = false },
-            properties = DialogProperties(usePlatformDefaultWidth = false)
-        ) {
-            Surface(
-                shape = RoundedCornerShape(24.dp),
-                color = Color.Transparent,
-                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f)),
-                shadowElevation = 10.dp,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 20.dp)
-                    .widthIn(max = 420.dp)
-                    .clip(RoundedCornerShape(24.dp))
-                    .background(Brush.linearGradient(listOf(BrandHeroNavy, BrandHeroNavyDeep)))
-            ) {
-                Column(
-                    verticalArrangement = Arrangement.spacedBy(14.dp),
-                    modifier = Modifier.padding(20.dp)
-                ) {
-                    Text(
-                        text = "Rename Profile",
-                        style = MaterialTheme.typography.titleLarge,
-                        fontWeight = FontWeight.Bold,
-                        color = Color.White
-                    )
-                    OutlinedTextField(
-                        value = nameDraft,
-                        onValueChange = { if (it.length <= 60) nameDraft = it },
-                        label = { Text("Display Name") },
-                        singleLine = true,
-                        shape = RoundedCornerShape(14.dp),
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedTextColor = Color.White,
-                            unfocusedTextColor = Color.White,
-                            focusedContainerColor = Color.White.copy(alpha = 0.08f),
-                            unfocusedContainerColor = Color.White.copy(alpha = 0.05f),
-                            focusedBorderColor = activeAccent.darkPrimary,
-                            unfocusedBorderColor = Color.White.copy(alpha = 0.24f),
-                            focusedLabelColor = activeAccent.darkPrimary,
-                            unfocusedLabelColor = Color.White.copy(alpha = 0.68f),
-                            cursorColor = activeAccent.darkPrimary
-                        ),
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        OutlinedButton(
-                            onClick = { showEditMyNameDialog = false },
-                            shape = RoundedCornerShape(14.dp),
-                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.24f)),
-                            colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.White),
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(48.dp)
-                        ) { Text("Cancel") }
-                        Button(
-                            onClick = {
-                                val cleaned = nameDraft.trim()
-                                if (cleaned.isNotEmpty()) {
-                                    onUpdateMyDisplayName(cleaned)
-                                    showEditMyNameDialog = false
-                                }
-                            },
-                            enabled = nameDraft.trim().isNotEmpty(),
-                            shape = RoundedCornerShape(14.dp),
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = activeAccent.darkPrimary,
-                                contentColor = activeAccent.darkOnPrimary,
-                                disabledContainerColor = Color.White.copy(alpha = 0.12f),
-                                disabledContentColor = Color.White.copy(alpha = 0.4f)
-                            ),
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(48.dp)
-                        ) { Text("Save", fontWeight = FontWeight.SemiBold) }
-                    }
-                }
-            }
-        }
-    }
-
-    if (showFullMyAvatar) {
-        FullScreenAvatarViewerDialog(
-            name = myDisplayName,
-            avatarBase64 = resolvedMyAvatar,
-            onUpdateAvatar = {
-                quickAvatarPicker.launch(
-                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                )
-            },
-            onRemoveAvatar = { onUpdateMyAvatar(null) },
-            onDismiss = { showFullMyAvatar = false }
-        )
     }
 
     viewingFriendAvatar?.let { (friendName, friendAvatarBase64) ->

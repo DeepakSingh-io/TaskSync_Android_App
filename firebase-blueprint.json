@@ -2,11 +2,11 @@
   "entities": {
     "UserProfile": {
       "title": "UserProfile",
-      "description": "Private per-user profile storing unique pure 8-digit numeric ID (upgraded automatically from legacy ID-XXXXXX / ID-XXXXXXXX handles), ECDH chat public key, and online visibility preference. Profile photo and theme accent are stored locally and in user Google Drive.",
+      "description": "Private per-user profile keyed by permanent Firebase Auth UID, storing server-allocated unique 8-digit numeric ID (00000000-99999999 as string preserving leading zeros), ECDH chat public key, and online visibility preference.",
       "type": "object",
       "properties": {
         "userId": { "type": "string" },
-        "handle": { "type": "string", "description": "Unique 8-digit numeric ID (XXXXXXXX, e.g. 12345678; reserved 00000000 for migrated ID-E6DP7X / ID-00000000)" },
+        "handle": { "type": "string", "description": "Server-allocated unique 8-digit numeric ID string (00000000-99999999, leading zeros preserved, immutable by clients)" },
         "displayName": { "type": "string" },
         "chatPublicKey": { "type": "string" },
         "showOnlineStatus": { "type": "boolean" },
@@ -18,17 +18,30 @@
     },
     "UserDirectoryEntry": {
       "title": "UserDirectoryEntry",
-      "description": "PII-free exact-ID lookup entry mapping an 8-digit numeric handle (or unmigrated legacy ID-XXXXXX / ID-XXXXXXXX handle) to user UID, display name, and ECDH chat public key (get only, no list).",
+      "description": "Server-managed PII-free exact-ID lookup entry mapping an 8-digit numeric account ID string (00000000-99999999) to permanent Firebase Auth UID, display name, and ECDH chat public key (exact get only, no list, no client writes).",
       "type": "object",
       "properties": {
         "uid": { "type": "string" },
-        "handle": { "type": "string", "description": "Unique 8-digit numeric ID matching the document ID" },
+        "handle": { "type": "string", "description": "Unique 8-digit numeric ID string matching the document ID" },
         "displayName": { "type": "string" },
         "chatPublicKey": { "type": "string" },
         "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp (FieldValue.serverTimestamp())" },
         "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp (FieldValue.serverTimestamp())" }
       },
       "required": ["uid", "handle", "displayName", "createdAt", "updatedAt"]
+    },
+    "AccountIdAlias": {
+      "title": "AccountIdAlias",
+      "description": "Server-managed generic temporary compatibility alias mapping a previously migrated account ID to the account's permanent Firebase Auth UID and canonical 8-digit numeric ID (exact get only, no list, no client writes).",
+      "type": "object",
+      "properties": {
+        "aliasId": { "type": "string", "description": "Previous account ID matching the document ID" },
+        "uid": { "type": "string", "description": "Permanent Firebase Auth UID of the account owner" },
+        "currentHandle": { "type": "string", "description": "Canonical 8-digit numeric account ID string in user_directory" },
+        "expiresAtMillis": { "type": "integer", "description": "Optional epoch millis expiration timestamp (0 means no automatic expiry)" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp (FieldValue.serverTimestamp())" }
+      },
+      "required": ["aliasId", "uid", "currentHandle", "createdAt"]
     },
     "UserPresence": {
       "title": "UserPresence",
@@ -416,7 +429,11 @@
     },
     "/user_directory/{handle}": {
       "schema": { "$ref": "#/entities/UserDirectoryEntry" },
-      "description": "Exact-ID lookup directory keyed by 8-digit numeric ID (get only, list denied)."
+      "description": "Server-managed exact-ID lookup directory keyed by 8-digit numeric ID string (exact get only, list and client writes denied)."
+    },
+    "/account_id_aliases/{aliasId}": {
+      "schema": { "$ref": "#/entities/AccountIdAlias" },
+      "description": "Server-managed generic temporary compatibility aliases for migrated account IDs (exact get only, list and client writes denied)."
     },
     "/user_presence/{userId}": {
       "schema": { "$ref": "#/entities/UserPresence" },

@@ -100,6 +100,8 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.FileProvider
 import coil.compose.AsyncImage
+import coil.request.ImageRequest
+import coil.size.Precision
 import com.example.friends.FriendRecord
 import com.example.friends.FriendStatus
 import com.example.friends.MediaAttachmentHelper
@@ -107,6 +109,8 @@ import com.example.friends.StatusBgColor
 import com.example.friends.StatusInteraction
 import com.example.friends.StatusMediaType
 import com.example.friends.UserPresence
+import com.example.settings.LocalAppSettings
+import com.example.settings.MediaResolutionPolicy
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -470,8 +474,17 @@ fun FullScreenStatusViewer(
                                 )
                             }
                             loadedMediaFile != null -> {
+                                val statusSettings = LocalAppSettings.current
+                                val maxPx = MediaResolutionPolicy.imagePreviewMaxPx(statusSettings.mediaDisplayResolution)
+                                val imageReq = remember(loadedMediaFile!!.absolutePath, maxPx) {
+                                    ImageRequest.Builder(context)
+                                        .data(loadedMediaFile)
+                                        .size(maxPx)
+                                        .precision(Precision.INEXACT)
+                                        .build()
+                                }
                                 AsyncImage(
-                                    model = loadedMediaFile,
+                                    model = imageReq,
                                     contentDescription = current.text.ifBlank { "Photo status" },
                                     contentScale = ContentScale.Fit,
                                     modifier = Modifier.fillMaxSize()

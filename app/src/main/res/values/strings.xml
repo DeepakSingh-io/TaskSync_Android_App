@@ -1,8 +1,5 @@
 <resources>
     <string name="app_name">MediaChat</string>
-    <string name="app_name_my_tasks">Chat Hub</string>
-    <string name="app_name_sync_pro">Media Pro</string>
-    <string name="app_name_daily_hub">Daily Hub</string>
 
     <!-- Auth Screen -->
     <string name="auth_tagline">Offline-first tasks, synced effortlessly.</string>

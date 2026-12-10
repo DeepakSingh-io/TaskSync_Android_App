@@ -148,8 +148,12 @@ import androidx.compose.ui.unit.sp
 import kotlin.math.roundToInt
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.core.content.ContextCompat
 import coil.compose.AsyncImage
+import coil.request.ImageRequest
+import coil.size.Precision
 import com.example.friends.ChatCryptoManager
 import com.example.friends.ChatMessageType
 import com.example.friends.DecryptedChatMessage
@@ -165,6 +169,9 @@ import com.example.media.MediaFileKind
 import com.example.media.MediaFormatClassifier
 import com.example.notifications.NotificationSettingsStore
 import com.example.security.SecurityHardeningHelper
+import com.example.settings.LocalAppSettings
+import com.example.settings.MediaAutoDownloadPolicy
+import com.example.settings.MediaResolutionPolicy
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -795,17 +802,26 @@ fun EncryptedChatScreen(
 
                     if (reversedMessages.isNotEmpty()) {
                         items(reversedMessages, key = { it.id }) { msg ->
-                            // Auto-decrypt inline images for instant thumbnail preview unless user cancelled
-                            LaunchedEffect(msg.id, msg.messageType, msg.deletedForEveryone, msg.localFilePath) {
+                            val chatSettings = LocalAppSettings.current
+                            // Auto-download permitted media types per Wi-Fi / Mobile Data & Data Saver settings
+                            LaunchedEffect(
+                                msg.id,
+                                msg.messageType,
+                                msg.deletedForEveryone,
+                                msg.localFilePath,
+                                chatSettings.wifiAutoDownload,
+                                chatSettings.mobileAutoDownload,
+                                chatSettings.dataSaverEnabled
+                            ) {
                                 val localFile = msg.localFilePath?.let(::File)?.takeIf { it.exists() }
                                 if (localFile != null) {
                                     decryptedFiles[msg.id] = localFile
                                 } else if (!msg.deletedForEveryone &&
-                                    msg.messageType == ChatMessageType.IMAGE &&
                                     msg.hasAttachment &&
                                     decryptedFiles[msg.id] == null &&
                                     downloadProgressByMsgId[msg.id] == null &&
-                                    cancelledDownloadIds[msg.id] != true
+                                    cancelledDownloadIds[msg.id] != true &&
+                                    MediaAutoDownloadPolicy.shouldAutoDownload(context, chatSettings, msg.messageType)
                                 ) {
                                     ensureDecryptedFile(msg, null)
                                 }
@@ -2405,7 +2421,9 @@ private fun WhatsAppMessageBubble(
                         )
                     }
                 }
-                val bubbleStyle = com.example.settings.LocalAppSettings.current.chatBubbleStyle
+                val bubbleContext = LocalContext.current
+                val bubbleSettings = LocalAppSettings.current
+                val bubbleStyle = bubbleSettings.chatBubbleStyle
                 val bubbleCorner = bubbleStyle.cornerDp.dp
                 val bubbleShape = RoundedCornerShape(
                     topStart = if (message.isMine) bubbleCorner else 4.dp,
@@ -2431,6 +2449,22 @@ private fun WhatsAppMessageBubble(
                     !isBorderlessVisualMedia &&
                     !isBorderlessDocument &&
                     bubbleStyle.useGradientOutgoing
+                val bubbleA11ySummary = remember(
+                    message.id,
+                    message.plaintext,
+                    message.deletedForEveryone,
+                    message.deliveryStatus,
+                    decryptedFile?.absolutePath,
+                    downloadProgressPercent,
+                    timeText
+                ) {
+                    AccessibilityDescriptions.chatMessageSummary(
+                        message = message,
+                        timeText = timeText,
+                        isDownloaded = decryptedFile != null,
+                        downloadProgressPercent = downloadProgressPercent
+                    )
+                }
                 Surface(
                     color = when {
                         isPureEdgeToEdgeMedia -> Color.Transparent
@@ -2450,6 +2484,9 @@ private fun WhatsAppMessageBubble(
                     shape = if (isPureEdgeToEdgeMedia) RoundedCornerShape(14.dp) else bubbleShape,
                     modifier = Modifier
                         .widthIn(min = 96.dp, max = 304.dp)
+                        .semantics {
+                            contentDescription = bubbleA11ySummary
+                        }
                         .then(
                             if (useGradient) {
                                 Modifier
@@ -2585,8 +2622,16 @@ private fun WhatsAppMessageBubble(
                             ) {
                                 when {
                                     decryptedFile != null -> {
+                                        val maxImagePx = MediaResolutionPolicy.imagePreviewMaxPx(bubbleSettings.mediaDisplayResolution)
+                                        val imageRequest = remember(decryptedFile.absolutePath, maxImagePx) {
+                                            ImageRequest.Builder(bubbleContext)
+                                                .data(decryptedFile)
+                                                .size(maxImagePx)
+                                                .precision(Precision.INEXACT)
+                                                .build()
+                                        }
                                         AsyncImage(
-                                            model = decryptedFile,
+                                            model = imageRequest,
                                             contentDescription = message.attachmentName ?: "Encrypted photo",
                                             contentScale = ContentScale.Crop,
                                             modifier = Modifier.fillMaxSize()
@@ -2725,13 +2770,15 @@ private fun WhatsAppMessageBubble(
                                 animationSpec = tween(durationMillis = 200),
                                 label = "video_download_progress"
                             )
+                            val maxThumbPx = MediaResolutionPolicy.videoThumbnailMaxPx(bubbleSettings.mediaDisplayResolution)
                             val videoPreview by produceState<Pair<Bitmap?, Float>?>(
                                 initialValue = null,
-                                key1 = decryptedFile?.absolutePath
+                                key1 = decryptedFile?.absolutePath,
+                                key2 = maxThumbPx
                             ) {
                                 value = if (decryptedFile != null && decryptedFile.exists()) {
                                     withContext(Dispatchers.IO) {
-                                        extractVideoThumbnailAndRatio(decryptedFile)
+                                        extractVideoThumbnailAndRatio(decryptedFile, maxThumbPx)
                                     }
                                 } else {
                                     null
@@ -3304,8 +3351,17 @@ private fun PendingMediaUploadBubble(
                         .background(Color.Black.copy(alpha = 0.78f))
                 ) {
                     if (upload.messageType == ChatMessageType.IMAGE && upload.localUri != null) {
+                        val pendingSettings = LocalAppSettings.current
+                        val pendingMaxPx = MediaResolutionPolicy.imagePreviewMaxPx(pendingSettings.mediaDisplayResolution)
+                        val uploadImageReq = remember(upload.localUri, pendingMaxPx) {
+                            ImageRequest.Builder(context)
+                                .data(upload.localUri)
+                                .size(pendingMaxPx)
+                                .precision(Precision.INEXACT)
+                                .build()
+                        }
                         AsyncImage(
-                            model = upload.localUri,
+                            model = uploadImageReq,
                             contentDescription = upload.fileName,
                             contentScale = ContentScale.Crop,
                             modifier = Modifier.fillMaxSize()
@@ -3474,14 +3530,32 @@ private fun readNaturalImageAspectRatio(file: File): Float? {
     }.getOrNull()
 }
 
-private fun extractVideoThumbnailAndRatio(file: File): Pair<Bitmap?, Float>? {
+private fun extractVideoThumbnailAndRatio(
+    file: File,
+    maxDimensionPx: Int = 720
+): Pair<Bitmap?, Float>? {
     val retriever = MediaMetadataRetriever()
     return try {
         retriever.setDataSource(file.absolutePath)
         val rawW = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: 0
         val rawH = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: 0
         val rotation = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull() ?: 0
-        val frame = retriever.getFrameAtTime(0L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+        val rawFrame = retriever.getFrameAtTime(0L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+        val frame = if (rawFrame != null && maxDimensionPx > 0) {
+            val longest = maxOf(rawFrame.width, rawFrame.height)
+            if (longest > maxDimensionPx) {
+                val scale = maxDimensionPx.toFloat() / longest.toFloat()
+                val targetW = (rawFrame.width * scale).roundToInt().coerceAtLeast(1)
+                val targetH = (rawFrame.height * scale).roundToInt().coerceAtLeast(1)
+                val scaled = Bitmap.createScaledBitmap(rawFrame, targetW, targetH, true)
+                if (scaled !== rawFrame) rawFrame.recycle()
+                scaled
+            } else {
+                rawFrame
+            }
+        } else {
+            rawFrame
+        }
         val w = if (rotation == 90 || rotation == 270) rawH else rawW
         val h = if (rotation == 90 || rotation == 270) rawW else rawH
         val ratio = when {

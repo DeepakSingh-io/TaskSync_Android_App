@@ -4,7 +4,7 @@ import android.app.Activity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -24,7 +24,6 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -34,14 +33,17 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import com.example.settings.AppIconStyle
+import com.example.R
 import com.example.settings.AppSettingsStore
 import com.example.ui.theme.BrandHeroNavy
 import com.example.ui.theme.BrandHeroNavyDeep
@@ -75,7 +77,6 @@ object AppLockGuard {
  */
 @Composable
 fun AppLockOverlay(
-    appIconStyle: AppIconStyle,
     onUnlocked: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -148,11 +149,13 @@ fun AppLockOverlay(
                     .fillMaxWidth()
                     .widthIn(max = 360.dp)
             ) {
-                TaskSyncLauncherIconArtwork(
-                    iconStyle = appIconStyle,
-                    sizeDp = 64,
-                    cornerDp = 18,
-                    selected = false
+                Image(
+                    painter = painterResource(id = R.drawable.ic_mediachat_whatsapp_media),
+                    contentDescription = "MediaChat app icon",
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier
+                        .size(64.dp)
+                        .clip(RoundedCornerShape(18.dp))
                 )
 
                 Text(
@@ -160,7 +163,8 @@ fun AppLockOverlay(
                     style = MaterialTheme.typography.headlineSmall,
                     fontWeight = FontWeight.Bold,
                     color = Color.White,
-                    textAlign = TextAlign.Center
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.accessibleHeading()
                 )
 
                 if (errorText != null) {
@@ -168,7 +172,8 @@ fun AppLockOverlay(
                         text = errorText!!,
                         style = MaterialTheme.typography.bodySmall,
                         color = Color.White.copy(alpha = 0.78f),
-                        textAlign = TextAlign.Center
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.accessibleLiveRegion()
                     )
                 }
 

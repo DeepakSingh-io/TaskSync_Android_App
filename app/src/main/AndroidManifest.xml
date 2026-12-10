@@ -17,14 +17,6 @@
     <uses-permission android:name="android.permission.CAMERA" />
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
-    <uses-permission android:name="android.permission.READ_MEDIA_AUDIO" />
-    <uses-permission android:name="android.permission.READ_MEDIA_VIDEO" />
-    <uses-permission
-        android:name="android.permission.READ_EXTERNAL_STORAGE"
-        android:maxSdkVersion="32" />
-    <uses-permission
-        android:name="android.permission.MANAGE_EXTERNAL_STORAGE"
-        tools:ignore="ScopedStorage" />
 
     <uses-feature
         android:name="android.hardware.camera.any"
@@ -50,75 +42,19 @@
             android:theme="@style/Theme.MyApplication"
             android:windowSoftInputMode="adjustResize" />
 
-        <!-- Primary Launcher Aliases: only one alias is enabled at any time so the existing app icon & name change in-place -->
-        <!-- Classic Teal Icon -->
-        <activity-alias android:name=".LauncherClassicTaskSync" android:enabled="true" android:exported="true" android:icon="@mipmap/ic_launcher" android:roundIcon="@mipmap/ic_launcher_round" android:label="@string/app_name" android:targetActivity=".MainActivity">
-            <intent-filter><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent-filter>
-        </activity-alias>
-        <activity-alias android:name=".LauncherClassicMyTasks" android:enabled="false" android:exported="true" android:icon="@mipmap/ic_launcher" android:roundIcon="@mipmap/ic_launcher_round" android:label="@string/app_name_my_tasks" android:targetActivity=".MainActivity">
-            <intent-filter><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent-filter>
-        </activity-alias>
-        <activity-alias android:name=".LauncherClassicSyncPro" android:enabled="false" android:exported="true" android:icon="@mipmap/ic_launcher" android:roundIcon="@mipmap/ic_launcher_round" android:label="@string/app_name_sync_pro" android:targetActivity=".MainActivity">
-            <intent-filter><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent-filter>
-        </activity-alias>
-        <activity-alias android:name=".LauncherClassicDailyHub" android:enabled="false" android:exported="true" android:icon="@mipmap/ic_launcher" android:roundIcon="@mipmap/ic_launcher_round" android:label="@string/app_name_daily_hub" android:targetActivity=".MainActivity">
-            <intent-filter><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent-filter>
-        </activity-alias>
-
-        <!-- Midnight Indigo Icon -->
-        <activity-alias android:name=".LauncherIndigoTaskSync" android:enabled="false" android:exported="true" android:icon="@drawable/ic_app_indigo" android:roundIcon="@drawable/ic_app_indigo" android:label="@string/app_name" android:targetActivity=".MainActivity">
-            <intent-filter><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent-filter>
-        </activity-alias>
-        <activity-alias android:name=".LauncherIndigoMyTasks" android:enabled="false" android:exported="true" android:icon="@drawable/ic_app_indigo" android:roundIcon="@drawable/ic_app_indigo" android:label="@string/app_name_my_tasks" android:targetActivity=".MainActivity">
-            <intent-filter><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent-filter>
-        </activity-alias>
-        <activity-alias android:name=".LauncherIndigoSyncPro" android:enabled="false" android:exported="true" android:icon="@drawable/ic_app_indigo" android:roundIcon="@drawable/ic_app_indigo" android:label="@string/app_name_sync_pro" android:targetActivity=".MainActivity">
-            <intent-filter><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent-filter>
-        </activity-alias>
-        <activity-alias android:name=".LauncherIndigoDailyHub" android:enabled="false" android:exported="true" android:icon="@drawable/ic_app_indigo" android:roundIcon="@drawable/ic_app_indigo" android:label="@string/app_name_daily_hub" android:targetActivity=".MainActivity">
-            <intent-filter><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent-filter>
-        </activity-alias>
-
-        <!-- Sunset Coral Icon -->
-        <activity-alias android:name=".LauncherCoralTaskSync" android:enabled="false" android:exported="true" android:icon="@drawable/ic_app_coral" android:roundIcon="@drawable/ic_app_coral" android:label="@string/app_name" android:targetActivity=".MainActivity">
-            <intent-filter><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent-filter>
-        </activity-alias>
-        <activity-alias android:name=".LauncherCoralMyTasks" android:enabled="false" android:exported="true" android:icon="@drawable/ic_app_coral" android:roundIcon="@drawable/ic_app_coral" android:label="@string/app_name_my_tasks" android:targetActivity=".MainActivity">
-            <intent-filter><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent-filter>
-        </activity-alias>
-        <activity-alias android:name=".LauncherCoralSyncPro" android:enabled="false" android:exported="true" android:icon="@drawable/ic_app_coral" android:roundIcon="@drawable/ic_app_coral" android:label="@string/app_name_sync_pro" android:targetActivity=".MainActivity">
-            <intent-filter><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent-filter>
-        </activity-alias>
-        <activity-alias android:name=".LauncherCoralDailyHub" android:enabled="false" android:exported="true" android:icon="@drawable/ic_app_coral" android:roundIcon="@drawable/ic_app_coral" android:label="@string/app_name_daily_hub" android:targetActivity=".MainActivity">
-            <intent-filter><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent-filter>
-        </activity-alias>
-
-        <!-- Emerald Forest Icon -->
-        <activity-alias android:name=".LauncherEmeraldTaskSync" android:enabled="false" android:exported="true" android:icon="@drawable/ic_app_emerald" android:roundIcon="@drawable/ic_app_emerald" android:label="@string/app_name" android:targetActivity=".MainActivity">
-            <intent-filter><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent-filter>
-        </activity-alias>
-        <activity-alias android:name=".LauncherEmeraldMyTasks" android:enabled="false" android:exported="true" android:icon="@drawable/ic_app_emerald" android:roundIcon="@drawable/ic_app_emerald" android:label="@string/app_name_my_tasks" android:targetActivity=".MainActivity">
-            <intent-filter><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent-filter>
-        </activity-alias>
-        <activity-alias android:name=".LauncherEmeraldSyncPro" android:enabled="false" android:exported="true" android:icon="@drawable/ic_app_emerald" android:roundIcon="@drawable/ic_app_emerald" android:label="@string/app_name_sync_pro" android:targetActivity=".MainActivity">
-            <intent-filter><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent-filter>
-        </activity-alias>
-        <activity-alias android:name=".LauncherEmeraldDailyHub" android:enabled="false" android:exported="true" android:icon="@drawable/ic_app_emerald" android:roundIcon="@drawable/ic_app_emerald" android:label="@string/app_name_daily_hub" android:targetActivity=".MainActivity">
-            <intent-filter><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent-filter>
-        </activity-alias>
-
-        <!-- Minimal Mono Icon -->
-        <activity-alias android:name=".LauncherMonoTaskSync" android:enabled="false" android:exported="true" android:icon="@drawable/ic_app_mono" android:roundIcon="@drawable/ic_app_mono" android:label="@string/app_name" android:targetActivity=".MainActivity">
-            <intent-filter><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent-filter>
-        </activity-alias>
-        <activity-alias android:name=".LauncherMonoMyTasks" android:enabled="false" android:exported="true" android:icon="@drawable/ic_app_mono" android:roundIcon="@drawable/ic_app_mono" android:label="@string/app_name_my_tasks" android:targetActivity=".MainActivity">
-            <intent-filter><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent-filter>
-        </activity-alias>
-        <activity-alias android:name=".LauncherMonoSyncPro" android:enabled="false" android:exported="true" android:icon="@drawable/ic_app_mono" android:roundIcon="@drawable/ic_app_mono" android:label="@string/app_name_sync_pro" android:targetActivity=".MainActivity">
-            <intent-filter><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent-filter>
-        </activity-alias>
-        <activity-alias android:name=".LauncherMonoDailyHub" android:enabled="false" android:exported="true" android:icon="@drawable/ic_app_mono" android:roundIcon="@drawable/ic_app_mono" android:label="@string/app_name_daily_hub" android:targetActivity=".MainActivity">
-            <intent-filter><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent-filter>
+        <!-- Primary Launcher Alias (kept enabled to preserve installed home-screen shortcuts) -->
+        <activity-alias
+            android:name=".LauncherClassicTaskSync"
+            android:enabled="true"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher"
+            android:roundIcon="@mipmap/ic_launcher_round"
+            android:label="@string/app_name"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
         </activity-alias>
 
         <!-- Internal-only Foreground Service keeping live WebRTC audio & video calls active -->

@@ -1,12 +1,9 @@
 package com.example.settings
 
 import android.app.KeyguardManager
-import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import android.graphics.Typeface
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
@@ -16,36 +13,24 @@ import android.os.Build
 import android.os.Process
 import android.provider.OpenableColumns
 import android.provider.Settings
+import android.util.Base64
 import android.view.accessibility.AccessibilityManager
 import androidx.compose.runtime.staticCompositionLocalOf
-import androidx.core.content.pm.ShortcutInfoCompat
-import androidx.core.content.pm.ShortcutManagerCompat
-import androidx.core.graphics.drawable.IconCompat
 import com.example.BuildConfig
-import com.example.MainActivity
-import com.example.R
 import com.example.friends.CallSettingsStore
 import com.example.friends.CallVideoResolution
+import com.example.friends.ChatMessageType
 import com.example.friends.CommunicationPreferences
 import com.example.notifications.NotificationPreferences
 import com.example.notifications.NotificationSettingsStore
-import com.example.data.TaskPriority
-import com.example.data.SyncedProject
-import com.example.data.SyncedTask
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import org.json.JSONArray
 import org.json.JSONObject
-import android.util.Base64
 import java.io.File
 import java.security.MessageDigest
 import java.security.SecureRandom
-import javax.crypto.Cipher
-import javax.crypto.SecretKeyFactory
-import javax.crypto.spec.GCMParameterSpec
-import javax.crypto.spec.PBEKeySpec
-import javax.crypto.spec.SecretKeySpec
 
 enum class FontSizePreset(val label: String, val scaleFactor: Float) {
     SMALL("Small", 0.90f),
@@ -115,50 +100,6 @@ enum class ChatBackgroundPattern(val label: String) {
     }
 }
 
-enum class AppIconStyle(
-    val label: String,
-    val primaryHex: Int,
-    val secondaryHex: Int,
-    val aliasPrefix: String
-) {
-    CLASSIC_TEAL("Classic", 0xFF0D9488.toInt(), 0xFF0C1429.toInt(), "Classic"),
-    MIDNIGHT_INDIGO("Indigo", 0xFF4F46E5.toInt(), 0xFF1E1B4B.toInt(), "Indigo"),
-    SUNSET_CORAL("Coral", 0xFFE11D48.toInt(), 0xFF4C0519.toInt(), "Coral"),
-    EMERALD_FOREST("Emerald", 0xFF059669.toInt(), 0xFF064E3B.toInt(), "Emerald"),
-    MINIMAL_MONO("Mono", 0xFF334155.toInt(), 0xFF090D16.toInt(), "Mono");
-
-    companion object {
-        fun fromRaw(raw: String?): AppIconStyle =
-            entries.firstOrNull { it.name.equals(raw, ignoreCase = true) } ?: CLASSIC_TEAL
-    }
-}
-
-enum class AppNamePreset(
-    val label: String,
-    val aliasSuffix: String
-) {
-    TASK_SYNC("MediaChat", "TaskSync"),
-    MY_TASKS("Chat Hub", "MyTasks"),
-    SYNC_PRO("Media Pro", "SyncPro"),
-    DAILY_HUB("Daily Hub", "DailyHub");
-
-    companion object {
-        fun fromRaw(raw: String?): AppNamePreset =
-            entries.firstOrNull { it.name.equals(raw, ignoreCase = true) } ?: TASK_SYNC
-    }
-}
-
-enum class MissedAlarmAction(val label: String, val subtitle: String) {
-    AUTO_SNOOZE("Auto-snooze after 2 min", "Silences and rings again after your snooze duration"),
-    SILENT_NOTIFICATION("Silence after 2 min", "Stops audio and leaves a persistent missed-alarm alert"),
-    KEEP_RINGING("Keep ringing until dismissed", "Continues ringing until you tap Dismiss or Snooze");
-
-    companion object {
-        fun fromRaw(raw: String?): MissedAlarmAction =
-            entries.firstOrNull { it.name.equals(raw, ignoreCase = true) } ?: AUTO_SNOOZE
-    }
-}
-
 enum class MediaDownloadPolicy(val label: String) {
     ALL("All Media"),
     PHOTOS_ONLY("Photos Only"),
@@ -170,26 +111,109 @@ enum class MediaDownloadPolicy(val label: String) {
     }
 }
 
-enum class SyncNetworkPreference(val label: String, val subtitle: String) {
-    WIFI_AND_MOBILE("Wi-Fi & Mobile Data", "Sync tasks and chats immediately on any connection"),
-    WIFI_ONLY("Wi-Fi Only", "Wait for Wi-Fi before running heavy background sync");
+/**
+ * Granular per-media-type auto-download configuration used independently for Wi-Fi
+ * and Mobile Data networks.
+ */
+data class AutoDownloadMediaConfig(
+    val images: Boolean = true,
+    val videos: Boolean = false,
+    val audio: Boolean = false,
+    val documents: Boolean = false
+) {
+    fun allows(messageType: ChatMessageType): Boolean = when (messageType) {
+        ChatMessageType.IMAGE -> images
+        ChatMessageType.VIDEO -> videos
+        ChatMessageType.AUDIO -> audio
+        ChatMessageType.DOCUMENT -> documents
+        ChatMessageType.TEXT -> false
+    }
+
+    fun toTypeList(): List<String> = buildList {
+        if (images) add("IMAGE")
+        if (videos) add("VIDEO")
+        if (audio) add("AUDIO")
+        if (documents) add("DOCUMENT")
+    }
+
+    fun toLegacyPolicy(): MediaDownloadPolicy = when {
+        images && videos && audio && documents -> MediaDownloadPolicy.ALL
+        !images && !videos && !audio && !documents -> MediaDownloadPolicy.NEVER
+        else -> MediaDownloadPolicy.PHOTOS_ONLY
+    }
+
+    fun summaryLabel(): String {
+        val enabled = buildList {
+            if (images) add("Images")
+            if (videos) add("Videos")
+            if (audio) add("Audio")
+            if (documents) add("Documents")
+        }
+        return when {
+            enabled.isEmpty() -> "Manual only"
+            enabled.size == 4 -> "All media"
+            else -> enabled.joinToString(", ")
+        }
+    }
 
     companion object {
-        fun fromRaw(raw: String?): SyncNetworkPreference =
-            entries.firstOrNull { it.name.equals(raw, ignoreCase = true) } ?: WIFI_AND_MOBILE
+        val WIFI_DEFAULT = AutoDownloadMediaConfig(
+            images = true,
+            videos = true,
+            audio = true,
+            documents = true
+        )
+
+        val MOBILE_DEFAULT = AutoDownloadMediaConfig(
+            images = true,
+            videos = false,
+            audio = false,
+            documents = false
+        )
+
+        fun fromLegacyPolicy(policy: MediaDownloadPolicy): AutoDownloadMediaConfig = when (policy) {
+            MediaDownloadPolicy.ALL -> AutoDownloadMediaConfig(
+                images = true,
+                videos = true,
+                audio = true,
+                documents = true
+            )
+            MediaDownloadPolicy.PHOTOS_ONLY -> AutoDownloadMediaConfig(
+                images = true,
+                videos = false,
+                audio = false,
+                documents = false
+            )
+            MediaDownloadPolicy.NEVER -> AutoDownloadMediaConfig(
+                images = false,
+                videos = false,
+                audio = false,
+                documents = false
+            )
+        }
+
+        fun fromTypeList(types: Collection<String>): AutoDownloadMediaConfig {
+            val upper = types.map { it.trim().uppercase() }.toSet()
+            return AutoDownloadMediaConfig(
+                images = "IMAGE" in upper,
+                videos = "VIDEO" in upper,
+                audio = "AUDIO" in upper,
+                documents = "DOCUMENT" in upper
+            )
+        }
     }
 }
 
 enum class ProfileVisibility(val label: String, val subtitle: String) {
-    EVERYONE("Everyone", "Anyone who looks up your profile can view your photo and details"),
-    MUTUAL_FRIENDS("Mutual Friends", "Only accepted mutual friends can view your profile photo and details"),
-    SELECTED_FRIENDS("Selected Contacts", "Only the specific friends you choose can view your profile photo and details");
+    EVERYONE("Everyone", "Anyone who looks up your 8-digit Account ID can view your profile details"),
+    MUTUAL_FRIENDS("Mutual Friends", "Only accepted mutual friends can view your profile and online presence"),
+    SELECTED_FRIENDS("Selected Users", "Only the specific users you choose can view your profile and online presence");
 
     companion object {
         fun fromRaw(raw: String?): ProfileVisibility = when (raw?.uppercase()) {
             "EVERYONE", "EVERYONE_BY_ID" -> EVERYONE
             "MUTUAL_FRIENDS", "FRIENDS_ONLY" -> MUTUAL_FRIENDS
-            "SELECTED_FRIENDS", "HIDDEN" -> SELECTED_FRIENDS
+            "SELECTED_FRIENDS", "SELECTED_USERS", "HIDDEN" -> SELECTED_FRIENDS
             else -> EVERYONE
         }
     }
@@ -219,28 +243,23 @@ enum class VaultAutoLockTimeout(val label: String, val timeoutMs: Long) {
 }
 
 enum class MediaDisplayResolution(val label: String, val subtitle: String, val maxPreviewPx: Int) {
-    DATA_SAVER("Data Saver", "Compact previews for fast scrolling", 720),
-    STANDARD("Standard", "Balanced clarity for chat & media viewing", 1280),
-    HIGH("High Quality", "Full-detail photo & media previews", 2048);
+    DATA_SAVER("Low", "Compact 480px previews & 480p video cap to minimize memory and data", 480),
+    STANDARD("Medium", "Balanced 1080px previews & 1080p video cap for everyday viewing", 1080),
+    HIGH("High", "Full-detail 2048px photo previews & original video playback quality", 2048);
 
     companion object {
-        fun fromRaw(raw: String?): MediaDisplayResolution =
-            entries.firstOrNull { it.name.equals(raw, ignoreCase = true) } ?: STANDARD
+        fun fromRaw(raw: String?): MediaDisplayResolution = when (raw?.trim()?.uppercase()) {
+            "LOW", "DATA_SAVER" -> DATA_SAVER
+            "MEDIUM", "STANDARD" -> STANDARD
+            "HIGH", "HIGH_QUALITY" -> HIGH
+            else -> STANDARD
+        }
     }
 }
 
 data class AppSettings(
-    // Tasks & Actions
-    val defaultTaskPriority: TaskPriority = TaskPriority.MEDIUM,
-    val defaultTasksViewAlarmed: Boolean = false,
-    val confirmBeforeDeleteTask: Boolean = true,
-    val snoozeDurationMinutes: Int = 5,
-    val missedAlarmAction: MissedAlarmAction = MissedAlarmAction.AUTO_SNOOZE,
-    val autoSyncEnabled: Boolean = true,
-
-    // Storage
+    // Vault
     val vaultAutoLockTimeout: VaultAutoLockTimeout = VaultAutoLockTimeout.ONE_MIN,
-    val lastBackupMillis: Long = 0L,
 
     // Appearance
     val fontSizePreset: FontSizePreset = FontSizePreset.NORMAL,
@@ -250,11 +269,6 @@ data class AppSettings(
     val chatBubbleStyle: ChatBubbleStyle = ChatBubbleStyle.ROUNDED,
     val chatWallpaperStyle: ChatWallpaperStyle = ChatWallpaperStyle.DEFAULT,
     val chatBackgroundPattern: ChatBackgroundPattern = ChatBackgroundPattern.SOLID,
-    val appIconStyle: AppIconStyle = AppIconStyle.CLASSIC_TEAL,
-    val appNamePreset: AppNamePreset = AppNamePreset.TASK_SYNC,
-    val customAppName: String = "",
-    val customAppIconPath: String = "",
-    val useCustomAppIdentity: Boolean = false,
 
     // Accessibility
     val accessibilityTextScale: Float = 1.0f,
@@ -265,7 +279,8 @@ data class AppSettings(
 
     // Data & Networks
     val dataSaverEnabled: Boolean = false,
-    val syncNetworkPreference: SyncNetworkPreference = SyncNetworkPreference.WIFI_AND_MOBILE,
+    val wifiAutoDownload: AutoDownloadMediaConfig = AutoDownloadMediaConfig.WIFI_DEFAULT,
+    val mobileAutoDownload: AutoDownloadMediaConfig = AutoDownloadMediaConfig.MOBILE_DEFAULT,
     val autoDownloadWifi: MediaDownloadPolicy = MediaDownloadPolicy.ALL,
     val autoDownloadMobile: MediaDownloadPolicy = MediaDownloadPolicy.PHOTOS_ONLY,
     val allowBackgroundData: Boolean = true,
@@ -276,7 +291,6 @@ data class AppSettings(
     val appLockTimeout: AppLockTimeout = AppLockTimeout.IMMEDIATE,
     val hasAppLockPin: Boolean = false,
     val biometricUnlockEnabled: Boolean = false,
-    val twoStepEnabled: Boolean = false,
     val showLastSeen: Boolean = true,
     val profileVisibility: ProfileVisibility = ProfileVisibility.EVERYONE,
     val selectedProfileViewerUids: Set<String> = emptySet(),
@@ -326,32 +340,12 @@ data class AppBuildMetadata(
     val isSignatureVerified: Boolean
 )
 
-data class RestoredBackupPayload(
-    val tasks: List<RestoredTaskDraft>,
-    val projects: List<RestoredProjectDraft>,
-    val settingsRestored: Boolean
-)
-
-data class RestoredTaskDraft(
-    val title: String,
-    val description: String,
-    val priority: TaskPriority,
-    val completed: Boolean,
-    val dueDateMillis: Long?,
-    val tags: List<String>
-)
-
-data class RestoredProjectDraft(
-    val name: String,
-    val colorKey: String,
-    val iconKey: String
-)
-
 val LocalAppSettings = staticCompositionLocalOf { AppSettings() }
 
 /**
- * Central persistent settings store backing all 10 Settings categories.
- * Reads/writes cleanly to SharedPreferences and exposes a reactive [StateFlow].
+ * Central persistent settings store for MediaChat.
+ * Persists preferences to private SharedPreferences, migrates legacy keys seamlessly,
+ * and exposes a reactive [StateFlow].
  */
 object AppSettingsStore {
     private const val PREFS_NAME = "tasksync_app_settings_v2"
@@ -379,10 +373,44 @@ object AppSettingsStore {
     fun current(context: Context): AppSettings = ensureLoaded(context)
 
     fun update(context: Context, transform: (AppSettings) -> AppSettings): AppSettings {
-        val next = transform(ensureLoaded(context))
-        saveToDisk(context, next)
-        _settingsFlow.value = next
-        return next
+        val currentState = ensureLoaded(context)
+        val rawNext = transform(currentState)
+        val reconciled = reconcileAutoDownloadFields(currentState, rawNext)
+        saveToDisk(context, reconciled)
+        _settingsFlow.value = reconciled
+        return reconciled
+    }
+
+    /**
+     * Clears the in-memory cache so the next [ensureLoaded] reads fresh values from disk.
+     * Used by automated tests to simulate a full process restart.
+     */
+    internal fun resetMemoryCacheForTesting() {
+        synchronized(this) {
+            initialized = false
+            _settingsFlow.value = AppSettings()
+        }
+    }
+
+    private fun reconcileAutoDownloadFields(previous: AppSettings, next: AppSettings): AppSettings {
+        val wifiConfig = when {
+            next.wifiAutoDownload != previous.wifiAutoDownload -> next.wifiAutoDownload
+            next.autoDownloadWifi != previous.autoDownloadWifi ->
+                AutoDownloadMediaConfig.fromLegacyPolicy(next.autoDownloadWifi)
+            else -> next.wifiAutoDownload
+        }
+        val mobileConfig = when {
+            next.mobileAutoDownload != previous.mobileAutoDownload -> next.mobileAutoDownload
+            next.autoDownloadMobile != previous.autoDownloadMobile ->
+                AutoDownloadMediaConfig.fromLegacyPolicy(next.autoDownloadMobile)
+            else -> next.mobileAutoDownload
+        }
+        return next.copy(
+            wifiAutoDownload = wifiConfig,
+            mobileAutoDownload = mobileConfig,
+            autoDownloadWifi = wifiConfig.toLegacyPolicy(),
+            autoDownloadMobile = mobileConfig.toLegacyPolicy()
+        )
     }
 
     fun resetAllSettingsToDefaults(context: Context): AppSettings {
@@ -391,15 +419,13 @@ object AppSettingsStore {
             // Preserve existing App Lock PIN hash status so user is not unexpectedly locked out or stripped of PIN
             hasAppLockPin = currentSec.hasAppLockPin,
             appLockEnabled = false,
-            biometricUnlockEnabled = false,
-            lastBackupMillis = currentSec.lastBackupMillis
+            biometricUnlockEnabled = false
         )
         saveToDisk(context, defaults)
         _settingsFlow.value = defaults
         NotificationSettingsStore.save(context, NotificationPreferences())
         CallSettingsStore.saveCommunicationPreferences(context, CommunicationPreferences())
         CallSettingsStore.saveVideoResolution(context, CallVideoResolution.MEDIUM)
-        applyLauncherIconAndName(context, AppIconStyle.CLASSIC_TEAL, AppNamePreset.TASK_SYNC)
         return defaults
     }
 
@@ -413,15 +439,42 @@ object AppSettingsStore {
         } else {
             fontPreset.scaleFactor.coerceIn(0.85f, 1.35f)
         }
+
+        val legacyWifi = MediaDownloadPolicy.fromRaw(
+            p.getString(KEY_AUTO_DL_WIFI, MediaDownloadPolicy.ALL.name)
+        )
+        val legacyMobile = MediaDownloadPolicy.fromRaw(
+            p.getString(KEY_AUTO_DL_MOBILE, MediaDownloadPolicy.PHOTOS_ONLY.name)
+        )
+
+        // Seamless migration: if granular keys were never persisted yet, initialize them from
+        // the user's legacy Wi-Fi / Mobile Data auto-download setting without losing preferences.
+        val migratedWifi = AutoDownloadMediaConfig.fromLegacyPolicy(legacyWifi)
+        val wifiAutoDownload = if (p.contains(KEY_WIFI_DL_IMAGES)) {
+            AutoDownloadMediaConfig(
+                images = p.getBoolean(KEY_WIFI_DL_IMAGES, migratedWifi.images),
+                videos = p.getBoolean(KEY_WIFI_DL_VIDEOS, migratedWifi.videos),
+                audio = p.getBoolean(KEY_WIFI_DL_AUDIO, migratedWifi.audio),
+                documents = p.getBoolean(KEY_WIFI_DL_DOCUMENTS, migratedWifi.documents)
+            )
+        } else {
+            migratedWifi
+        }
+
+        val migratedMobile = AutoDownloadMediaConfig.fromLegacyPolicy(legacyMobile)
+        val mobileAutoDownload = if (p.contains(KEY_MOBILE_DL_IMAGES)) {
+            AutoDownloadMediaConfig(
+                images = p.getBoolean(KEY_MOBILE_DL_IMAGES, migratedMobile.images),
+                videos = p.getBoolean(KEY_MOBILE_DL_VIDEOS, migratedMobile.videos),
+                audio = p.getBoolean(KEY_MOBILE_DL_AUDIO, migratedMobile.audio),
+                documents = p.getBoolean(KEY_MOBILE_DL_DOCUMENTS, migratedMobile.documents)
+            )
+        } else {
+            migratedMobile
+        }
+
         return AppSettings(
-            defaultTaskPriority = TaskPriority.fromRaw(p.getString(KEY_DEFAULT_TASK_PRIORITY, TaskPriority.MEDIUM.name)),
-            defaultTasksViewAlarmed = p.getBoolean(KEY_DEFAULT_TASKS_ALARMED, false),
-            confirmBeforeDeleteTask = p.getBoolean(KEY_CONFIRM_DELETE_TASK, true),
-            snoozeDurationMinutes = p.getInt(KEY_SNOOZE_MINUTES, 5).coerceIn(1, 60),
-            missedAlarmAction = MissedAlarmAction.fromRaw(p.getString(KEY_MISSED_ALARM_ACTION, MissedAlarmAction.AUTO_SNOOZE.name)),
-            autoSyncEnabled = p.getBoolean(KEY_AUTO_SYNC, true),
             vaultAutoLockTimeout = VaultAutoLockTimeout.fromRaw(p.getString(KEY_VAULT_AUTOLOCK, VaultAutoLockTimeout.ONE_MIN.name)),
-            lastBackupMillis = p.getLong(KEY_LAST_BACKUP_MS, 0L),
             fontSizePreset = fontPreset,
             fontScale = storedFontScale,
             customFontPath = p.getString(KEY_CUSTOM_FONT_PATH, "").orEmpty(),
@@ -429,11 +482,6 @@ object AppSettingsStore {
             chatBubbleStyle = ChatBubbleStyle.fromRaw(p.getString(KEY_CHAT_BUBBLE, ChatBubbleStyle.ROUNDED.name)),
             chatWallpaperStyle = ChatWallpaperStyle.fromRaw(p.getString(KEY_CHAT_WALLPAPER, ChatWallpaperStyle.DEFAULT.name)),
             chatBackgroundPattern = ChatBackgroundPattern.fromRaw(p.getString(KEY_CHAT_BG_PATTERN, ChatBackgroundPattern.SOLID.name)),
-            appIconStyle = AppIconStyle.fromRaw(p.getString(KEY_APP_ICON_STYLE, AppIconStyle.CLASSIC_TEAL.name)),
-            appNamePreset = AppNamePreset.fromRaw(p.getString(KEY_APP_NAME_PRESET, AppNamePreset.TASK_SYNC.name)),
-            customAppName = p.getString(KEY_CUSTOM_APP_NAME, "").orEmpty(),
-            customAppIconPath = p.getString(KEY_CUSTOM_APP_ICON_PATH, "").orEmpty(),
-            useCustomAppIdentity = p.getBoolean(KEY_USE_CUSTOM_APP_IDENTITY, false),
             accessibilityTextScale = p.getFloat(KEY_A11Y_TEXT_SCALE, 1.0f).coerceIn(0.85f, 1.35f),
             screenReaderEnhanced = p.getBoolean(KEY_SCREEN_READER_ENHANCED, false),
             reducedAnimations = p.getBoolean(KEY_REDUCED_ANIMATIONS, false),
@@ -442,16 +490,16 @@ object AppSettingsStore {
                 p.getString(KEY_MEDIA_DISPLAY_RESOLUTION, MediaDisplayResolution.STANDARD.name)
             ),
             dataSaverEnabled = p.getBoolean(KEY_DATA_SAVER, false),
-            syncNetworkPreference = SyncNetworkPreference.fromRaw(p.getString(KEY_SYNC_NET_PREF, SyncNetworkPreference.WIFI_AND_MOBILE.name)),
-            autoDownloadWifi = MediaDownloadPolicy.fromRaw(p.getString(KEY_AUTO_DL_WIFI, MediaDownloadPolicy.ALL.name)),
-            autoDownloadMobile = MediaDownloadPolicy.fromRaw(p.getString(KEY_AUTO_DL_MOBILE, MediaDownloadPolicy.PHOTOS_ONLY.name)),
+            wifiAutoDownload = wifiAutoDownload,
+            mobileAutoDownload = mobileAutoDownload,
+            autoDownloadWifi = wifiAutoDownload.toLegacyPolicy(),
+            autoDownloadMobile = mobileAutoDownload.toLegacyPolicy(),
             allowBackgroundData = p.getBoolean(KEY_ALLOW_BG_DATA, true),
             callLowDataMode = p.getBoolean(KEY_CALL_LOW_DATA, false),
             appLockEnabled = p.getBoolean(KEY_APP_LOCK_ENABLED, false),
             appLockTimeout = AppLockTimeout.fromRaw(p.getString(KEY_APP_LOCK_TIMEOUT, AppLockTimeout.IMMEDIATE.name)),
             hasAppLockPin = hasPin,
             biometricUnlockEnabled = p.getBoolean(KEY_BIOMETRIC_ENABLED, false),
-            twoStepEnabled = false,
             showLastSeen = p.getBoolean(KEY_SHOW_LAST_SEEN, true),
             profileVisibility = ProfileVisibility.fromRaw(p.getString(KEY_PROFILE_VISIBILITY, ProfileVisibility.EVERYONE.name)),
             selectedProfileViewerUids = p.getStringSet(KEY_SELECTED_PROFILE_VIEWERS, emptySet())?.toSet() ?: emptySet(),
@@ -464,14 +512,7 @@ object AppSettingsStore {
     private fun saveToDisk(context: Context, s: AppSettings) {
         val p = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         p.edit()
-            .putString(KEY_DEFAULT_TASK_PRIORITY, s.defaultTaskPriority.name)
-            .putBoolean(KEY_DEFAULT_TASKS_ALARMED, s.defaultTasksViewAlarmed)
-            .putBoolean(KEY_CONFIRM_DELETE_TASK, s.confirmBeforeDeleteTask)
-            .putInt(KEY_SNOOZE_MINUTES, s.snoozeDurationMinutes)
-            .putString(KEY_MISSED_ALARM_ACTION, s.missedAlarmAction.name)
-            .putBoolean(KEY_AUTO_SYNC, s.autoSyncEnabled)
             .putString(KEY_VAULT_AUTOLOCK, s.vaultAutoLockTimeout.name)
-            .putLong(KEY_LAST_BACKUP_MS, s.lastBackupMillis)
             .putString(KEY_FONT_SIZE, s.fontSizePreset.name)
             .putFloat(KEY_FONT_SCALE, s.fontScale)
             .putString(KEY_CUSTOM_FONT_PATH, s.customFontPath)
@@ -479,26 +520,27 @@ object AppSettingsStore {
             .putString(KEY_CHAT_BUBBLE, s.chatBubbleStyle.name)
             .putString(KEY_CHAT_WALLPAPER, s.chatWallpaperStyle.name)
             .putString(KEY_CHAT_BG_PATTERN, s.chatBackgroundPattern.name)
-            .putString(KEY_APP_ICON_STYLE, s.appIconStyle.name)
-            .putString(KEY_APP_NAME_PRESET, s.appNamePreset.name)
-            .putString(KEY_CUSTOM_APP_NAME, s.customAppName)
-            .putString(KEY_CUSTOM_APP_ICON_PATH, s.customAppIconPath)
-            .putBoolean(KEY_USE_CUSTOM_APP_IDENTITY, s.useCustomAppIdentity)
             .putFloat(KEY_A11Y_TEXT_SCALE, s.accessibilityTextScale)
             .putBoolean(KEY_SCREEN_READER_ENHANCED, s.screenReaderEnhanced)
             .putBoolean(KEY_REDUCED_ANIMATIONS, s.reducedAnimations)
             .putBoolean(KEY_HIGH_CONTRAST, s.highContrastMode)
             .putString(KEY_MEDIA_DISPLAY_RESOLUTION, s.mediaDisplayResolution.name)
             .putBoolean(KEY_DATA_SAVER, s.dataSaverEnabled)
-            .putString(KEY_SYNC_NET_PREF, s.syncNetworkPreference.name)
-            .putString(KEY_AUTO_DL_WIFI, s.autoDownloadWifi.name)
-            .putString(KEY_AUTO_DL_MOBILE, s.autoDownloadMobile.name)
+            .putBoolean(KEY_WIFI_DL_IMAGES, s.wifiAutoDownload.images)
+            .putBoolean(KEY_WIFI_DL_VIDEOS, s.wifiAutoDownload.videos)
+            .putBoolean(KEY_WIFI_DL_AUDIO, s.wifiAutoDownload.audio)
+            .putBoolean(KEY_WIFI_DL_DOCUMENTS, s.wifiAutoDownload.documents)
+            .putBoolean(KEY_MOBILE_DL_IMAGES, s.mobileAutoDownload.images)
+            .putBoolean(KEY_MOBILE_DL_VIDEOS, s.mobileAutoDownload.videos)
+            .putBoolean(KEY_MOBILE_DL_AUDIO, s.mobileAutoDownload.audio)
+            .putBoolean(KEY_MOBILE_DL_DOCUMENTS, s.mobileAutoDownload.documents)
+            .putString(KEY_AUTO_DL_WIFI, s.wifiAutoDownload.toLegacyPolicy().name)
+            .putString(KEY_AUTO_DL_MOBILE, s.mobileAutoDownload.toLegacyPolicy().name)
             .putBoolean(KEY_ALLOW_BG_DATA, s.allowBackgroundData)
             .putBoolean(KEY_CALL_LOW_DATA, s.callLowDataMode)
             .putBoolean(KEY_APP_LOCK_ENABLED, s.appLockEnabled)
             .putString(KEY_APP_LOCK_TIMEOUT, s.appLockTimeout.name)
             .putBoolean(KEY_BIOMETRIC_ENABLED, s.biometricUnlockEnabled)
-            .putBoolean(KEY_TWO_STEP_ENABLED, false)
             .putBoolean(KEY_SHOW_LAST_SEEN, s.showLastSeen)
             .putString(KEY_PROFILE_VISIBILITY, s.profileVisibility.name)
             .putStringSet(KEY_SELECTED_PROFILE_VIEWERS, s.selectedProfileViewerUids.toSet())
@@ -508,7 +550,7 @@ object AppSettingsStore {
             .apply()
     }
 
-    // --- App Lock PIN & Two-Step Verification (Salted SHA-256) ---
+    // --- App Lock PIN (Salted SHA-256) ---
 
     private fun hashWithSalt(secret: String, saltB64: String): String {
         val md = MessageDigest.getInstance("SHA-256")
@@ -559,36 +601,6 @@ object AppSettingsStore {
         }
     }
 
-    fun setTwoStepCode(context: Context, code: String) {
-        val salt = generateSalt()
-        val hash = hashWithSalt(code, salt)
-        val sec = context.applicationContext.getSharedPreferences(SECURITY_PREFS_NAME, Context.MODE_PRIVATE)
-        sec.edit()
-            .putString(KEY_TWO_STEP_SALT, salt)
-            .putString(KEY_TWO_STEP_HASH, hash)
-            .apply()
-        update(context) { it.copy(twoStepEnabled = true) }
-    }
-
-    fun verifyTwoStepCode(context: Context, candidate: String): Boolean {
-        val sec = context.applicationContext.getSharedPreferences(SECURITY_PREFS_NAME, Context.MODE_PRIVATE)
-        val salt = sec.getString(KEY_TWO_STEP_SALT, null) ?: return false
-        val expected = sec.getString(KEY_TWO_STEP_HASH, null) ?: return false
-        return MessageDigest.isEqual(
-            hashWithSalt(candidate, salt).toByteArray(Charsets.UTF_8),
-            expected.toByteArray(Charsets.UTF_8)
-        )
-    }
-
-    fun disableTwoStep(context: Context) {
-        val sec = context.applicationContext.getSharedPreferences(SECURITY_PREFS_NAME, Context.MODE_PRIVATE)
-        sec.edit()
-            .remove(KEY_TWO_STEP_SALT)
-            .remove(KEY_TWO_STEP_HASH)
-            .apply()
-        update(context) { it.copy(twoStepEnabled = false) }
-    }
-
     fun canUseDeviceBiometric(context: Context): Boolean {
         val km = context.getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager ?: return false
         return km.isDeviceSecure
@@ -636,310 +648,10 @@ object AppSettingsStore {
         return (before - after).coerceAtLeast(0L)
     }
 
-    fun clearPickedMediaRecents(context: Context): Int {
-        val prefs = context.applicationContext.getSharedPreferences(MEDIA_RECENTS_PREFS, Context.MODE_PRIVATE)
-        val count = prefs.getStringSet("picked_uris", emptySet())?.size ?: 0
-        prefs.edit().remove("picked_uris").apply()
-        return count
-    }
-
     private fun dirSize(file: File?): Long {
         if (file == null || !file.exists()) return 0L
         if (file.isFile) return file.length()
         return file.listFiles()?.sumOf { dirSize(it) } ?: 0L
-    }
-
-    // --- Encrypted Backup & Restore (Password + 24-Char Auth Key, AES-256-GCM) ---
-
-    private const val BACKUP_FORMAT_ENCRYPTED = "TaskSyncEncryptedBackupV1"
-    private const val BACKUP_PBKDF2_ITERATIONS = 100_000
-    private const val BACKUP_AUTH_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
-
-    fun generateBackupAuthKey(): String {
-        val rng = SecureRandom()
-        val raw = CharArray(24) { BACKUP_AUTH_ALPHABET[rng.nextInt(BACKUP_AUTH_ALPHABET.length)] }
-        return String(raw).chunked(4).joinToString("-")
-    }
-
-    private fun normalizeAuthKey(raw: String): String =
-        raw.trim().uppercase().replace("-", "").replace(" ", "")
-
-    private fun deriveBackupAesKey(secret: String, salt: ByteArray): SecretKeySpec {
-        val spec = PBEKeySpec(secret.toCharArray(), salt, BACKUP_PBKDF2_ITERATIONS, 256)
-        val factory = SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256")
-        val bytes = factory.generateSecret(spec).encoded
-        return SecretKeySpec(bytes, "AES")
-    }
-
-    private fun aesGcmEncrypt(key: ByteArray, plaintext: ByteArray): Pair<String, String> {
-        val iv = ByteArray(12).also { SecureRandom().nextBytes(it) }
-        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-        cipher.init(Cipher.ENCRYPT_MODE, SecretKeySpec(key, "AES"), GCMParameterSpec(128, iv))
-        val ciphertext = cipher.doFinal(plaintext)
-        return Base64.encodeToString(iv, Base64.NO_WRAP) to Base64.encodeToString(ciphertext, Base64.NO_WRAP)
-    }
-
-    private fun aesGcmDecrypt(key: ByteArray, ivB64: String, cipherB64: String): ByteArray {
-        val iv = Base64.decode(ivB64, Base64.NO_WRAP)
-        val ciphertext = Base64.decode(cipherB64, Base64.NO_WRAP)
-        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-        cipher.init(Cipher.DECRYPT_MODE, SecretKeySpec(key, "AES"), GCMParameterSpec(128, iv))
-        return cipher.doFinal(ciphertext)
-    }
-
-    private fun buildBackupPayloadJson(
-        tasks: List<SyncedTask>,
-        projects: List<SyncedProject>,
-        settings: AppSettings
-    ): JSONObject = JSONObject().apply {
-        put("app", "TaskSync")
-        put("schemaVersion", 2)
-        put("exportedAtMillis", System.currentTimeMillis())
-        put("appVersion", BuildConfig.VERSION_NAME)
-        put("projects", JSONArray().apply {
-            projects.forEach { sp ->
-                put(JSONObject().apply {
-                    put("name", sp.project.name)
-                    put("colorKey", sp.project.colorKey)
-                    put("iconKey", sp.project.iconKey)
-                })
-            }
-        })
-        put("tasks", JSONArray().apply {
-            tasks.forEach { st ->
-                put(JSONObject().apply {
-                    put("title", st.task.title)
-                    put("description", st.task.description)
-                    put("priority", st.task.priorityEnum.name)
-                    put("completed", st.task.completed)
-                    put("dueDateMillis", st.task.dueDateMillis ?: JSONObject.NULL)
-                    put("tags", JSONArray(st.task.tags))
-                })
-            }
-        })
-        put("settings", JSONObject().apply {
-            put("snoozeDurationMinutes", settings.snoozeDurationMinutes)
-            put("missedAlarmAction", settings.missedAlarmAction.name)
-            put("fontSizePreset", settings.fontSizePreset.name)
-            put("fontScale", settings.fontScale.toDouble())
-            put("chatBubbleStyle", settings.chatBubbleStyle.name)
-            put("chatWallpaperStyle", settings.chatWallpaperStyle.name)
-            put("chatBackgroundPattern", settings.chatBackgroundPattern.name)
-            put("accessibilityTextScale", settings.accessibilityTextScale.toDouble())
-            put("reducedAnimations", settings.reducedAnimations)
-            put("highContrastMode", settings.highContrastMode)
-            put("dataSaverEnabled", settings.dataSaverEnabled)
-            put("readReceiptsEnabled", settings.readReceiptsEnabled)
-        })
-    }
-
-    fun exportEncryptedBackup(
-        context: Context,
-        destUri: Uri,
-        tasks: List<SyncedTask>,
-        projects: List<SyncedProject>,
-        settings: AppSettings,
-        password: String,
-        authKey: String
-    ): Result<Int> = runCatching {
-        require(password.length >= 6) { "Backup password must be at least 6 characters." }
-        val normalizedKey = normalizeAuthKey(authKey)
-        require(normalizedKey.length >= 16) { "Auth key is invalid." }
-
-        val rng = SecureRandom()
-        val masterKey = ByteArray(32).also { rng.nextBytes(it) }
-        val payloadBytes = buildBackupPayloadJson(tasks, projects, settings).toString().toByteArray(Charsets.UTF_8)
-        val (payloadIv, payloadCipher) = aesGcmEncrypt(masterKey, payloadBytes)
-
-        val pwdSalt = ByteArray(16).also { rng.nextBytes(it) }
-        val pwdKek = deriveBackupAesKey(password, pwdSalt).encoded
-        val (pwdIv, pwdWrappedMaster) = aesGcmEncrypt(pwdKek, masterKey)
-
-        val authSalt = ByteArray(16).also { rng.nextBytes(it) }
-        val authKek = deriveBackupAesKey(normalizedKey, authSalt).encoded
-        val (authIv, authWrappedMaster) = aesGcmEncrypt(authKek, masterKey)
-
-        val envelope = JSONObject().apply {
-            put("app", "TaskSync")
-            put("format", BACKUP_FORMAT_ENCRYPTED)
-            put("createdAtMillis", System.currentTimeMillis())
-            put("kdf", "PBKDF2WithHmacSHA256")
-            put("iterations", BACKUP_PBKDF2_ITERATIONS)
-            put("pwdSalt", Base64.encodeToString(pwdSalt, Base64.NO_WRAP))
-            put("pwdIv", pwdIv)
-            put("pwdWrappedKey", pwdWrappedMaster)
-            put("authSalt", Base64.encodeToString(authSalt, Base64.NO_WRAP))
-            put("authIv", authIv)
-            put("authWrappedKey", authWrappedMaster)
-            put("payloadIv", payloadIv)
-            put("payloadCipher", payloadCipher)
-        }
-
-        context.contentResolver.openOutputStream(destUri)?.use { out ->
-            out.write(envelope.toString(2).toByteArray(Charsets.UTF_8))
-        } ?: error("Could not open backup destination")
-
-        masterKey.fill(0)
-        pwdKek.fill(0)
-        authKek.fill(0)
-        update(context) { it.copy(lastBackupMillis = System.currentTimeMillis()) }
-        tasks.size + projects.size
-    }
-
-    fun isBackupFileEncrypted(context: Context, srcUri: Uri): Result<Boolean> = runCatching {
-        val raw = context.contentResolver.openInputStream(srcUri)?.use { input ->
-            input.bufferedReader().readText()
-        } ?: error("Could not read selected backup file")
-        val root = JSONObject(raw)
-        val appId = root.optString("app")
-        require(appId == "TaskSync" || appId == "MediaChat") { "Selected file is not a valid MediaChat backup" }
-        root.optString("format") == BACKUP_FORMAT_ENCRYPTED
-    }
-
-    fun importEncryptedBackup(
-        context: Context,
-        srcUri: Uri,
-        secret: String,
-        useAuthKey: Boolean
-    ): Result<RestoredBackupPayload> = runCatching {
-        val raw = context.contentResolver.openInputStream(srcUri)?.use { input ->
-            input.bufferedReader().readText()
-        } ?: error("Could not read selected backup file")
-        val envelope = JSONObject(raw)
-        val appId = envelope.optString("app")
-        require(appId == "TaskSync" || appId == "MediaChat") { "Selected file is not a valid MediaChat backup" }
-        if (envelope.optString("format") != BACKUP_FORMAT_ENCRYPTED) {
-            return@runCatching parseBackupPayloadObject(context, envelope)
-        }
-
-        val cleanedSecret = if (useAuthKey) normalizeAuthKey(secret) else secret
-        require(cleanedSecret.isNotBlank()) {
-            if (useAuthKey) "Enter your Backup Auth Key." else "Enter your Backup Password."
-        }
-
-        val saltB64 = if (useAuthKey) envelope.getString("authSalt") else envelope.getString("pwdSalt")
-        val wrapIv = if (useAuthKey) envelope.getString("authIv") else envelope.getString("pwdIv")
-        val wrappedKey = if (useAuthKey) envelope.getString("authWrappedKey") else envelope.getString("pwdWrappedKey")
-
-        val kek = deriveBackupAesKey(cleanedSecret, Base64.decode(saltB64, Base64.NO_WRAP)).encoded
-        val masterKey = try {
-            aesGcmDecrypt(kek, wrapIv, wrappedKey)
-        } catch (_: Exception) {
-            kek.fill(0)
-            throw IllegalArgumentException(
-                if (useAuthKey) "Incorrect Auth Key for this backup file." else "Incorrect Password for this backup file."
-            )
-        }
-        kek.fill(0)
-
-        val payloadJsonBytes = try {
-            aesGcmDecrypt(masterKey, envelope.getString("payloadIv"), envelope.getString("payloadCipher"))
-        } finally {
-            masterKey.fill(0)
-        }
-        val payloadRoot = JSONObject(String(payloadJsonBytes, Charsets.UTF_8))
-        parseBackupPayloadObject(context, payloadRoot)
-    }
-
-    fun exportBackupJson(
-        context: Context,
-        destUri: Uri,
-        tasks: List<SyncedTask>,
-        projects: List<SyncedProject>,
-        settings: AppSettings
-    ): Result<Int> = runCatching {
-        val root = buildBackupPayloadJson(tasks, projects, settings)
-        context.contentResolver.openOutputStream(destUri)?.use { out ->
-            out.write(root.toString(2).toByteArray(Charsets.UTF_8))
-        } ?: error("Could not open backup destination")
-        update(context) { it.copy(lastBackupMillis = System.currentTimeMillis()) }
-        tasks.size + projects.size
-    }
-
-    fun importBackupJson(context: Context, srcUri: Uri): Result<RestoredBackupPayload> = runCatching {
-        val raw = context.contentResolver.openInputStream(srcUri)?.use { input ->
-            input.bufferedReader().readText()
-        } ?: error("Could not read selected backup file")
-        val root = JSONObject(raw)
-        val appId = root.optString("app")
-        require(appId == "TaskSync" || appId == "MediaChat") { "Selected file is not a valid MediaChat backup" }
-        require(root.optString("format") != BACKUP_FORMAT_ENCRYPTED) {
-            "This backup is encrypted. Enter your Password or Auth Key to restore."
-        }
-        parseBackupPayloadObject(context, root)
-    }
-
-    private fun parseBackupPayloadObject(context: Context, root: JSONObject): RestoredBackupPayload {
-        val projectsArr = root.optJSONArray("projects") ?: JSONArray()
-        val projects = buildList {
-            for (i in 0 until projectsArr.length()) {
-                val obj = projectsArr.optJSONObject(i) ?: continue
-                val name = obj.optString("name").trim()
-                if (name.isNotEmpty()) {
-                    add(
-                        RestoredProjectDraft(
-                            name = name,
-                            colorKey = obj.optString("colorKey", "TEAL"),
-                            iconKey = obj.optString("iconKey", "FOLDER")
-                        )
-                    )
-                }
-            }
-        }
-
-        val tasksArr = root.optJSONArray("tasks") ?: JSONArray()
-        val tasks = buildList {
-            for (i in 0 until tasksArr.length()) {
-                val obj = tasksArr.optJSONObject(i) ?: continue
-                val title = obj.optString("title").trim()
-                if (title.isNotEmpty()) {
-                    val tagsArr = obj.optJSONArray("tags")
-                    val tags = buildList {
-                        if (tagsArr != null) {
-                            for (j in 0 until tagsArr.length()) {
-                                val t = tagsArr.optString(j).trim()
-                                if (t.isNotEmpty()) add(t)
-                            }
-                        }
-                    }
-                    val due = if (obj.isNull("dueDateMillis")) null else obj.optLong("dueDateMillis").takeIf { it > 0L }
-                    add(
-                        RestoredTaskDraft(
-                            title = title,
-                            description = obj.optString("description", ""),
-                            priority = TaskPriority.fromRaw(obj.optString("priority", TaskPriority.MEDIUM.name)),
-                            completed = obj.optBoolean("completed", false),
-                            dueDateMillis = due,
-                            tags = tags
-                        )
-                    )
-                }
-            }
-        }
-
-        val settingsObj = root.optJSONObject("settings")
-        var settingsRestored = false
-        if (settingsObj != null) {
-            update(context) { cur ->
-                cur.copy(
-                    snoozeDurationMinutes = settingsObj.optInt("snoozeDurationMinutes", cur.snoozeDurationMinutes).coerceIn(1, 60),
-                    missedAlarmAction = MissedAlarmAction.fromRaw(settingsObj.optString("missedAlarmAction", cur.missedAlarmAction.name)),
-                    fontSizePreset = FontSizePreset.fromRaw(settingsObj.optString("fontSizePreset", cur.fontSizePreset.name)),
-                    fontScale = settingsObj.optDouble("fontScale", cur.fontScale.toDouble()).toFloat().coerceIn(0.85f, 1.35f),
-                    chatBubbleStyle = ChatBubbleStyle.fromRaw(settingsObj.optString("chatBubbleStyle", cur.chatBubbleStyle.name)),
-                    chatWallpaperStyle = ChatWallpaperStyle.fromRaw(settingsObj.optString("chatWallpaperStyle", cur.chatWallpaperStyle.name)),
-                    chatBackgroundPattern = ChatBackgroundPattern.fromRaw(settingsObj.optString("chatBackgroundPattern", cur.chatBackgroundPattern.name)),
-                    accessibilityTextScale = settingsObj.optDouble("accessibilityTextScale", cur.accessibilityTextScale.toDouble()).toFloat().coerceIn(0.85f, 1.40f),
-                    reducedAnimations = settingsObj.optBoolean("reducedAnimations", cur.reducedAnimations),
-                    highContrastMode = settingsObj.optBoolean("highContrastMode", cur.highContrastMode),
-                    dataSaverEnabled = settingsObj.optBoolean("dataSaverEnabled", cur.dataSaverEnabled),
-                    readReceiptsEnabled = settingsObj.optBoolean("readReceiptsEnabled", cur.readReceiptsEnabled)
-                )
-            }
-            settingsRestored = true
-        }
-
-        return RestoredBackupPayload(tasks = tasks, projects = projects, settingsRestored = settingsRestored)
     }
 
     // --- Real Network Usage Statistics (TrafficStats + ConnectivityManager) ---
@@ -1075,12 +787,12 @@ object AppSettingsStore {
             UpdateHistoryEntry(
                 version = "v${BuildConfig.VERSION_NAME} (Build ${BuildConfig.VERSION_CODE})",
                 timestampMillis = getBuildMetadata(context).lastUpdateMillis,
-                summary = "Fixed WebRTC video calling, integrated Turnix TURN relay via Cloudflare Worker, atomic 8-digit Account IDs, and reliability improvements."
+                summary = "Profile visibility enforcement, Background Data & per-media Wi-Fi/Mobile auto-download controls, Media Display Resolution, TalkBack accessibility, WebRTC Turnix TURN, and codebase cleanup."
             ),
             UpdateHistoryEntry(
                 version = "v1.0 (Core Release)",
                 timestampMillis = getBuildMetadata(context).firstInstallMillis,
-                summary = "Offline-first Cloud Sync Tasks & Custom Alarms, E2E Encrypted Chats, WebRTC Calls, 24h Statuses, and Zero-Knowledge Local Storage Vault."
+                summary = "E2E Encrypted Chats, WebRTC Calls, 24h Statuses, Atomic 8-digit Account IDs, and Zero-Knowledge Local Storage Vault."
             )
         )
         return (dynamic + builtIn).take(10)
@@ -1105,52 +817,6 @@ object AppSettingsStore {
         prefs.edit().putString(KEY_UPDATE_HISTORY_JSON, updated.toString()).apply()
     }
 
-    // --- Real In-Place App Icon & Launcher Name Switcher (Activity-Alias — NEVER duplicates icon) ---
-
-    private fun aliasComponentName(context: Context, style: AppIconStyle, name: AppNamePreset): ComponentName {
-        val className = "com.example.Launcher${style.aliasPrefix}${name.aliasSuffix}"
-        return ComponentName(context.packageName, className)
-    }
-
-    fun applyLauncherIconAndName(
-        context: Context,
-        style: AppIconStyle,
-        namePreset: AppNamePreset
-    ): Boolean {
-        val app = context.applicationContext
-        val pm = app.packageManager
-        val target = aliasComponentName(app, style, namePreset)
-        return runCatching {
-            // Enable the newly selected alias FIRST so the app always has an active launcher entry
-            pm.setComponentEnabledSetting(
-                target,
-                PackageManager.COMPONENT_ENABLED_STATE_ENABLED,
-                PackageManager.DONT_KILL_APP
-            )
-            // Disable all other launcher aliases so only ONE icon exists in the launcher
-            AppIconStyle.entries.forEach { s ->
-                AppNamePreset.entries.forEach { n ->
-                    val candidate = aliasComponentName(app, s, n)
-                    if (candidate != target) {
-                        pm.setComponentEnabledSetting(
-                            candidate,
-                            PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
-                            PackageManager.DONT_KILL_APP
-                        )
-                    }
-                }
-            }
-            update(app) {
-                it.copy(
-                    appIconStyle = style,
-                    appNamePreset = namePreset,
-                    useCustomAppIdentity = false
-                )
-            }
-            true
-        }.getOrDefault(false)
-    }
-
     // --- Local-Only Custom Font Upload (.ttf / .otf — NEVER uploaded to cloud) ---
 
     fun importLocalCustomFont(context: Context, uri: Uri): Result<Pair<String, String>> = runCatching {
@@ -1161,7 +827,6 @@ object AppSettingsStore {
             "Please select a valid .ttf or .otf font file."
         }
         val fontsDir = File(app.filesDir, "custom_fonts").apply { mkdirs() }
-        // Clear old local custom fonts so storage stays clean
         fontsDir.listFiles()?.forEach { it.delete() }
         val ext = displayName.substringAfterLast('.', "ttf").lowercase()
         val destFile = File(fontsDir, "user_font_${System.currentTimeMillis()}.$ext")
@@ -1174,7 +839,6 @@ object AppSettingsStore {
             "Font file is empty or exceeds 25 MB limit."
         }
 
-        // Validate that Android can parse this font file before activating
         try {
             Typeface.createFromFile(destFile)
         } catch (e: Exception) {
@@ -1196,80 +860,6 @@ object AppSettingsStore {
         val app = context.applicationContext
         runCatching { File(app.filesDir, "custom_fonts").deleteRecursively() }
         update(app) { it.copy(customFontPath = "", customFontName = "") }
-    }
-
-    // --- Local-Only Custom App Icon & Custom App Name ---
-
-    fun importCustomAppIconImage(context: Context, uri: Uri): Result<String> = runCatching {
-        val app = context.applicationContext
-        val rawBytes = app.contentResolver.openInputStream(uri)?.use { it.readBytes() }
-            ?: error("Could not read selected image")
-        val decoded = BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size)
-            ?: error("Unsupported image format")
-        val side = minOf(decoded.width, decoded.height).coerceAtLeast(1)
-        val x = (decoded.width - side) / 2
-        val y = (decoded.height - side) / 2
-        val square = Bitmap.createBitmap(decoded, x, y, side, side)
-        val scaled = Bitmap.createScaledBitmap(square, 512, 512, true)
-        val destFile = File(app.filesDir, "custom_app_icon.png")
-        destFile.outputStream().use { out ->
-            scaled.compress(Bitmap.CompressFormat.PNG, 95, out)
-        }
-        if (square !== decoded) square.recycle()
-        if (scaled !== square) scaled.recycle()
-        decoded.recycle()
-        update(app) { it.copy(customAppIconPath = destFile.absolutePath) }
-        destFile.absolutePath
-    }
-
-    fun applyCustomAppIdentity(
-        context: Context,
-        customName: String,
-        customIconPath: String
-    ): Result<Boolean> = runCatching {
-        val app = context.applicationContext
-        val cleanName = customName.trim().take(30)
-        require(cleanName.isNotBlank()) { "Enter a custom app name." }
-
-        update(app) {
-            it.copy(
-                customAppName = cleanName,
-                customAppIconPath = customIconPath,
-                useCustomAppIdentity = true
-            )
-        }
-
-        if (!ShortcutManagerCompat.isRequestPinShortcutSupported(app)) {
-            return@runCatching false
-        }
-
-        val bitmap = customIconPath.takeIf { it.isNotBlank() }?.let { path ->
-            val f = File(path)
-            if (f.exists()) BitmapFactory.decodeFile(f.absolutePath) else null
-        }
-        val iconCompat = if (bitmap != null) {
-            IconCompat.createWithBitmap(bitmap)
-        } else {
-            IconCompat.createWithResource(app, R.mipmap.ic_launcher)
-        }
-
-        val launchIntent = Intent(app, MainActivity::class.java).apply {
-            action = Intent.ACTION_MAIN
-            addCategory(Intent.CATEGORY_LAUNCHER)
-            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
-        }
-
-        val shortcutInfo = ShortcutInfoCompat.Builder(
-            app,
-            "mediachat_custom_${System.currentTimeMillis()}"
-        )
-            .setShortLabel(cleanName)
-            .setLongLabel(cleanName)
-            .setIcon(iconCompat)
-            .setIntent(launchIntent)
-            .build()
-
-        ShortcutManagerCompat.requestPinShortcut(app, shortcutInfo, null)
     }
 
     private fun resolveContentDisplayName(context: Context, uri: Uri): String? {
@@ -1312,35 +902,7 @@ object AppSettingsStore {
         runCatching { context.startActivity(intent) }
     }
 
-    fun openStoreUpdateListing(context: Context): Boolean {
-        val marketIntent = Intent(Intent.ACTION_VIEW, Uri.parse("market://details?id=${context.packageName}")).apply {
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        }
-        return runCatching {
-            context.startActivity(marketIntent)
-            true
-        }.getOrElse {
-            val webIntent = Intent(
-                Intent.ACTION_VIEW,
-                Uri.parse("https://play.google.com/store/apps/details?id=${context.packageName}")
-            ).apply {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            }
-            runCatching {
-                context.startActivity(webIntent)
-                true
-            }.getOrDefault(false)
-        }
-    }
-
-    private const val KEY_DEFAULT_TASK_PRIORITY = "default_task_priority"
-    private const val KEY_DEFAULT_TASKS_ALARMED = "default_tasks_alarmed"
-    private const val KEY_CONFIRM_DELETE_TASK = "confirm_delete_task"
-    private const val KEY_SNOOZE_MINUTES = "snooze_duration_minutes"
-    private const val KEY_MISSED_ALARM_ACTION = "missed_alarm_action"
-    private const val KEY_AUTO_SYNC = "auto_sync_enabled"
     private const val KEY_VAULT_AUTOLOCK = "vault_autolock_timeout"
-    private const val KEY_LAST_BACKUP_MS = "last_backup_millis"
     private const val KEY_FONT_SIZE = "font_size_preset"
     private const val KEY_FONT_SCALE = "font_scale_slider"
     private const val KEY_CUSTOM_FONT_PATH = "custom_font_local_path"
@@ -1348,18 +910,20 @@ object AppSettingsStore {
     private const val KEY_CHAT_BUBBLE = "chat_bubble_style"
     private const val KEY_CHAT_WALLPAPER = "chat_wallpaper_style"
     private const val KEY_CHAT_BG_PATTERN = "chat_bg_pattern"
-    private const val KEY_APP_ICON_STYLE = "app_icon_style"
-    private const val KEY_APP_NAME_PRESET = "app_name_preset"
-    private const val KEY_CUSTOM_APP_NAME = "custom_app_name_local"
-    private const val KEY_CUSTOM_APP_ICON_PATH = "custom_app_icon_local_path"
-    private const val KEY_USE_CUSTOM_APP_IDENTITY = "use_custom_app_identity"
     private const val KEY_A11Y_TEXT_SCALE = "a11y_text_scale"
     private const val KEY_SCREEN_READER_ENHANCED = "screen_reader_enhanced"
     private const val KEY_REDUCED_ANIMATIONS = "reduced_animations"
     private const val KEY_HIGH_CONTRAST = "high_contrast_mode"
     private const val KEY_MEDIA_DISPLAY_RESOLUTION = "media_display_resolution"
     private const val KEY_DATA_SAVER = "data_saver_enabled"
-    private const val KEY_SYNC_NET_PREF = "sync_network_pref"
+    private const val KEY_WIFI_DL_IMAGES = "wifi_dl_images"
+    private const val KEY_WIFI_DL_VIDEOS = "wifi_dl_videos"
+    private const val KEY_WIFI_DL_AUDIO = "wifi_dl_audio"
+    private const val KEY_WIFI_DL_DOCUMENTS = "wifi_dl_documents"
+    private const val KEY_MOBILE_DL_IMAGES = "mobile_dl_images"
+    private const val KEY_MOBILE_DL_VIDEOS = "mobile_dl_videos"
+    private const val KEY_MOBILE_DL_AUDIO = "mobile_dl_audio"
+    private const val KEY_MOBILE_DL_DOCUMENTS = "mobile_dl_documents"
     private const val KEY_AUTO_DL_WIFI = "auto_dl_wifi"
     private const val KEY_AUTO_DL_MOBILE = "auto_dl_mobile"
     private const val KEY_ALLOW_BG_DATA = "allow_bg_data"
@@ -1367,7 +931,6 @@ object AppSettingsStore {
     private const val KEY_APP_LOCK_ENABLED = "app_lock_enabled"
     private const val KEY_APP_LOCK_TIMEOUT = "app_lock_timeout"
     private const val KEY_BIOMETRIC_ENABLED = "biometric_unlock_enabled"
-    private const val KEY_TWO_STEP_ENABLED = "two_step_enabled"
     private const val KEY_SHOW_LAST_SEEN = "show_last_seen"
     private const val KEY_PROFILE_VISIBILITY = "profile_visibility"
     private const val KEY_SELECTED_PROFILE_VIEWERS = "selected_profile_viewer_uids"
@@ -1381,6 +944,4 @@ object AppSettingsStore {
 
     private const val KEY_LOCK_PIN_SALT = "lock_pin_salt"
     private const val KEY_LOCK_PIN_HASH = "lock_pin_hash"
-    private const val KEY_TWO_STEP_SALT = "two_step_salt"
-    private const val KEY_TWO_STEP_HASH = "two_step_hash"
 }

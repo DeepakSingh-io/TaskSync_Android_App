@@ -57,8 +57,10 @@ import com.example.notifications.NotificationSettingsStore
 import com.example.notifications.PushRoutingStateStore
 import com.example.notifications.SocialNotificationHelper
 import com.example.settings.AppSettingsStore
+import com.example.settings.AutoDownloadMediaConfig
 import com.example.settings.MediaDownloadPolicy
 import com.example.settings.ProfileVisibility
+import com.example.settings.ProfileVisibilityPolicy
 import com.example.settings.VaultAutoLockTimeout
 import com.example.ui.theme.AppThemeAccent
 import com.example.ui.theme.ThemePreferenceStore
@@ -419,8 +421,8 @@ class FriendsViewModel(
                                 videoResolution = _callVideoResolution.value,
                                 communicationPreferences = _communicationPreferences.value,
                                 callLowDataMode = curApp.callLowDataMode,
-                                autoDownloadWifi = curApp.autoDownloadWifi,
-                                autoDownloadMobile = curApp.autoDownloadMobile
+                                wifiAutoDownload = curApp.wifiAutoDownload,
+                                mobileAutoDownload = curApp.mobileAutoDownload
                             )
                         }
                         return@collect
@@ -447,19 +449,27 @@ class FriendsViewModel(
                         _communicationPreferences.value = remoteComm
                         CallSettingsStore.saveCommunicationPreferences(appContext, remoteComm)
                     }
-                    val remoteWifi = MediaDownloadPolicy.fromRaw(remote.autoDownloadWifi)
-                    val remoteMobile = MediaDownloadPolicy.fromRaw(remote.autoDownloadMobile)
+                    val remoteWifiConfig = remote.wifiAutoDownloadTypes?.let {
+                        AutoDownloadMediaConfig.fromTypeList(it)
+                    } ?: AutoDownloadMediaConfig.fromLegacyPolicy(
+                        MediaDownloadPolicy.fromRaw(remote.autoDownloadWifi)
+                    )
+                    val remoteMobileConfig = remote.mobileAutoDownloadTypes?.let {
+                        AutoDownloadMediaConfig.fromTypeList(it)
+                    } ?: AutoDownloadMediaConfig.fromLegacyPolicy(
+                        MediaDownloadPolicy.fromRaw(remote.autoDownloadMobile)
+                    )
                     val curApp = AppSettingsStore.settingsFlow.value
                     if (
                         curApp.callLowDataMode != remote.callLowDataMode ||
-                        curApp.autoDownloadWifi != remoteWifi ||
-                        curApp.autoDownloadMobile != remoteMobile
+                        curApp.wifiAutoDownload != remoteWifiConfig ||
+                        curApp.mobileAutoDownload != remoteMobileConfig
                     ) {
                         AppSettingsStore.update(appContext) { cur ->
                             cur.copy(
                                 callLowDataMode = remote.callLowDataMode,
-                                autoDownloadWifi = remoteWifi,
-                                autoDownloadMobile = remoteMobile
+                                wifiAutoDownload = remoteWifiConfig,
+                                mobileAutoDownload = remoteMobileConfig
                             )
                         }
                     }
@@ -471,16 +481,18 @@ class FriendsViewModel(
         videoResolution: CallVideoResolution,
         communicationPreferences: CommunicationPreferences,
         callLowDataMode: Boolean,
-        autoDownloadWifi: MediaDownloadPolicy,
-        autoDownloadMobile: MediaDownloadPolicy
+        wifiAutoDownload: AutoDownloadMediaConfig,
+        mobileAutoDownload: AutoDownloadMediaConfig
     ) {
         viewModelScope.launch {
             repository.saveCallMediaSettings(
                 videoResolution = videoResolution,
                 communicationPreferences = communicationPreferences,
                 callLowDataMode = callLowDataMode,
-                autoDownloadWifi = autoDownloadWifi.name,
-                autoDownloadMobile = autoDownloadMobile.name
+                autoDownloadWifi = wifiAutoDownload.toLegacyPolicy().name,
+                autoDownloadMobile = mobileAutoDownload.toLegacyPolicy().name,
+                wifiAutoDownloadTypes = wifiAutoDownload.toTypeList(),
+                mobileAutoDownloadTypes = mobileAutoDownload.toTypeList()
             )
         }
     }
@@ -503,26 +515,37 @@ class FriendsViewModel(
                             syncAccountPreferencesToServer(
                                 profileVisibility = curApp.profileVisibility,
                                 readReceiptsEnabled = curApp.readReceiptsEnabled,
-                                vaultAutoLockTimeout = curApp.vaultAutoLockTimeout
+                                vaultAutoLockTimeout = curApp.vaultAutoLockTimeout,
+                                selectedProfileViewerUids = curApp.selectedProfileViewerUids
                             )
                         }
                         return@collect
                     }
                     migratedLocalOnce = true
                     val remoteVis = ProfileVisibility.fromRaw(remote.profileVisibility)
+                    val remoteSelected = ProfileVisibilityPolicy.normalizeSelectedViewers(
+                        ownerUid = currentUserId,
+                        selectedViewerUids = remote.selectedProfileViewerUids
+                    ).toSet()
                     val remoteVault = VaultAutoLockTimeout.fromRaw(remote.vaultAutoLockTimeout)
                     val curApp = AppSettingsStore.settingsFlow.value
+                    val visibilityChanged = curApp.profileVisibility != remoteVis ||
+                        curApp.selectedProfileViewerUids != remoteSelected
                     if (
-                        curApp.profileVisibility != remoteVis ||
+                        visibilityChanged ||
                         curApp.readReceiptsEnabled != remote.readReceiptsEnabled ||
                         curApp.vaultAutoLockTimeout != remoteVault
                     ) {
                         AppSettingsStore.update(appContext) { cur ->
                             cur.copy(
                                 profileVisibility = remoteVis,
+                                selectedProfileViewerUids = remoteSelected,
                                 readReceiptsEnabled = remote.readReceiptsEnabled,
                                 vaultAutoLockTimeout = remoteVault
                             )
+                        }
+                        if (visibilityChanged) {
+                            launch { publishCurrentPresence(online = isAppInForeground) }
                         }
                     }
                 }
@@ -532,14 +555,29 @@ class FriendsViewModel(
     fun syncAccountPreferencesToServer(
         profileVisibility: ProfileVisibility,
         readReceiptsEnabled: Boolean,
-        vaultAutoLockTimeout: VaultAutoLockTimeout
+        vaultAutoLockTimeout: VaultAutoLockTimeout,
+        selectedProfileViewerUids: Set<String> = AppSettingsStore.settingsFlow.value.selectedProfileViewerUids
     ) {
         viewModelScope.launch {
+            val normalizedViewers = ProfileVisibilityPolicy.normalizeSelectedViewers(
+                ownerUid = currentUserId,
+                selectedViewerUids = selectedProfileViewerUids
+            )
             repository.saveAccountPreferences(
                 profileVisibility = profileVisibility.name,
                 readReceiptsEnabled = readReceiptsEnabled,
-                vaultAutoLockTimeout = vaultAutoLockTimeout.name
+                vaultAutoLockTimeout = vaultAutoLockTimeout.name,
+                selectedProfileViewerUids = normalizedViewers
             )
+            val handle = _actionState.value.profile?.handle
+            if (!handle.isNullOrBlank()) {
+                repository.syncDirectoryProfileVisibility(
+                    handle = handle,
+                    profileVisibility = profileVisibility,
+                    selectedProfileViewerUids = normalizedViewers
+                )
+            }
+            publishCurrentPresence(online = isAppInForeground)
         }
     }
 
@@ -744,13 +782,16 @@ class FriendsViewModel(
         val friendUids = friends.value.map { it.friendUid }
         val resolvedKey = profile.chatPublicKey?.takeIf { it.isNotBlank() }
             ?: _myPublicKeyReady.value
+        val curSettings = AppSettingsStore.ensureLoaded(appContext)
         repository.publishPresence(
             online = online,
             showOnlineStatus = profile.showOnlineStatus,
             displayName = profile.displayName,
             handle = profile.handle,
             chatPublicKey = resolvedKey,
-            friendUids = friendUids
+            friendUids = friendUids,
+            profileVisibility = curSettings.profileVisibility,
+            selectedProfileViewerUids = curSettings.selectedProfileViewerUids
         )
     }
 
@@ -3382,8 +3423,8 @@ class FriendsViewModel(
             videoResolution = resolution,
             communicationPreferences = _communicationPreferences.value,
             callLowDataMode = curApp.callLowDataMode,
-            autoDownloadWifi = curApp.autoDownloadWifi,
-            autoDownloadMobile = curApp.autoDownloadMobile
+            wifiAutoDownload = curApp.wifiAutoDownload,
+            mobileAutoDownload = curApp.mobileAutoDownload
         )
         _actionState.update {
             it.copy(message = "Call video resolution set to ${resolution.shortLabel}", error = null)
@@ -3398,22 +3439,22 @@ class FriendsViewModel(
             videoResolution = _callVideoResolution.value,
             communicationPreferences = updated,
             callLowDataMode = curApp.callLowDataMode,
-            autoDownloadWifi = curApp.autoDownloadWifi,
-            autoDownloadMobile = curApp.autoDownloadMobile
+            wifiAutoDownload = curApp.wifiAutoDownload,
+            mobileAutoDownload = curApp.mobileAutoDownload
         )
     }
 
     fun syncMediaNetworkPrefsToServer(
         callLowDataMode: Boolean,
-        autoDownloadWifi: MediaDownloadPolicy,
-        autoDownloadMobile: MediaDownloadPolicy
+        wifiAutoDownload: AutoDownloadMediaConfig,
+        mobileAutoDownload: AutoDownloadMediaConfig
     ) {
         persistCallMediaSettingsToServer(
             videoResolution = _callVideoResolution.value,
             communicationPreferences = _communicationPreferences.value,
             callLowDataMode = callLowDataMode,
-            autoDownloadWifi = autoDownloadWifi,
-            autoDownloadMobile = autoDownloadMobile
+            wifiAutoDownload = wifiAutoDownload,
+            mobileAutoDownload = mobileAutoDownload
         )
     }
 
@@ -3429,8 +3470,8 @@ class FriendsViewModel(
             videoResolution = defaultRes,
             communicationPreferences = defaultComm,
             callLowDataMode = false,
-            autoDownloadWifi = MediaDownloadPolicy.ALL,
-            autoDownloadMobile = MediaDownloadPolicy.PHOTOS_ONLY
+            wifiAutoDownload = AutoDownloadMediaConfig.WIFI_DEFAULT,
+            mobileAutoDownload = AutoDownloadMediaConfig.MOBILE_DEFAULT
         )
     }
 

@@ -18,6 +18,7 @@ import androidx.work.WorkManager
 import com.example.BuildConfig
 import com.example.notifications.NotificationSettingsStore
 import com.example.settings.AppSettingsStore
+import com.example.settings.BackgroundDataPolicy
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -189,12 +190,13 @@ object AppUpdateManager {
         val app = context.applicationContext
         syncSnapshot(app)
         val settings = AppSettingsStore.ensureLoaded(app)
+        val allowBackground = BackgroundDataPolicy.isNonEssentialBackgroundDataAllowed(app, settings)
         schedulePeriodicAutoUpdateCheck(
             context = app,
-            enabled = settings.autoUpdateChecksEnabled,
+            enabled = settings.autoUpdateChecksEnabled && settings.allowBackgroundData,
             wifiOnly = settings.wifiOnlyUpdatesEnabled
         )
-        if (!settings.autoUpdateChecksEnabled) return
+        if (!settings.autoUpdateChecksEnabled || !allowBackground) return
         if (resolveConfig(app).manifestUrl.isBlank()) return
 
         val prefs = app.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -216,8 +218,10 @@ object AppUpdateManager {
         enabled: Boolean,
         wifiOnly: Boolean
     ) {
-        val workManager = runCatching { WorkManager.getInstance(context.applicationContext) }.getOrNull() ?: return
-        if (!enabled) {
+        val app = context.applicationContext
+        val workManager = runCatching { WorkManager.getInstance(app) }.getOrNull() ?: return
+        val allowBgData = AppSettingsStore.ensureLoaded(app).allowBackgroundData
+        if (!enabled || !allowBgData) {
             workManager.cancelUniqueWork(PERIODIC_CHECK_WORK_NAME)
             return
         }
@@ -461,6 +465,7 @@ object AppUpdateManager {
     ) {
         val settings = AppSettingsStore.ensureLoaded(app)
         if (!settings.autoUpdateChecksEnabled) return
+        if (!BackgroundDataPolicy.isNonEssentialBackgroundDataAllowed(app, settings)) return
         if (!installLauncher.canRequestPackageInstalls(app)) return
         if (settings.wifiOnlyUpdatesEnabled && !isUnmeteredNetworkProvider(app)) return
 

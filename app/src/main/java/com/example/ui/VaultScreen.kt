@@ -115,12 +115,18 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import coil.compose.AsyncImage
+import coil.request.ImageRequest
+import coil.size.Precision
 import com.example.media.LocalMediaItem
 import com.example.media.MediaCategory
 import com.example.media.MediaFileKind
 import com.example.media.MediaFormatClassifier
 import com.example.security.SecurityHardeningHelper
+import com.example.settings.LocalAppSettings
+import com.example.settings.MediaResolutionPolicy
 import com.example.ui.theme.AccentAmber
 import com.example.ui.theme.AccentCoral
 import com.example.ui.theme.AccentIndigo
@@ -606,8 +612,17 @@ fun VaultScreen(
                 modifier = Modifier.fillMaxSize()
             ) {
                 Box(modifier = Modifier.fillMaxSize()) {
+                    val vaultSettings = LocalAppSettings.current
+                    val maxPreviewPx = MediaResolutionPolicy.imagePreviewMaxPx(vaultSettings.mediaDisplayResolution)
+                    val vaultPreviewRequest = remember(file.absolutePath, maxPreviewPx) {
+                        ImageRequest.Builder(context)
+                            .data(file)
+                            .size(maxPreviewPx)
+                            .precision(Precision.INEXACT)
+                            .build()
+                    }
                     AsyncImage(
-                        model = file,
+                        model = vaultPreviewRequest,
                         contentDescription = item.originalName,
                         contentScale = ContentScale.Fit,
                         modifier = Modifier.fillMaxSize()
@@ -1376,7 +1391,9 @@ private fun UnlockedStorageIndexContent(
                     color = MaterialTheme.colorScheme.primaryContainer,
                     contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
                     shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .accessibleLiveRegion()
                 ) {
                     Text(
                         text = uiState.statusMessage,
@@ -1393,7 +1410,9 @@ private fun UnlockedStorageIndexContent(
                     color = MaterialTheme.colorScheme.errorContainer,
                     contentColor = MaterialTheme.colorScheme.onErrorContainer,
                     shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .accessibleLiveRegion()
                 ) {
                     Text(
                         text = uiState.errorMessage,
@@ -1750,6 +1769,9 @@ private fun VaultFileCard(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(16.dp))
+            .semantics {
+                contentDescription = AccessibilityDescriptions.vaultFileSummary(item, isSelected)
+            }
             .combinedClickable(
                 onClick = onOpen,
                 onLongClick = onLongPress

@@ -3,6 +3,8 @@ package com.example.friends
 import com.example.data.OperationType
 import com.example.data.TaskPriority
 import com.example.data.handleFirestoreError
+import com.example.settings.ProfileVisibility
+import com.example.settings.ProfileVisibilityPolicy
 import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.auth
@@ -186,15 +188,20 @@ class FriendRepository(
         displayName: String? = null,
         handle: String? = null,
         chatPublicKey: String? = null,
-        friendUids: List<String>
+        friendUids: List<String>,
+        profileVisibility: ProfileVisibility = ProfileVisibility.EVERYONE,
+        selectedProfileViewerUids: Collection<String> = emptySet()
     ): Result<Unit> {
         val uid = auth.currentUser?.uid
             ?: return Result.failure(IllegalStateException("Not signed in"))
         val docRef = db.collection("user_presence").document(uid)
         return try {
-            val viewers = (listOf(uid) + friendUids.filter { it.isNotBlank() && it != uid })
-                .distinct()
-                .take(100)
+            val viewers = ProfileVisibilityPolicy.computePresenceViewerUids(
+                ownerUid = uid,
+                visibility = profileVisibility,
+                friendUids = friendUids,
+                selectedViewerUids = selectedProfileViewerUids
+            )
             val effectiveOnline = online && showOnlineStatus
             val payload = buildMap<String, Any> {
                 put("uid", uid)
@@ -213,6 +220,7 @@ class FriendRepository(
                 if (!cleanKey.isNullOrEmpty() && cleanKey.length <= 512) {
                     put("chatPublicKey", cleanKey)
                 }
+                put("profileVisibility", profileVisibility.name)
                 put("viewerUids", viewers)
                 put("updatedAt", FieldValue.serverTimestamp())
             }
@@ -226,13 +234,59 @@ class FriendRepository(
         }
     }
 
+    /**
+     * Immediately persists the user's Profile Visibility & Selected Users allowlist onto
+     * `user_directory/{handle}` so Firestore security rules and data-layer lookups enforce
+     * privacy immediately for all other users.
+     */
+    suspend fun syncDirectoryProfileVisibility(
+        handle: String,
+        profileVisibility: ProfileVisibility,
+        selectedProfileViewerUids: Collection<String>
+    ): Result<Unit> {
+        val uid = auth.currentUser?.uid
+            ?: return Result.failure(IllegalStateException("Not signed in"))
+        val normalizedHandle = handle.trim().uppercase()
+        if (!normalizedHandle.matches(ANY_HANDLE_REGEX)) {
+            return Result.success(Unit)
+        }
+        val docRef = db.collection("user_directory").document(normalizedHandle)
+        return try {
+            val normalizedViewers = if (profileVisibility == ProfileVisibility.SELECTED_FRIENDS) {
+                ProfileVisibilityPolicy.normalizeSelectedViewers(uid, selectedProfileViewerUids)
+            } else {
+                emptyList()
+            }
+            docRef.update(
+                mapOf(
+                    "profileVisibility" to profileVisibility.name,
+                    "selectedProfileViewerUids" to normalizedViewers,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, docRef.path)
+            Result.failure(e)
+        }
+    }
+
     suspend fun fetchUserPresence(targetUid: String): UserPresence? {
         if (targetUid.isBlank()) return null
         return runCatching {
-            requireUserId()
+            val viewerUid = requireUserId()
             val snap = db.collection("user_presence").document(targetUid).get().await()
             if (!snap.exists()) null
             else snap.toObject(UserPresence::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                ?.takeIf { presence ->
+                    ProfileVisibilityPolicy.canViewPresence(
+                        viewerUid = viewerUid,
+                        presence = presence,
+                        isMutualFriend = true
+                    )
+                }
         }.getOrNull()
     }
 
@@ -548,6 +602,13 @@ class FriendRepository(
                 .snapshots()
                 .map { snap ->
                     snap.toObjects(UserPresence::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                        .filter { presence ->
+                            ProfileVisibilityPolicy.canViewPresence(
+                                viewerUid = currentUserId,
+                                presence = presence,
+                                isMutualFriend = true
+                            )
+                        }
                         .associateBy { it.uid }
                 }
                 .catch { error -> logFlowError(error, currentUserId, path); throw error }
@@ -556,8 +617,54 @@ class FriendRepository(
 
     suspend fun lookupUserByHandle(rawHandle: String): Result<UserDirectoryEntry?> {
         return try {
-            requireUserId()
-            identityCoordinator.lookupUserByHandle(rawHandle)
+            val viewerUid = requireUserId()
+            val lookupResult = identityCoordinator.lookupUserByHandle(rawHandle)
+            if (lookupResult.isFailure) {
+                val err = lookupResult.exceptionOrNull()
+                val firestoreErr = generateSequence(err) { it.cause }
+                    .filterIsInstance<FirebaseFirestoreException>()
+                    .firstOrNull()
+                // When Firestore security rules deny reading a restricted profile, return null
+                // gracefully instead of leaking profile existence or crashing the lookup.
+                if (firestoreErr?.code == FirebaseFirestoreException.Code.PERMISSION_DENIED) {
+                    return Result.success(null)
+                }
+                return lookupResult
+            }
+            val entry = lookupResult.getOrNull() ?: return Result.success(null)
+            if (entry.uid == viewerUid) return Result.success(entry)
+
+            val visibility = ProfileVisibility.fromRaw(entry.profileVisibility)
+            val isMutualFriend = if (visibility == ProfileVisibility.MUTUAL_FRIENDS) {
+                val iHaveThem = runCatching {
+                    db.collection("users")
+                        .document(viewerUid)
+                        .collection("friends")
+                        .document(entry.uid)
+                        .get()
+                        .await()
+                        .exists()
+                }.getOrDefault(false)
+                if (!iHaveThem) {
+                    false
+                } else {
+                    // Server-side Firestore rules enforce both friend edges atomically; here we
+                    // additionally verify they included us in their presence viewers if published.
+                    val peerPresence = runCatching {
+                        db.collection("user_presence").document(entry.uid).get().await()
+                    }.getOrNull()
+                    peerPresence == null || !peerPresence.exists() ||
+                        (peerPresence.get("viewerUids") as? List<*>)?.contains(viewerUid) == true
+                }
+            } else {
+                false
+            }
+
+            if (!ProfileVisibilityPolicy.canViewDirectoryEntry(viewerUid, entry, isMutualFriend)) {
+                Result.success(null)
+            } else {
+                Result.success(entry)
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -1588,38 +1695,6 @@ class FriendRepository(
         )
     }
 
-    fun observeIncomingSharedItems(userId: String): Flow<List<SharedTaskItem>> = flow {
-        require(userId.isNotBlank())
-        val path = "shared_items"
-        emitAll(
-            db.collection("shared_items")
-                .whereEqualTo("recipientUid", userId)
-                .snapshots()
-                .map { snap ->
-                    snap.toObjects(SharedTaskItem::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
-                        .filter { userId !in it.deletedForUids }
-                        .sortedByDescending { it.createdAt?.seconds ?: Long.MAX_VALUE }
-                }
-                .catch { error -> logFlowError(error, userId, path); throw error }
-        )
-    }
-
-    fun observeOutgoingSharedItems(userId: String): Flow<List<SharedTaskItem>> = flow {
-        require(userId.isNotBlank())
-        val path = "shared_items"
-        emitAll(
-            db.collection("shared_items")
-                .whereEqualTo("senderUid", userId)
-                .snapshots()
-                .map { snap ->
-                    snap.toObjects(SharedTaskItem::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
-                        .filter { userId !in it.deletedForUids }
-                        .sortedByDescending { it.createdAt?.seconds ?: Long.MAX_VALUE }
-                }
-                .catch { error -> logFlowError(error, userId, path); throw error }
-        )
-    }
-
     // --- 24-HOUR FRIEND STATUS UPDATES (TEXT, PHOTO, VIDEO, AUDIO) ---
 
     suspend fun postStatus(
@@ -2252,7 +2327,9 @@ class FriendRepository(
         communicationPreferences: CommunicationPreferences,
         callLowDataMode: Boolean,
         autoDownloadWifi: String,
-        autoDownloadMobile: String
+        autoDownloadMobile: String,
+        wifiAutoDownloadTypes: List<String>? = null,
+        mobileAutoDownloadTypes: List<String>? = null
     ): Result<Unit> {
         val uid = try {
             requireUserId()
@@ -2269,6 +2346,7 @@ class FriendRepository(
                 "ALL", "PHOTOS_ONLY", "NEVER" -> autoDownloadMobile.uppercase()
                 else -> "PHOTOS_ONLY"
             }
+            val allowedMediaTypes = setOf("IMAGE", "VIDEO", "AUDIO", "DOCUMENT")
             val payload = hashMapOf<String, Any>(
                 "videoResolution" to videoResolution.name,
                 "noiseCancellationDefault" to communicationPreferences.noiseCancellationDefault,
@@ -2284,6 +2362,18 @@ class FriendRepository(
                 "autoDownloadMobile" to safeMobile,
                 "updatedAt" to FieldValue.serverTimestamp()
             )
+            if (wifiAutoDownloadTypes != null) {
+                payload["wifiAutoDownloadTypes"] = wifiAutoDownloadTypes
+                    .map { it.trim().uppercase() }
+                    .filter { it in allowedMediaTypes }
+                    .distinct()
+            }
+            if (mobileAutoDownloadTypes != null) {
+                payload["mobileAutoDownloadTypes"] = mobileAutoDownloadTypes
+                    .map { it.trim().uppercase() }
+                    .filter { it in allowedMediaTypes }
+                    .distinct()
+            }
             db.collection("users")
                 .document(uid)
                 .collection("call_media_settings")
@@ -2322,7 +2412,8 @@ class FriendRepository(
     suspend fun saveAccountPreferences(
         profileVisibility: String,
         readReceiptsEnabled: Boolean,
-        vaultAutoLockTimeout: String
+        vaultAutoLockTimeout: String,
+        selectedProfileViewerUids: Collection<String> = emptySet()
     ): Result<Unit> {
         val uid = try {
             requireUserId()
@@ -2339,8 +2430,13 @@ class FriendRepository(
                 "THIRTY_SEC", "ONE_MIN", "TWO_MIN", "FIVE_MIN" -> vaultAutoLockTimeout.uppercase()
                 else -> "ONE_MIN"
             }
+            val safeSelectedViewers = ProfileVisibilityPolicy.normalizeSelectedViewers(
+                ownerUid = uid,
+                selectedViewerUids = selectedProfileViewerUids
+            )
             val payload = hashMapOf<String, Any>(
                 "profileVisibility" to safeVisibility,
+                "selectedProfileViewerUids" to safeSelectedViewers,
                 "readReceiptsEnabled" to readReceiptsEnabled,
                 "vaultAutoLockTimeout" to safeVaultTimeout,
                 "updatedAt" to FieldValue.serverTimestamp()

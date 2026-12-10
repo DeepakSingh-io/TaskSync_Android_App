@@ -37,6 +37,7 @@ import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.FullscreenExit
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -84,12 +85,16 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import coil.compose.AsyncImage
+import coil.request.ImageRequest
+import coil.size.Precision
 import com.example.friends.MediaAttachmentHelper
 import com.example.media.LocalMediaItem
 import com.example.media.MediaCategory
 import com.example.media.MediaFileKind
 import com.example.media.MediaFormatClassifier
 import com.example.media.MediaRepository
+import com.example.settings.LocalAppSettings
+import com.example.settings.MediaResolutionPolicy
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -111,6 +116,17 @@ internal fun ChatNativePhotoViewer(
     file: File,
     onDismiss: () -> Unit
 ) {
+    val context = LocalContext.current
+    val appSettings = LocalAppSettings.current
+    val maxPreviewPx = MediaResolutionPolicy.imagePreviewMaxPx(appSettings.mediaDisplayResolution)
+    val photoRequest = remember(file.absolutePath, maxPreviewPx) {
+        ImageRequest.Builder(context)
+            .data(file)
+            .size(maxPreviewPx)
+            .precision(Precision.INEXACT)
+            .crossfade(false)
+            .build()
+    }
     var scale by remember(file.absolutePath) { mutableFloatStateOf(1f) }
     var offsetX by remember(file.absolutePath) { mutableFloatStateOf(0f) }
     var offsetY by remember(file.absolutePath) { mutableFloatStateOf(0f) }
@@ -158,7 +174,7 @@ internal fun ChatNativePhotoViewer(
                 }
         ) {
             AsyncImage(
-                model = file,
+                model = photoRequest,
                 contentDescription = title,
                 contentScale = ContentScale.Fit,
                 modifier = Modifier
@@ -231,6 +247,7 @@ internal fun ChatNativeVideoViewer(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    val appSettings = LocalAppSettings.current
     val activity = remember(context) { context.findViewerActivity() }
     val lifecycleOwner = LocalLifecycleOwner.current
 
@@ -248,6 +265,17 @@ internal fun ChatNativeVideoViewer(
 
     val exoPlayer = remember(context) {
         ExoPlayer.Builder(context).build()
+    }
+
+    LaunchedEffect(exoPlayer, appSettings.mediaDisplayResolution) {
+        val bounds = MediaResolutionPolicy.maxVideoPlaybackDimensions(appSettings.mediaDisplayResolution)
+        val paramsBuilder = exoPlayer.trackSelectionParameters.buildUpon()
+        if (bounds != null) {
+            paramsBuilder.setMaxVideoSize(bounds.second, bounds.first)
+        } else {
+            paramsBuilder.clearVideoSizeConstraints()
+        }
+        exoPlayer.trackSelectionParameters = paramsBuilder.build()
     }
 
     LaunchedEffect(file.absolutePath) {
@@ -699,3 +727,138 @@ internal fun ChatNativeDocumentViewer(
             .navigationBarsPadding()
     )
 }
+
+/**
+ * Full-screen image viewer used for decrypted Vault images with pinch/double-tap zoom,
+ * MediaDisplayResolution sizing, TalkBack labels, and optional share action.
+ */
+@Composable
+fun InAppImageViewerScreen(
+    item: LocalMediaItem,
+    onBack: () -> Unit,
+    onShare: (() -> Unit)? = null,
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    val appSettings = LocalAppSettings.current
+    val maxPreviewPx = MediaResolutionPolicy.imagePreviewMaxPx(appSettings.mediaDisplayResolution)
+    val imageModel = remember(item.uri, maxPreviewPx) {
+        ImageRequest.Builder(context)
+            .data(item.uri)
+            .size(maxPreviewPx)
+            .precision(Precision.INEXACT)
+            .crossfade(false)
+            .build()
+    }
+    var scale by remember(item.id) { mutableFloatStateOf(1f) }
+    var offsetX by remember(item.id) { mutableFloatStateOf(0f) }
+    var offsetY by remember(item.id) { mutableFloatStateOf(0f) }
+    var showChrome by remember(item.id) { mutableStateOf(true) }
+
+    BackHandler(onBack = onBack)
+
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .background(Color.Black)
+            .pointerInput(item.id) {
+                detectTapGestures(
+                    onTap = { showChrome = !showChrome },
+                    onDoubleTap = {
+                        if (scale > 1.05f) {
+                            scale = 1f
+                            offsetX = 0f
+                            offsetY = 0f
+                        } else {
+                            scale = 2.5f
+                        }
+                    }
+                )
+            }
+            .pointerInput(item.id) {
+                detectTransformGestures { _, pan, zoom, _ ->
+                    val nextScale = (scale * zoom).coerceIn(1f, 4f)
+                    scale = nextScale
+                    if (nextScale > 1.01f) {
+                        val maxX = (size.width * (nextScale - 1f)) / 2f
+                        val maxY = (size.height * (nextScale - 1f)) / 2f
+                        offsetX = (offsetX + pan.x).coerceIn(-maxX, maxX)
+                        offsetY = (offsetY + pan.y).coerceIn(-maxY, maxY)
+                    } else {
+                        offsetX = 0f
+                        offsetY = 0f
+                    }
+                }
+            }
+    ) {
+        AsyncImage(
+            model = imageModel,
+            contentDescription = item.displayName,
+            contentScale = ContentScale.Fit,
+            modifier = Modifier
+                .fillMaxSize()
+                .graphicsLayer {
+                    scaleX = scale
+                    scaleY = scale
+                    translationX = offsetX
+                    translationY = offsetY
+                }
+        )
+
+        AnimatedVisibility(
+            visible = showChrome,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier.align(Alignment.TopCenter)
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(
+                        Brush.verticalGradient(
+                            colors = listOf(Color.Black.copy(alpha = 0.72f), Color.Transparent)
+                        )
+                    )
+                    .statusBarsPadding()
+                    .displayCutoutPadding()
+                    .padding(horizontal = 8.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                IconButton(
+                    onClick = onBack,
+                    modifier = Modifier.testTag("vault_image_viewer_back_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                        contentDescription = "Close image preview",
+                        tint = Color.White
+                    )
+                }
+                Text(
+                    text = item.displayName,
+                    color = Color.White,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(horizontal = 8.dp)
+                )
+                if (onShare != null) {
+                    IconButton(
+                        onClick = onShare,
+                        modifier = Modifier.testTag("vault_image_viewer_share_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Share,
+                            contentDescription = "Share ${item.displayName}",
+                            tint = Color.White
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+

@@ -10,6 +10,7 @@ import androidx.work.WorkerParameters
 import androidx.work.workDataOf
 import com.example.BuildConfig
 import com.example.settings.AppSettingsStore
+import com.example.settings.BackgroundDataPolicy
 import java.io.File
 
 /**
@@ -298,7 +299,9 @@ class AutoUpdateCheckWorker(
 
     override suspend fun doWork(): Result {
         val settings = AppSettingsStore.ensureLoaded(applicationContext)
-        if (!settings.autoUpdateChecksEnabled) {
+        if (!settings.autoUpdateChecksEnabled ||
+            !BackgroundDataPolicy.isNonEssentialBackgroundDataAllowed(applicationContext, settings)
+        ) {
             return Result.success()
         }
         val result = AppUpdateManager.checkForUpdates(

@@ -21,9 +21,11 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -71,6 +73,11 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -122,7 +129,19 @@ internal fun SettingsToggleItem(
         verticalAlignment = Alignment.CenterVertically,
         modifier = Modifier
             .fillMaxWidth()
-            .padding(vertical = 2.dp)
+            .heightIn(min = 48.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .toggleable(
+                value = checked,
+                role = Role.Switch,
+                onValueChange = onCheckedChange
+            )
+            .accessibleSwitchSemantics(
+                label = title,
+                checked = checked,
+                subtitle = subtitle
+            )
+            .padding(vertical = 6.dp)
     ) {
         Box(
             contentAlignment = Alignment.Center,
@@ -142,17 +161,27 @@ internal fun SettingsToggleItem(
             )
         }
         Spacer(modifier = Modifier.width(12.dp))
-        Text(
-            text = title,
-            style = MaterialTheme.typography.titleSmall,
-            fontWeight = FontWeight.Medium,
-            modifier = Modifier.weight(1f)
-        )
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.Medium
+            )
+            if (subtitle.isNotBlank()) {
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
         Spacer(modifier = Modifier.width(8.dp))
         Switch(
             checked = checked,
             onCheckedChange = onCheckedChange,
-            modifier = Modifier.testTag(testTag)
+            modifier = Modifier
+                .clearAndSetSemantics { }
+                .testTag(testTag)
         )
     }
 }
@@ -170,8 +199,13 @@ internal fun SettingsNavRow(
         verticalAlignment = Alignment.CenterVertically,
         modifier = Modifier
             .fillMaxWidth()
+            .heightIn(min = 48.dp)
             .clip(RoundedCornerShape(12.dp))
-            .clickable(onClick = onClick)
+            .clickable(role = Role.Button, onClick = onClick)
+            .semantics(mergeDescendants = true) {
+                role = Role.Button
+                contentDescription = if (subtitle.isNotBlank()) "$title. $subtitle" else title
+            }
             .padding(vertical = 8.dp)
             .testTag(testTag)
     ) {
@@ -190,15 +224,25 @@ internal fun SettingsNavRow(
             )
         }
         Spacer(modifier = Modifier.width(12.dp))
-        Text(
-            text = title,
-            style = MaterialTheme.typography.titleSmall,
-            fontWeight = FontWeight.SemiBold,
-            color = MaterialTheme.colorScheme.onSurface,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f)
-        )
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            if (subtitle.isNotBlank()) {
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
         Icon(
             imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
             contentDescription = null,
@@ -477,193 +521,6 @@ internal fun SettingsCallsPage(
 // Category 3: Tasks & Actions
 // ============================================================================
 
-// ============================================================================
-// Category 4: Private Vault (Replaces Storage: Auto-Lock, Read-Only Data Records,
-//             and Encrypted Backup & Restore with Password & Auth Key)
-// ============================================================================
-
-@Composable
-internal fun SettingsStoragePage(
-    currentUserId: String,
-    appSettings: AppSettings,
-    vaultState: VaultUiState,
-    onUpdateSettings: ((AppSettings) -> AppSettings) -> Unit,
-    onLockVaultNow: () -> Unit,
-    onFeedback: (String) -> Unit,
-    onBack: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    val context = LocalContext.current
-    var breakdown by remember(currentUserId) {
-        mutableStateOf(AppSettingsStore.computeStorageBreakdown(context, currentUserId))
-    }
-
-    LaunchedEffect(currentUserId) {
-        breakdown = AppSettingsStore.computeStorageBreakdown(context, currentUserId)
-    }
-
-    LazyColumn(
-        contentPadding = PaddingValues(bottom = 28.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
-        modifier = modifier
-    ) {
-        item(key = "header") {
-            SettingsSubPageHeader(title = "Vault", onBack = onBack)
-        }
-
-        // 1. Vault Auto-Lock & Authentication
-        item(key = "private_vault_card") {
-            SettingsSectionCard(
-                title = "Vault Auto-Lock",
-                subtitle = "Zero-knowledge AES-256-GCM local file vault security"
-            ) {
-                Text(
-                    text = "Vault Auto-Lock Timeout",
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.Medium
-                )
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState())
-                ) {
-                    VaultAutoLockTimeout.entries.forEach { timeout ->
-                        FilterChip(
-                            selected = appSettings.vaultAutoLockTimeout == timeout,
-                            onClick = {
-                                onUpdateSettings { it.copy(vaultAutoLockTimeout = timeout) }
-                                onFeedback("Vault auto-lock set to ${timeout.label}")
-                            },
-                            label = { Text(timeout.label) },
-                            modifier = Modifier.testTag("vault_autolock_${timeout.name.lowercase()}")
-                        )
-                    }
-                }
-
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Text(
-                        text = if (vaultState.hasRecoveryKey) "24-Char Recovery Key: Active" else "Recovery Key: Configure inside Vault",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.weight(1f)
-                    )
-                    if (vaultState.isUnlocked) {
-                        OutlinedButton(
-                            onClick = {
-                                onLockVaultNow()
-                                onFeedback("Private Vault locked immediately")
-                            },
-                            shape = RoundedCornerShape(10.dp),
-                            modifier = Modifier.testTag("settings_storage_lock_vault_now")
-                        ) {
-                            Text("Lock Now")
-                        }
-                    }
-                }
-            }
-        }
-
-        // 2. Data Records (Read-Only — Vault & local storage footprint)
-        item(key = "data_records_card") {
-            val totalBytes = breakdown.totalManagedBytes.coerceAtLeast(1L)
-            SettingsSectionCard(
-                title = "Data Records",
-                subtitle = "Read-only summary of your local vault and app data footprint"
-            ) {
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    DataRecordCountChip(
-                        label = "Vault Files",
-                        value = if (vaultState.isUnlocked) "${vaultState.items.size}" else "Locked",
-                        modifier = Modifier.weight(1f)
-                    )
-                }
-
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-
-                StorageMetricRow(
-                    label = "Encrypted Vault Storage",
-                    bytes = breakdown.internalVaultBytes,
-                    fraction = (breakdown.internalVaultBytes.toFloat() / totalBytes).coerceIn(0f, 1f)
-                )
-                StorageMetricRow(
-                    label = "App Cache Footprint",
-                    bytes = breakdown.cacheBytes,
-                    fraction = (breakdown.cacheBytes.toFloat() / totalBytes).coerceIn(0f, 1f)
-                )
-                StorageMetricRow(
-                    label = "Preview Buffers",
-                    bytes = breakdown.tempPreviewBytes,
-                    fraction = (breakdown.tempPreviewBytes.toFloat() / totalBytes).coerceIn(0f, 1f)
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun DataRecordCountChip(
-    label: String,
-    value: String,
-    modifier: Modifier = Modifier
-) {
-    Surface(
-        shape = RoundedCornerShape(12.dp),
-        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-        modifier = modifier
-    ) {
-        Column(
-            horizontalAlignment = Alignment.CenterHorizontally,
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 10.dp)
-        ) {
-            Text(
-                text = value,
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.Bold,
-                color = MaterialTheme.colorScheme.primary
-            )
-            Text(
-                text = label,
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-        }
-    }
-}
-
-@Composable
-internal fun StorageMetricRow(label: String, bytes: Long, fraction: Float) {
-    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Row(
-            horizontalArrangement = Arrangement.SpaceBetween,
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Text(text = label, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Medium)
-            Text(
-                text = MediaAttachmentHelper.formatByteSize(bytes),
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.primary,
-                fontWeight = FontWeight.SemiBold
-            )
-        }
-        LinearProgressIndicator(
-            progress = { fraction.coerceIn(0.02f, 1f) },
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(6.dp)
-                .clip(RoundedCornerShape(4.dp))
-        )
-    }
-}
 
 // ============================================================================
 // Category 5: Notifications

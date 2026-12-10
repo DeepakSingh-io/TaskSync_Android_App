@@ -114,6 +114,36 @@ service cloud.firestore {
              data.createdAt <= request.time;
     }
 
+    function isValidOptionalProfileVisibility(data) {
+      return !('profileVisibility' in data) ||
+             data.profileVisibility == null ||
+             (data.profileVisibility is string && data.profileVisibility in ['EVERYONE', 'MUTUAL_FRIENDS', 'SELECTED_FRIENDS']);
+    }
+
+    function isValidOptionalSelectedViewers(data) {
+      return !('selectedProfileViewerUids' in data) ||
+             data.selectedProfileViewerUids == null ||
+             (data.selectedProfileViewerUids is list && data.selectedProfileViewerUids.size() <= 100);
+    }
+
+    function canReadDirectoryProfile(data) {
+      return data.uid == request.auth.uid ||
+             !('profileVisibility' in data) ||
+             data.profileVisibility == null ||
+             data.profileVisibility == 'EVERYONE' ||
+             (
+               data.profileVisibility == 'MUTUAL_FRIENDS' &&
+               exists(/databases/$(database)/documents/users/$(data.uid)/friends/$(request.auth.uid)) &&
+               exists(/databases/$(database)/documents/users/$(request.auth.uid)/friends/$(data.uid))
+             ) ||
+             (
+               data.profileVisibility == 'SELECTED_FRIENDS' &&
+               'selectedProfileViewerUids' in data &&
+               data.selectedProfileViewerUids is list &&
+               request.auth.uid in data.selectedProfileViewerUids
+             );
+    }
+
     function isValidDirectoryEntry(data, handle) {
       return data.uid is string &&
              data.uid == request.auth.uid &&
@@ -123,6 +153,8 @@ service cloud.firestore {
              data.displayName.size() >= 1 &&
              data.displayName.size() <= 60 &&
              isValidOptionalChatKey(data) &&
+             isValidOptionalProfileVisibility(data) &&
+             isValidOptionalSelectedViewers(data) &&
              !('avatarBase64' in data) &&
              data.createdAt is timestamp &&
              data.createdAt <= request.time &&
@@ -167,6 +199,7 @@ service cloud.firestore {
              isValidOptionalDisplayName(data) &&
              isValidOptionalPresenceHandle(data) &&
              isValidOptionalChatKey(data) &&
+             isValidOptionalProfileVisibility(data) &&
              data.viewerUids is list &&
              data.viewerUids.size() >= 1 &&
              data.viewerUids.size() <= 100 &&
@@ -488,6 +521,12 @@ service cloud.firestore {
              data.updatedAt <= request.time;
     }
 
+    function isValidOptionalAutoDownloadTypeList(data, field) {
+      return !(field in data) ||
+             data[field] == null ||
+             (data[field] is list && data[field].size() <= 4 && data[field].hasOnly(['IMAGE', 'VIDEO', 'AUDIO', 'DOCUMENT']));
+    }
+
     function isValidCallMediaSettings(data) {
       return data.videoResolution in ['LOW', 'MEDIUM', 'HIGH', 'AUTO'] &&
              data.noiseCancellationDefault is bool &&
@@ -501,12 +540,15 @@ service cloud.firestore {
              data.callLowDataMode is bool &&
              data.autoDownloadWifi in ['ALL', 'PHOTOS_ONLY', 'NEVER'] &&
              data.autoDownloadMobile in ['ALL', 'PHOTOS_ONLY', 'NEVER'] &&
+             isValidOptionalAutoDownloadTypeList(data, 'wifiAutoDownloadTypes') &&
+             isValidOptionalAutoDownloadTypeList(data, 'mobileAutoDownloadTypes') &&
              data.updatedAt is timestamp &&
              data.updatedAt <= request.time;
     }
 
     function isValidAccountPreferences(data) {
       return data.profileVisibility in ['EVERYONE', 'MUTUAL_FRIENDS', 'SELECTED_FRIENDS'] &&
+             isValidOptionalSelectedViewers(data) &&
              data.readReceiptsEnabled is bool &&
              data.vaultAutoLockTimeout in ['THIRTY_SEC', 'ONE_MIN', 'TWO_MIN', 'FIVE_MIN'] &&
              data.updatedAt is timestamp &&
@@ -527,7 +569,9 @@ service cloud.firestore {
 
     // --- PII-FREE EXACT-ID USER DIRECTORY (ATOMIC TRANSACTIONAL ALLOCATION; EXACT GET ONLY, NO LIST / SCRAPING) ---
     match /user_directory/{handle} {
-      allow get: if isSignedIn() && isValidAnyHandle(handle);
+      allow get: if isSignedIn() &&
+                    isValidAnyHandle(handle) &&
+                    (resource == null || canReadDirectoryProfile(existing()));
       allow list: if false;
 
       // Atomic 1-to-1 reservation paired with users/{uid} in the same Firestore transaction:
@@ -538,7 +582,10 @@ service cloud.firestore {
       allow create: if isSignedIn() &&
                        isValidNewHandle(handle) &&
                        incoming().keys().hasAll(['uid', 'handle', 'displayName', 'createdAt', 'updatedAt']) &&
-                       incoming().keys().hasOnly(['uid', 'handle', 'displayName', 'chatPublicKey', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly([
+                         'uid', 'handle', 'displayName', 'chatPublicKey',
+                         'profileVisibility', 'selectedProfileViewerUids', 'createdAt', 'updatedAt'
+                       ]) &&
                        isValidDirectoryEntry(incoming(), handle) &&
                        !exists(/databases/$(database)/documents/account_id_aliases/$(handle)) &&
                        existsAfter(/databases/$(database)/documents/users/$(request.auth.uid)) &&
@@ -549,18 +596,22 @@ service cloud.firestore {
                          isValidLegacyHandle(get(/databases/$(database)/documents/users/$(request.auth.uid)).data.handle)
                        );
 
-      // Owner-only mutable field sync (displayName, chatPublicKey, legacy avatarBase64 strip); identity fields immutable.
+      // Owner-only mutable field sync (displayName, chatPublicKey, profileVisibility, selectedProfileViewerUids, legacy avatarBase64 strip); identity fields immutable.
       allow update: if isSignedIn() &&
                        isValidAnyHandle(handle) &&
                        existing().uid == request.auth.uid &&
                        incoming().keys().hasAll(['uid', 'handle', 'displayName', 'createdAt', 'updatedAt']) &&
-                       incoming().keys().hasOnly(['uid', 'handle', 'displayName', 'chatPublicKey', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly([
+                         'uid', 'handle', 'displayName', 'chatPublicKey',
+                         'profileVisibility', 'selectedProfileViewerUids', 'createdAt', 'updatedAt'
+                       ]) &&
                        isValidDirectoryEntry(incoming(), handle) &&
                        incoming().uid == existing().uid &&
                        incoming().handle == existing().handle &&
                        incoming().createdAt == existing().createdAt &&
                        incoming().diff(existing()).affectedKeys().hasOnly([
-                         'displayName', 'chatPublicKey', 'avatarBase64', 'updatedAt'
+                         'displayName', 'chatPublicKey', 'profileVisibility',
+                         'selectedProfileViewerUids', 'avatarBase64', 'updatedAt'
                        ]);
 
       // Permitted ONLY when atomically deleting users/{uid} (account deletion) or cleaning up a migrated legacy handle.
@@ -615,13 +666,13 @@ service cloud.firestore {
       allow create: if isOwner(userId) &&
                        isValidId(userId) &&
                        incoming().keys().hasAll(['uid', 'online', 'showOnlineStatus', 'lastSeenMillis', 'viewerUids', 'updatedAt']) &&
-                       incoming().keys().hasOnly(['uid', 'online', 'showOnlineStatus', 'lastSeenMillis', 'displayName', 'handle', 'chatPublicKey', 'viewerUids', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['uid', 'online', 'showOnlineStatus', 'lastSeenMillis', 'displayName', 'handle', 'chatPublicKey', 'profileVisibility', 'viewerUids', 'updatedAt']) &&
                        isValidUserPresence(incoming(), userId);
 
       allow update: if isOwner(userId) &&
                        isValidId(userId) &&
                        incoming().keys().hasAll(['uid', 'online', 'showOnlineStatus', 'lastSeenMillis', 'viewerUids', 'updatedAt']) &&
-                       incoming().keys().hasOnly(['uid', 'online', 'showOnlineStatus', 'lastSeenMillis', 'displayName', 'handle', 'chatPublicKey', 'viewerUids', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['uid', 'online', 'showOnlineStatus', 'lastSeenMillis', 'displayName', 'handle', 'chatPublicKey', 'profileVisibility', 'viewerUids', 'updatedAt']) &&
                        isValidUserPresence(incoming(), userId);
 
       allow delete: if isOwner(userId) && isValidId(userId);
@@ -1255,7 +1306,8 @@ service cloud.firestore {
                                    'videoResolution', 'noiseCancellationDefault', 'startAudioOnSpeaker',
                                    'allowIncomingCalls', 'vibrateOnIncomingCall', 'silenceUnknownCallers',
                                    'mediaShareQuality', 'autoCompressVideos', 'preserveOriginalFilenames',
-                                   'callLowDataMode', 'autoDownloadWifi', 'autoDownloadMobile', 'updatedAt'
+                                   'callLowDataMode', 'autoDownloadWifi', 'autoDownloadMobile',
+                                   'wifiAutoDownloadTypes', 'mobileAutoDownloadTypes', 'updatedAt'
                                  ]) &&
                                  isValidCallMediaSettings(incoming());
 
@@ -1273,7 +1325,8 @@ service cloud.firestore {
                                    'profileVisibility', 'readReceiptsEnabled', 'vaultAutoLockTimeout', 'updatedAt'
                                  ]) &&
                                  incoming().keys().hasOnly([
-                                   'profileVisibility', 'readReceiptsEnabled', 'vaultAutoLockTimeout', 'updatedAt'
+                                   'profileVisibility', 'selectedProfileViewerUids',
+                                   'readReceiptsEnabled', 'vaultAutoLockTimeout', 'updatedAt'
                                  ]) &&
                                  isValidAccountPreferences(incoming());
 

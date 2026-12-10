@@ -67,6 +67,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -211,43 +212,46 @@ class MainActivity : ComponentActivity() {
                 accent = selectedAccent,
                 appSettings = appSettings
             ) {
-                Box(modifier = Modifier.fillMaxSize()) {
-                    // Always keep AppContent mounted underneath AppLockOverlay so backgrounding
-                    // or unlocking NEVER tears down an open chat or resets navigation state.
-                    AppContent(
-                        selectedThemeMode = selectedThemeMode,
-                        onThemeModeChange = { mode ->
-                            selectedThemeMode = mode
-                            ThemePreferenceStore.saveThemeMode(context, mode)
-                        },
-                        selectedAccent = selectedAccent,
-                        onAccentChange = { accent ->
-                            selectedAccent = accent
-                            ThemePreferenceStore.saveAccent(context, accent)
-                        },
-                        appSettings = appSettings,
-                        onUpdateAppSettings = { transform ->
-                            com.example.settings.AppSettingsStore.update(context, transform)
-                        },
-                        pendingOpenChatFriendUid = openChatUid,
-                        onConsumedOpenChatIntent = { pendingOpenChatFriendUid.value = null },
-                        pendingOpenCallId = openCallId,
-                        onConsumedOpenCallIntent = { pendingOpenCallId.value = null },
-                        pendingAutoAnswerCall = autoAnswerCall,
-                        onConsumedAutoAnswerCall = { pendingAutoAnswerCall.value = false },
-                        pendingOpenAppUpdates = openAppUpdates,
-                        onConsumedOpenAppUpdatesIntent = { pendingOpenAppUpdates.value = false },
-                        onActiveChatFriendUidChanged = { uid -> activeOpenChatFriendUid = uid }
-                    )
-
-                    if (isAppLocked && appSettings.appLockEnabled) {
-                        AppLockOverlay(
-                            appIconStyle = appSettings.appIconStyle,
-                            onUnlocked = {
-                                lastPausedMillis = 0L
-                                appLockRequired.value = false
-                            }
+                val screenReaderActive = appSettings.screenReaderEnhanced ||
+                    com.example.settings.AppSettingsStore.isSystemScreenReaderActive(context)
+                CompositionLocalProvider(com.example.ui.LocalScreenReaderMode provides screenReaderActive) {
+                    Box(modifier = Modifier.fillMaxSize()) {
+                        // Always keep AppContent mounted underneath AppLockOverlay so backgrounding
+                        // or unlocking NEVER tears down an open chat or resets navigation state.
+                        AppContent(
+                            selectedThemeMode = selectedThemeMode,
+                            onThemeModeChange = { mode ->
+                                selectedThemeMode = mode
+                                ThemePreferenceStore.saveThemeMode(context, mode)
+                            },
+                            selectedAccent = selectedAccent,
+                            onAccentChange = { accent ->
+                                selectedAccent = accent
+                                ThemePreferenceStore.saveAccent(context, accent)
+                            },
+                            appSettings = appSettings,
+                            onUpdateAppSettings = { transform ->
+                                com.example.settings.AppSettingsStore.update(context, transform)
+                            },
+                            pendingOpenChatFriendUid = openChatUid,
+                            onConsumedOpenChatIntent = { pendingOpenChatFriendUid.value = null },
+                            pendingOpenCallId = openCallId,
+                            onConsumedOpenCallIntent = { pendingOpenCallId.value = null },
+                            pendingAutoAnswerCall = autoAnswerCall,
+                            onConsumedAutoAnswerCall = { pendingAutoAnswerCall.value = false },
+                            pendingOpenAppUpdates = openAppUpdates,
+                            onConsumedOpenAppUpdatesIntent = { pendingOpenAppUpdates.value = false },
+                            onActiveChatFriendUidChanged = { uid -> activeOpenChatFriendUid = uid }
                         )
+
+                        if (isAppLocked && appSettings.appLockEnabled) {
+                            AppLockOverlay(
+                                onUnlocked = {
+                                    lastPausedMillis = 0L
+                                    appLockRequired.value = false
+                                }
+                            )
+                        }
                     }
                 }
             }
@@ -1162,24 +1166,37 @@ private fun AuthenticatedWorkspace(
                                                 onUpdateAppSettings { next }
                                                 if (
                                                     next.callLowDataMode != prev.callLowDataMode ||
-                                                    next.autoDownloadWifi != prev.autoDownloadWifi ||
-                                                    next.autoDownloadMobile != prev.autoDownloadMobile
+                                                    next.wifiAutoDownload != prev.wifiAutoDownload ||
+                                                    next.mobileAutoDownload != prev.mobileAutoDownload
                                                 ) {
                                                     friendsViewModel.syncMediaNetworkPrefsToServer(
                                                         callLowDataMode = next.callLowDataMode,
-                                                        autoDownloadWifi = next.autoDownloadWifi,
-                                                        autoDownloadMobile = next.autoDownloadMobile
+                                                        wifiAutoDownload = next.wifiAutoDownload,
+                                                        mobileAutoDownload = next.mobileAutoDownload
                                                     )
                                                 }
                                                 if (
                                                     next.profileVisibility != prev.profileVisibility ||
+                                                    next.selectedProfileViewerUids != prev.selectedProfileViewerUids ||
                                                     next.readReceiptsEnabled != prev.readReceiptsEnabled ||
                                                     next.vaultAutoLockTimeout != prev.vaultAutoLockTimeout
                                                 ) {
                                                     friendsViewModel.syncAccountPreferencesToServer(
                                                         profileVisibility = next.profileVisibility,
                                                         readReceiptsEnabled = next.readReceiptsEnabled,
-                                                        vaultAutoLockTimeout = next.vaultAutoLockTimeout
+                                                        vaultAutoLockTimeout = next.vaultAutoLockTimeout,
+                                                        selectedProfileViewerUids = next.selectedProfileViewerUids
+                                                    )
+                                                }
+                                                if (
+                                                    next.allowBackgroundData != prev.allowBackgroundData ||
+                                                    next.autoUpdateChecksEnabled != prev.autoUpdateChecksEnabled ||
+                                                    next.wifiOnlyUpdatesEnabled != prev.wifiOnlyUpdatesEnabled
+                                                ) {
+                                                    com.example.update.AppUpdateManager.schedulePeriodicAutoUpdateCheck(
+                                                        context = context,
+                                                        enabled = next.autoUpdateChecksEnabled && next.allowBackgroundData,
+                                                        wifiOnly = next.wifiOnlyUpdatesEnabled
                                                     )
                                                 }
                                             },
@@ -1206,7 +1223,13 @@ private fun AuthenticatedWorkspace(
                                                 friendsViewModel.syncAccountPreferencesToServer(
                                                     profileVisibility = com.example.settings.ProfileVisibility.EVERYONE,
                                                     readReceiptsEnabled = true,
-                                                    vaultAutoLockTimeout = com.example.settings.VaultAutoLockTimeout.ONE_MIN
+                                                    vaultAutoLockTimeout = com.example.settings.VaultAutoLockTimeout.ONE_MIN,
+                                                    selectedProfileViewerUids = emptySet()
+                                                )
+                                                com.example.update.AppUpdateManager.schedulePeriodicAutoUpdateCheck(
+                                                    context = context,
+                                                    enabled = true,
+                                                    wifiOnly = false
                                                 )
                                             },
                                             onChangeAccount = performChangeAccount,

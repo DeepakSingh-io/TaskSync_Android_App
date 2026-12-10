@@ -10,7 +10,10 @@ import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import com.example.data.TaskSyncRepository
+import com.example.friends.CallSettingsStore
 import com.example.friends.CallType
+import com.example.settings.AppSettingsStore
+import com.example.settings.BackgroundDataPolicy
 import com.google.firebase.Firebase
 import com.google.firebase.auth.auth
 import kotlinx.coroutines.tasks.await
@@ -44,59 +47,69 @@ class BackgroundNotificationSyncWorker(
         return try {
             val db = TaskSyncRepository.createConfiguredFirestore(appCtx)
             val nowMs = System.currentTimeMillis()
+            val appSettings = AppSettingsStore.ensureLoaded(appCtx)
+            val allowNonEssentialBg = BackgroundDataPolicy.isNonEssentialBackgroundDataAllowed(appCtx, appSettings)
 
-            // 1. Check unread chat summaries newer than our last notified watermark
-            val lastReadMap = runCatching {
-                val readSnap = db.collection("users")
-                    .document(uid)
-                    .collection("chat_reads")
+            // 1. Check unread chat summaries ONLY when Background Data is allowed and not OS-restricted.
+            if (allowNonEssentialBg) {
+                val lastReadMap = runCatching {
+                    val readSnap = db.collection("users")
+                        .document(uid)
+                        .collection("chat_reads")
+                        .get()
+                        .await()
+                    readSnap.documents.associate { doc ->
+                        val chatId = doc.getString("chatId").orEmpty().ifBlank { doc.id }
+                        val ts = doc.getLong("lastReadAtMillis") ?: 0L
+                        chatId to ts
+                    }
+                }.getOrDefault(emptyMap())
+
+                val chatsSnap = db.collection("friend_chats")
+                    .whereArrayContains("participants", uid)
                     .get()
                     .await()
-                readSnap.documents.associate { doc ->
+
+                for (doc in chatsSnap.documents) {
                     val chatId = doc.getString("chatId").orEmpty().ifBlank { doc.id }
-                    val ts = doc.getLong("lastReadAtMillis") ?: 0L
-                    chatId to ts
-                }
-            }.getOrDefault(emptyMap())
+                    val senderUid = doc.getString("lastMessageSenderUid").orEmpty()
+                    val senderName = doc.getString("lastMessageSenderName").orEmpty().ifBlank { "Chat" }
+                    val lastMessageAt = doc.getLong("lastMessageAtMillis") ?: 0L
+                    val lastMessageType = doc.getString("lastMessageType").orEmpty().ifBlank { "TEXT" }
 
-            val chatsSnap = db.collection("friend_chats")
-                .whereArrayContains("participants", uid)
-                .get()
-                .await()
+                    if (senderUid.isBlank() || senderUid == uid || lastMessageAt <= 0L) continue
+                    if (lastMessageType.equals("DELETED", ignoreCase = true)) continue
+                    if (PushRoutingStateStore.isUserBlocked(appCtx, uid, senderUid)) continue
 
-            for (doc in chatsSnap.documents) {
-                val chatId = doc.getString("chatId").orEmpty().ifBlank { doc.id }
-                val senderUid = doc.getString("lastMessageSenderUid").orEmpty()
-                val senderName = doc.getString("lastMessageSenderName").orEmpty().ifBlank { "Chat" }
-                val lastMessageAt = doc.getLong("lastMessageAtMillis") ?: 0L
-                val lastMessageType = doc.getString("lastMessageType").orEmpty().ifBlank { "TEXT" }
+                    val lastRead = lastReadMap[chatId] ?: 0L
+                    if (lastMessageAt <= lastRead) continue
 
-                if (senderUid.isBlank() || senderUid == uid || lastMessageAt <= 0L) continue
-                if (lastMessageType.equals("DELETED", ignoreCase = true)) continue
-                if (PushRoutingStateStore.isUserBlocked(appCtx, uid, senderUid)) continue
-
-                val lastRead = lastReadMap[chatId] ?: 0L
-                if (lastMessageAt <= lastRead) continue
-
-                val shouldNotify = PushRoutingStateStore.markMessageNotifiedIfNew(
-                    context = appCtx,
-                    userId = uid,
-                    chatId = chatId,
-                    messageId = null,
-                    timestampMillis = lastMessageAt
-                )
-                if (shouldNotify) {
-                    SocialNotificationHelper.showChatMessageNotification(
+                    val shouldNotify = PushRoutingStateStore.markMessageNotifiedIfNew(
                         context = appCtx,
-                        friendUid = senderUid,
-                        senderName = senderName,
-                        messageType = lastMessageType,
-                        chatId = chatId
+                        userId = uid,
+                        chatId = chatId,
+                        messageId = null,
+                        timestampMillis = lastMessageAt
                     )
+                    if (shouldNotify) {
+                        SocialNotificationHelper.showChatMessageNotification(
+                            context = appCtx,
+                            friendUid = senderUid,
+                            senderName = senderName,
+                            messageType = lastMessageType,
+                            chatId = chatId
+                        )
+                    }
                 }
             }
 
-            // 2. Check active ringing incoming calls (within 45s freshness window)
+            // 2. Essential exception: check active ringing incoming calls when incoming calls are enabled
+            // so restricting non-essential background data does not break incoming call alerts.
+            val commPrefs = CallSettingsStore.loadCommunicationPreferences(appCtx)
+            if (!commPrefs.allowIncomingCalls) {
+                return Result.success()
+            }
+
             val callsSnap = db.collection("friend_calls")
                 .whereEqualTo("calleeUid", uid)
                 .whereEqualTo("status", "RINGING")

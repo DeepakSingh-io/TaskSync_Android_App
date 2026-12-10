@@ -36,6 +36,8 @@ data class UserDirectoryEntry(
     val displayName: String = "",
     val chatPublicKey: String? = null,
     val avatarBase64: String? = null,
+    val profileVisibility: String = "EVERYONE",
+    val selectedProfileViewerUids: List<String> = emptyList(),
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 )
@@ -52,6 +54,7 @@ data class UserPresence(
     val displayName: String? = null,
     val handle: String? = null,
     val chatPublicKey: String? = null,
+    val profileVisibility: String = "EVERYONE",
     val viewerUids: List<String> = emptyList(),
     @ServerTimestamp val updatedAt: Timestamp? = null
 ) {
@@ -583,6 +586,8 @@ data class CallMediaSettingsRecord(
     val callLowDataMode: Boolean = false,
     val autoDownloadWifi: String = "ALL",
     val autoDownloadMobile: String = "PHOTOS_ONLY",
+    val wifiAutoDownloadTypes: List<String>? = null,
+    val mobileAutoDownloadTypes: List<String>? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 )
 
@@ -590,6 +595,7 @@ data class CallMediaSettingsRecord(
 @IgnoreExtraProperties
 data class AccountPreferencesRecord(
     val profileVisibility: String = "EVERYONE",
+    val selectedProfileViewerUids: List<String> = emptyList(),
     val readReceiptsEnabled: Boolean = true,
     val vaultAutoLockTimeout: String = "ONE_MIN",
     @ServerTimestamp val updatedAt: Timestamp? = null

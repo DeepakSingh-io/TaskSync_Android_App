@@ -183,12 +183,11 @@ class TurnixIceCredentialProvider internal constructor(
 
             val firstToken = idTokenFetcher.fetchIdToken(false)
             if (firstToken.isNullOrBlank()) {
-                return@withLock buildStunOnlyConfig(
-                    status = TurnRelayStatus.TEMPORARILY_UNAVAILABLE,
-                    userNotice = null
-                )
+                logWarn("Unable to obtain Firebase ID token for TURN credentials; falling back")
+                return@withLock buildStaticOrStunOnlyFallback(TurnRelayStatus.TEMPORARILY_UNAVAILABLE)
             }
 
+            logInfo("Fetching temporary TURN/ICE credentials from Worker")
             var response = runCatching {
                 withContext(Dispatchers.IO) {
                     httpClient.postIceCredentials(rawEndpoint, firstToken)
@@ -196,6 +195,7 @@ class TurnixIceCredentialProvider internal constructor(
             }.getOrNull()
 
             if (response != null && response.statusCode == 401) {
+                logWarn("TURN Worker returned 401; retrying once with refreshed Firebase ID token")
                 val refreshedToken = idTokenFetcher.fetchIdToken(true)
                 if (!refreshedToken.isNullOrBlank()) {
                     response = runCatching {
@@ -207,28 +207,39 @@ class TurnixIceCredentialProvider internal constructor(
             }
 
             if (response == null) {
-                return@withLock buildStunOnlyConfig(
-                    status = TurnRelayStatus.TEMPORARILY_UNAVAILABLE,
-                    userNotice = null
-                )
+                logWarn("TURN Worker network request failed; falling back to static TURN or STUN-only")
+                return@withLock buildStaticOrStunOnlyFallback(TurnRelayStatus.TEMPORARILY_UNAVAILABLE)
             }
 
-            val resolved = parseWorkerResponse(
+            val parsed = parseWorkerResponse(
                 statusCode = response.statusCode,
                 responseBody = response.body,
                 nowMillis = clockMillis()
             )
+            val resolved = if (parsed.turnRelayStatus == TurnRelayStatus.TEMPORARILY_UNAVAILABLE &&
+                !parsed.hasTurnRelay() &&
+                response.statusCode != 429
+            ) {
+                buildStaticOrStunOnlyFallback(TurnRelayStatus.TEMPORARILY_UNAVAILABLE)
+            } else {
+                parsed
+            }
             when (resolved.turnRelayStatus) {
                 TurnRelayStatus.TURNIX_READY -> {
                     cachedConfig = resolved
                     quotaExhaustedUntilMillis = 0L
                     rateLimitedUntilMillis = 0L
                     lastQuotaNotice = null
+                    val remainingSec = ((resolved.expiresAtMillis - clockMillis()) / 1000L).coerceAtLeast(0L)
+                    logInfo(
+                        "TURN credentials resolved (status=TURNIX_READY, servers=${resolved.iceServers.size}, hasRelay=${resolved.hasTurnRelay()}, ttlRemainingSec=$remainingSec)"
+                    )
                 }
                 TurnRelayStatus.QUOTA_EXHAUSTED -> {
                     cachedConfig = null
                     quotaExhaustedUntilMillis = clockMillis() + QUOTA_COOLDOWN_MS
                     lastQuotaNotice = resolved.userNotice ?: DEFAULT_QUOTA_EXHAUSTED_NOTICE
+                    logWarn("TURN relay quota exhausted (HTTP ${response.statusCode}); using STUN-only fallback")
                 }
                 TurnRelayStatus.TEMPORARILY_UNAVAILABLE -> {
                     if (response.statusCode == 429) {
@@ -236,6 +247,7 @@ class TurnixIceCredentialProvider internal constructor(
                             .coerceIn(5L, 300L)
                         rateLimitedUntilMillis = clockMillis() + (backoffSec * 1000L)
                     }
+                    logWarn("TURN Worker unavailable (HTTP ${response.statusCode}); using fallback (hasRelay=${resolved.hasTurnRelay()})")
                 }
                 else -> Unit
             }
@@ -487,6 +499,10 @@ class TurnixIceCredentialProvider internal constructor(
             } finally {
                 connection.disconnect()
             }
+        }
+
+        private fun logInfo(msg: String) {
+            runCatching { Log.i(TAG, msg) }
         }
 
         private fun logWarn(msg: String) {

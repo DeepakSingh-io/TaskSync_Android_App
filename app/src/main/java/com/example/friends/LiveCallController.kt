@@ -4,6 +4,7 @@ import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
 import android.media.AudioAttributes
+import android.media.AudioDeviceCallback
 import android.media.AudioDeviceInfo
 import android.media.AudioFocusRequest
 import android.media.AudioManager
@@ -19,10 +20,11 @@ import android.util.Log
 import androidx.core.content.ContextCompat
 import com.example.R
 import com.example.notifications.NotificationSettingsStore
-import com.example.notifications.PushRoutingStateStore
 import com.example.settings.AppSettingsStore
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -45,7 +47,10 @@ data class LiveCallUiState(
     val isCameraEnabled: Boolean = true,
     val isNoiseCancellationOn: Boolean = true,
     val isFrontCamera: Boolean = true,
+    val canSwitchCamera: Boolean = true,
+    val cameraError: String? = null,
     val hasLocalVideo: Boolean = false,
+    val hasLocalVideoFrames: Boolean = false,
     val hasRemoteVideo: Boolean = false,
     val hasRemoteVideoFrames: Boolean = false,
     val connectionStatus: WebRtcConnectionStatus = WebRtcConnectionStatus.IDLE,
@@ -57,7 +62,8 @@ data class LiveCallUiState(
     val isRecording: Boolean = false,
     val recordingElapsedSeconds: Int = 0,
     val turnRelayStatus: TurnRelayStatus = TurnRelayStatus.DIRECT_P2P_ONLY,
-    val connectionNotice: String? = null
+    val connectionNotice: String? = null,
+    val videoDiagnostics: WebRtcCallDiagnostics? = null
 )
 
 /**
@@ -91,7 +97,8 @@ class LiveCallController(
     private var elapsedTimerJob: Job? = null
     private var ringingTimeoutJob: Job? = null
     private var iceWatchdogJob: Job? = null
-    private var icePrefetchJob: Job? = null
+    private var icePrefetchDeferred: Deferred<ResolvedIceConfig?>? = null
+    private var turnRetryJob: Job? = null
     private var webRtcStartJob: Job? = null
     private var networkRecoveryJob: Job? = null
     private var webRtcStarting: Boolean = false
@@ -114,6 +121,9 @@ class LiveCallController(
     private var previousMicMute: Boolean = false
     private var previousSpeakerOn: Boolean = false
     private var audioFocusRequest: AudioFocusRequest? = null
+    private var userManuallyOverrodeSpeaker: Boolean = false
+    private var bluetoothScoStartedByCall: Boolean = false
+    private var audioDeviceCallback: AudioDeviceCallback? = null
 
     // In-call audio recording state
     private val callRecorder = CallAudioRecorder(appContext, scope)
@@ -145,15 +155,25 @@ class LiveCallController(
         if (isNewCall) {
             tearDownResourcesOnly()
             processedSignalIds.clear()
+            userManuallyOverrodeSpeaker = false
             val appSettings = AppSettingsStore.current(appContext)
             val preferredRes = getPreferredVideoResolution()
-            val selectedRes = if (appSettings.callLowDataMode || appSettings.dataSaverEnabled) {
+            val selectedRes = if (appSettings.dataSaverEnabled) {
                 CallVideoResolution.LOW
             } else {
                 preferredRes
             }
             val commPrefs = CallSettingsStore.loadCommunicationPreferences(appContext)
             val initialCameraEnabled = isVideo && commPrefs.startVideoWithCameraEnabled
+            val audioManager = appContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+            val connectedOutputTypes = audioManager?.let {
+                CallAudioRoutingPolicy.queryConnectedOutputDeviceTypes(it)
+            }.orEmpty()
+            val initialSpeakerOn = CallAudioRoutingPolicy.resolveInitialSpeakerOn(
+                isVideoCall = isVideo,
+                startAudioOnSpeaker = commPrefs.startAudioOnSpeaker,
+                availableDeviceTypes = connectedOutputTypes
+            )
 
             val manager = WebRtcCallManager(
                 context = appContext,
@@ -170,7 +190,7 @@ class LiveCallController(
                 isVideoCall = isVideo,
                 isMinimized = false,
                 isMuted = false,
-                isSpeakerOn = isVideo || commPrefs.startAudioOnSpeaker,
+                isSpeakerOn = initialSpeakerOn,
                 isCameraEnabled = initialCameraEnabled,
                 isNoiseCancellationOn = commPrefs.noiseCancellationDefault,
                 isFrontCamera = true,
@@ -182,8 +202,9 @@ class LiveCallController(
             startSignalCollection(session.id, manager)
 
             // Prefetch Turnix temporary ICE credentials while ringing so call accept connects fast
-            icePrefetchJob?.cancel()
-            icePrefetchJob = scope.launch {
+            // and maybeStartWebRtcEngine() awaits the same in-flight fetch without duplicating requests.
+            icePrefetchDeferred?.cancel()
+            icePrefetchDeferred = scope.async {
                 val prefetched = runCatching { turnixIceProvider.getIceConfig() }.getOrNull()
                 if (prefetched != null && activeSession?.id == session.id) {
                     _uiState.update {
@@ -197,6 +218,7 @@ class LiveCallController(
                         )
                     }
                 }
+                prefetched
             }
 
             // Immediately start local camera preview for outgoing video calls when camera starts enabled
@@ -214,8 +236,7 @@ class LiveCallController(
 
         // Manage ringing tune & vibration + promote foreground service early during outgoing ringing
         if (isRinging) {
-            val isUnknownCaller = isIncoming && !PushRoutingStateStore.isKnownFriend(appContext, currentUserId, session.callerUid)
-            ensureRinging(session.id, isIncoming, isUnknownCaller)
+            ensureRinging(session.id, isIncoming)
             ensureRingingTimeoutRunning(session)
             if (!isIncoming && hasAudio) {
                 OngoingCallService.startOrUpdate(
@@ -300,13 +321,26 @@ class LiveCallController(
         }
     }
 
+    fun onCameraPermissionDenied() {
+        val state = _uiState.value
+        if (!state.isVideoCall) return
+        _uiState.update {
+            it.copy(
+                hasCameraPermission = false,
+                isCameraEnabled = false
+            )
+        }
+        _webRtcManager.value?.setVideoEnabled(false)
+        onFeedback("Camera permission denied. Continuing with audio only.")
+    }
+
     private fun maybeStartWebRtcEngine() {
         val session = activeSession ?: return
         if (session.statusEnum != CallStatus.ACTIVE) return
         val manager = _webRtcManager.value ?: return
         val state = _uiState.value
         if (state.webRtcStarted) {
-            if (state.isVideoCall && state.isCameraEnabled && hasPermission(Manifest.permission.CAMERA)) {
+            if (state.isVideoCall && state.isCameraEnabled && !state.hasLocalVideo && hasPermission(Manifest.permission.CAMERA)) {
                 manager.attachLocalCameraIfReady(true)
             }
             return
@@ -323,8 +357,16 @@ class LiveCallController(
         webRtcStartJob?.cancel()
         webRtcStartJob = scope.launch {
             try {
-                val resolvedIce = withTimeoutOrNull(4_500L) {
-                    runCatching { turnixIceProvider.getIceConfig() }.getOrNull()
+                // Reuse any in-flight Turnix prefetch started during ringing, with an 8.5s budget
+                // aligned to the Cloudflare Worker's 8s upstream timeout so slow mobile connections
+                // don't prematurely discard TURN relay credentials.
+                val resolvedIce = withTimeoutOrNull(8_500L) {
+                    val prefetched = runCatching { icePrefetchDeferred?.await() }.getOrNull()
+                    if (prefetched != null && (prefetched.hasTurnRelay() || prefetched.turnRelayStatus == TurnRelayStatus.QUOTA_EXHAUSTED)) {
+                        prefetched
+                    } else {
+                        runCatching { turnixIceProvider.getIceConfig() }.getOrNull() ?: prefetched
+                    }
                 } ?: TurnixIceCredentialProvider.buildStunOnlyConfig(
                     status = TurnRelayStatus.TEMPORARILY_UNAVAILABLE
                 )
@@ -343,6 +385,11 @@ class LiveCallController(
                 val latestAudio = hasPermission(Manifest.permission.RECORD_AUDIO)
                 val latestCamera = hasPermission(Manifest.permission.CAMERA)
                 if (!latestAudio) return@launch
+
+                Log.i(
+                    TAG,
+                    "Starting WebRtcCallManager for call=$targetCallId (video=${latestState.isVideoCall}, cameraPerm=$latestCamera, turnStatus=${resolvedIce.turnRelayStatus}, hasRelay=${resolvedIce.hasTurnRelay()})"
+                )
 
                 // Apply initial mute/camera/noise flags before PeerConnection starts
                 manager.setAudioMuted(latestState.isMuted)
@@ -368,8 +415,47 @@ class LiveCallController(
                         }
                     )
                 }
+
+                // If initial startup fell back to STUN-only due to a transient Worker failure/timeout,
+                // retry TURN credentials promptly after 3 seconds and upgrade ICE servers immediately
+                // if the peer connection hasn't connected directly via P2P yet.
+                if (!resolvedIce.hasTurnRelay() && resolvedIce.turnRelayStatus == TurnRelayStatus.TEMPORARILY_UNAVAILABLE) {
+                    scheduleBackgroundTurnUpgrade(targetCallId, manager)
+                }
             } finally {
                 webRtcStarting = false
+            }
+        }
+    }
+
+    private fun scheduleBackgroundTurnUpgrade(targetCallId: String, manager: WebRtcCallManager) {
+        turnRetryJob?.cancel()
+        turnRetryJob = scope.launch {
+            delay(3_000L)
+            val session = activeSession ?: return@launch
+            if (session.id != targetCallId || session.statusEnum != CallStatus.ACTIVE) return@launch
+            if (_webRtcManager.value !== manager) return@launch
+            if (_uiState.value.connectionStatus == WebRtcConnectionStatus.CONNECTED) return@launch
+
+            val upgraded = withTimeoutOrNull(6_000L) {
+                runCatching { turnixIceProvider.getIceConfig(forceRefresh = true) }.getOrNull()
+            } ?: return@launch
+            if (activeSession?.id != targetCallId || _webRtcManager.value !== manager) return@launch
+
+            _uiState.update {
+                it.copy(
+                    turnRelayStatus = upgraded.turnRelayStatus,
+                    connectionNotice = if (upgraded.turnRelayStatus == TurnRelayStatus.QUOTA_EXHAUSTED) {
+                        upgraded.userNotice ?: TurnixIceCredentialProvider.DEFAULT_QUOTA_EXHAUSTED_NOTICE
+                    } else {
+                        it.connectionNotice
+                    }
+                )
+            }
+            if (upgraded.hasTurnRelay() && _uiState.value.connectionStatus != WebRtcConnectionStatus.CONNECTED) {
+                Log.i(TAG, "Background TURN upgrade succeeded for call=$targetCallId; updating ICE servers and restarting ICE")
+                manager.updateIceServers(upgraded.toWebRtcIceServers())
+                manager.triggerIceRestartIfStuck(allowCalleeFallback = false)
             }
         }
     }
@@ -417,13 +503,36 @@ class LiveCallController(
                 }
             }
             launch {
+                manager.hasLocalVideoFrames.collect { hasFrames ->
+                    _uiState.update { it.copy(hasLocalVideoFrames = hasFrames) }
+                }
+            }
+            launch {
                 manager.isFrontCamera.collect { isFront ->
                     _uiState.update { it.copy(isFrontCamera = isFront) }
                 }
             }
             launch {
+                manager.canSwitchCamera.collect { canSwitch ->
+                    _uiState.update { it.copy(canSwitchCamera = canSwitch) }
+                }
+            }
+            launch {
+                manager.cameraError.collect { camErr ->
+                    _uiState.update { it.copy(cameraError = camErr) }
+                    if (!camErr.isNullOrBlank()) {
+                        onFeedback(camErr)
+                    }
+                }
+            }
+            launch {
                 manager.isNoiseCancellationEnabled.collect { enabled ->
                     _uiState.update { it.copy(isNoiseCancellationOn = enabled) }
+                }
+            }
+            launch {
+                manager.diagnostics.collect { diag ->
+                    _uiState.update { it.copy(videoDiagnostics = diag) }
                 }
             }
         }
@@ -438,6 +547,8 @@ class LiveCallController(
         if (iceWatchdogJob?.isActive == true) return
         iceWatchdogJob = scope.launch {
             var stuckSeconds = 0
+            var connectingRestartCycles = 0
+            var statsTickCounter = 0
             while (isActive) {
                 delay(1000L)
                 val session = activeSession ?: break
@@ -446,29 +557,43 @@ class LiveCallController(
                 if (!state.webRtcStarted) continue
                 val manager = _webRtcManager.value ?: continue
 
-                // Recover stalled Camera2 capture on active video calls (automatically falls back to Camera1)
+                // Recover stalled camera capture on active video calls (respects internal cooldown & camera switch lock)
                 if (state.isVideoCall && state.isCameraEnabled && state.hasCameraPermission) {
                     manager.recoverCameraIfStalled()
+                }
+
+                // Poll WebRTC getStats() every 3 seconds for video/audio/ICE diagnostics & freeze detection
+                statsTickCounter++
+                if (statsTickCounter >= 3) {
+                    statsTickCounter = 0
+                    manager.pollWebRtcDiagnostics()
                 }
 
                 when (state.connectionStatus) {
                     WebRtcConnectionStatus.CONNECTED -> {
                         stuckSeconds = 0
+                        connectingRestartCycles = 0
                     }
                     WebRtcConnectionStatus.RECONNECTING -> {
                         stuckSeconds++
-                        if (stuckSeconds >= 5) {
+                        val isCallerSide = session.callerUid == currentUserId
+                        val threshold = if (isCallerSide) 5 else 8
+                        if (stuckSeconds >= threshold) {
                             stuckSeconds = 0
                             refreshIceServersBeforeRestart(manager)
                             configureAudioRoutingForCall()
-                            manager.triggerIceRestartIfStuck()
+                            manager.triggerIceRestartIfStuck(allowCalleeFallback = !isCallerSide)
                         }
                     }
                     WebRtcConnectionStatus.CONNECTING,
                     WebRtcConnectionStatus.IDLE -> {
                         stuckSeconds++
-                        if (stuckSeconds >= 10) {
+                        val isCallerSide = session.callerUid == currentUserId
+                        // Stagger callee fallback (16s) vs caller (10s) to avoid bilateral ICE restart glare
+                        val threshold = if (isCallerSide) 10 else 16
+                        if (stuckSeconds >= threshold) {
                             stuckSeconds = 0
+                            connectingRestartCycles++
                             refreshIceServersBeforeRestart(manager)
                             if (_uiState.value.turnRelayStatus == TurnRelayStatus.QUOTA_EXHAUSTED) {
                                 _uiState.update {
@@ -478,18 +603,26 @@ class LiveCallController(
                                     )
                                 }
                                 notifyQuotaExhaustedIfNeeded()
+                            } else if (_uiState.value.turnRelayStatus == TurnRelayStatus.TEMPORARILY_UNAVAILABLE) {
+                                _uiState.update {
+                                    it.copy(
+                                        connectionNotice = it.connectionNotice
+                                            ?: "Relay server temporarily busy — retrying direct and relay paths…"
+                                    )
+                                }
                             }
                             configureAudioRoutingForCall()
-                            manager.triggerIceRestartIfStuck()
+                            manager.triggerIceRestartIfStuck(allowCalleeFallback = !isCallerSide)
                         }
                     }
                     WebRtcConnectionStatus.FAILED -> {
                         stuckSeconds++
-                        if (stuckSeconds >= 3) {
+                        val isCallerSide = session.callerUid == currentUserId
+                        val threshold = if (isCallerSide) 3 else 5
+                        if (stuckSeconds >= threshold) {
                             stuckSeconds = 0
                             refreshIceServersBeforeRestart(manager)
-                            // Allow callee fallback ICE restart if connection stays FAILED (protected by Perfect Negotiation)
-                            manager.triggerIceRestartIfStuck(allowCalleeFallback = true)
+                            manager.triggerIceRestartIfStuck(allowCalleeFallback = !isCallerSide)
                         }
                     }
                 }
@@ -661,6 +794,7 @@ class LiveCallController(
     }
 
     fun toggleSpeaker() {
+        userManuallyOverrodeSpeaker = true
         val next = !_uiState.value.isSpeakerOn
         _uiState.update { it.copy(isSpeakerOn = next) }
         applyAudioFlags(muted = _uiState.value.isMuted, speakerOn = next)
@@ -670,17 +804,42 @@ class LiveCallController(
         if (!_uiState.value.isVideoCall) return
         val next = !_uiState.value.isCameraEnabled
         val hasCamera = hasPermission(Manifest.permission.CAMERA)
+        if (next && !hasCamera) {
+            _uiState.update { it.copy(isCameraEnabled = false, hasCameraPermission = false) }
+            onFeedback("Allow camera permission to turn video on.")
+            return
+        }
         _uiState.update { it.copy(isCameraEnabled = next, hasCameraPermission = hasCamera) }
         val manager = _webRtcManager.value ?: return
         manager.setVideoEnabled(next)
-        if (next && hasCamera && _uiState.value.webRtcStarted) {
-            manager.attachLocalCameraIfReady(true)
+        if (next && hasCamera) {
+            if (_uiState.value.webRtcStarted) {
+                manager.attachLocalCameraIfReady(true)
+            } else {
+                manager.startLocalCameraPreviewIfNeeded(true)
+            }
+        }
+    }
+
+    fun onAppForegrounded() {
+        val state = _uiState.value
+        if (state.isVideoCall && state.isCameraEnabled && hasPermission(Manifest.permission.CAMERA)) {
+            _webRtcManager.value?.onAppForegrounded()
         }
     }
 
     fun switchCamera() {
-        if (!_uiState.value.isVideoCall) return
-        _webRtcManager.value?.switchCamera()
+        val state = _uiState.value
+        if (!state.isVideoCall) return
+        if (!state.isCameraEnabled || !state.hasCameraPermission) {
+            onFeedback("Turn on your camera to switch front and rear view.")
+            return
+        }
+        _webRtcManager.value?.switchCamera { ok, message ->
+            if (!ok && !message.isNullOrBlank()) {
+                onFeedback(message)
+            }
+        }
     }
 
     fun toggleNoiseCancellation() {
@@ -759,8 +918,10 @@ class LiveCallController(
         ringingTimeoutJob = null
         iceWatchdogJob?.cancel()
         iceWatchdogJob = null
-        icePrefetchJob?.cancel()
-        icePrefetchJob = null
+        icePrefetchDeferred?.cancel()
+        icePrefetchDeferred = null
+        turnRetryJob?.cancel()
+        turnRetryJob = null
         webRtcStartJob?.cancel()
         webRtcStartJob = null
         networkRecoveryJob?.cancel()
@@ -827,7 +988,7 @@ class LiveCallController(
         }
     }
 
-    private fun ensureRinging(callId: String, isIncoming: Boolean, isUnknownCaller: Boolean) {
+    private fun ensureRinging(callId: String, isIncoming: Boolean) {
         val key = "${callId}_${isIncoming}"
         if (ringingCallKey == key) return
         stopRinging()
@@ -835,8 +996,7 @@ class LiveCallController(
 
         val notifPrefs = NotificationSettingsStore.load(appContext)
         val commPrefs = CallSettingsStore.loadCommunicationPreferences(appContext)
-        val silencedUnknown = isIncoming && isUnknownCaller && commPrefs.silenceUnknownCallers
-        if (silencedUnknown) return
+        if (isIncoming && (!notifPrefs.incomingCallAlerts || !commPrefs.allowIncomingCalls)) return
 
         val shouldPlayAudio = !isIncoming || notifPrefs.soundEnabled
         if (shouldPlayAudio) {
@@ -941,9 +1101,48 @@ class LiveCallController(
                 )
             }
             audioManager.mode = AudioManager.MODE_IN_COMMUNICATION
+            registerAudioDeviceCallbackIfNeeded(audioManager)
+            reconcileAutoAudioRoute(audioManager)
             applyAudioFlags(muted = _uiState.value.isMuted, speakerOn = _uiState.value.isSpeakerOn)
         }.onFailure { err ->
             Log.w(TAG, "AudioManager setup failed", err)
+        }
+    }
+
+    private fun registerAudioDeviceCallbackIfNeeded(audioManager: AudioManager) {
+        if (audioDeviceCallback != null) return
+        val callback = object : AudioDeviceCallback() {
+            override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>) {
+                if (addedDevices.any { CallAudioRoutingPolicy.isExternalAudioDeviceType(it.type) }) {
+                    reconcileAutoAudioRoute(audioManager)
+                    applyAudioFlags(muted = _uiState.value.isMuted, speakerOn = _uiState.value.isSpeakerOn)
+                }
+            }
+
+            override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>) {
+                if (removedDevices.any { CallAudioRoutingPolicy.isExternalAudioDeviceType(it.type) }) {
+                    reconcileAutoAudioRoute(audioManager)
+                    applyAudioFlags(muted = _uiState.value.isMuted, speakerOn = _uiState.value.isSpeakerOn)
+                }
+            }
+        }
+        runCatching {
+            audioManager.registerAudioDeviceCallback(callback, null)
+            audioDeviceCallback = callback
+        }
+    }
+
+    private fun reconcileAutoAudioRoute(audioManager: AudioManager) {
+        if (userManuallyOverrodeSpeaker) return
+        val commPrefs = CallSettingsStore.loadCommunicationPreferences(appContext)
+        val connectedTypes = CallAudioRoutingPolicy.queryConnectedOutputDeviceTypes(audioManager)
+        val desiredSpeaker = CallAudioRoutingPolicy.resolveInitialSpeakerOn(
+            isVideoCall = _uiState.value.isVideoCall,
+            startAudioOnSpeaker = commPrefs.startAudioOnSpeaker,
+            availableDeviceTypes = connectedTypes
+        )
+        if (_uiState.value.isSpeakerOn != desiredSpeaker) {
+            _uiState.update { it.copy(isSpeakerOn = desiredSpeaker) }
         }
     }
 
@@ -951,35 +1150,98 @@ class LiveCallController(
         val audioManager = appContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
         runCatching {
             audioManager.isMicrophoneMute = muted
+            val connectedTypes = CallAudioRoutingPolicy.queryConnectedOutputDeviceTypes(audioManager)
+            val targetRoute = CallAudioRoutingPolicy.resolveTargetRoute(
+                speakerOn = speakerOn,
+                userManuallyOverrodeSpeaker = userManuallyOverrodeSpeaker,
+                availableDeviceTypes = connectedTypes
+            )
+            // Keep UI speaker indicator synced when an external headset takes precedence automatically
+            val effectiveSpeakerUi = targetRoute == CallAudioRoute.SPEAKER
+            if (_uiState.value.isSpeakerOn != effectiveSpeakerUi) {
+                _uiState.update { it.copy(isSpeakerOn = effectiveSpeakerUi) }
+            }
+
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 val devices = audioManager.availableCommunicationDevices
-                val targetDevice = if (speakerOn) {
-                    devices.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER }
-                } else {
-                    devices.firstOrNull {
-                        it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
-                            it.type == AudioDeviceInfo.TYPE_BLE_HEADSET ||
-                            it.type == AudioDeviceInfo.TYPE_WIRED_HEADSET ||
-                            it.type == AudioDeviceInfo.TYPE_USB_HEADSET
-                    } ?: devices.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_EARPIECE }
+                val targetDevice = when (targetRoute) {
+                    CallAudioRoute.SPEAKER -> {
+                        devices.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER }
+                    }
+                    CallAudioRoute.EXTERNAL_HEADSET -> {
+                        val preferredType = CallAudioRoutingPolicy.preferredExternalDeviceType(
+                            devices.map { it.type }
+                        )
+                        devices.firstOrNull { it.type == preferredType }
+                            ?: devices.firstOrNull { CallAudioRoutingPolicy.isExternalAudioDeviceType(it.type) }
+                    }
+                    CallAudioRoute.EARPIECE -> {
+                        devices.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_EARPIECE }
+                    }
                 }
                 if (targetDevice != null) {
                     audioManager.setCommunicationDevice(targetDevice)
-                } else if (!speakerOn) {
+                } else if (targetRoute != CallAudioRoute.SPEAKER) {
                     audioManager.clearCommunicationDevice()
                 }
             } else {
-                @Suppress("DEPRECATION")
-                audioManager.isSpeakerphoneOn = speakerOn
+                when (targetRoute) {
+                    CallAudioRoute.EXTERNAL_HEADSET -> {
+                        @Suppress("DEPRECATION")
+                        audioManager.isSpeakerphoneOn = false
+                        val hasBtSco = AudioDeviceInfo.TYPE_BLUETOOTH_SCO in connectedTypes
+                        if (hasBtSco && !audioManager.isBluetoothScoOn) {
+                            @Suppress("DEPRECATION")
+                            audioManager.startBluetoothSco()
+                            @Suppress("DEPRECATION")
+                            audioManager.isBluetoothScoOn = true
+                            bluetoothScoStartedByCall = true
+                        }
+                    }
+                    CallAudioRoute.SPEAKER -> {
+                        if (bluetoothScoStartedByCall || audioManager.isBluetoothScoOn) {
+                            @Suppress("DEPRECATION")
+                            audioManager.isBluetoothScoOn = false
+                            @Suppress("DEPRECATION")
+                            audioManager.stopBluetoothSco()
+                            bluetoothScoStartedByCall = false
+                        }
+                        @Suppress("DEPRECATION")
+                        audioManager.isSpeakerphoneOn = true
+                    }
+                    CallAudioRoute.EARPIECE -> {
+                        if (bluetoothScoStartedByCall || audioManager.isBluetoothScoOn) {
+                            @Suppress("DEPRECATION")
+                            audioManager.isBluetoothScoOn = false
+                            @Suppress("DEPRECATION")
+                            audioManager.stopBluetoothSco()
+                            bluetoothScoStartedByCall = false
+                        }
+                        @Suppress("DEPRECATION")
+                        audioManager.isSpeakerphoneOn = false
+                    }
+                }
             }
         }
     }
 
     private fun restoreAudioRouting() {
+        userManuallyOverrodeSpeaker = false
         if (!audioRoutingConfigured) return
         audioRoutingConfigured = false
         val audioManager = appContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
         runCatching {
+            audioDeviceCallback?.let { cb ->
+                audioManager.unregisterAudioDeviceCallback(cb)
+                audioDeviceCallback = null
+            }
+            if (bluetoothScoStartedByCall) {
+                @Suppress("DEPRECATION")
+                audioManager.isBluetoothScoOn = false
+                @Suppress("DEPRECATION")
+                audioManager.stopBluetoothSco()
+                bluetoothScoStartedByCall = false
+            }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 audioManager.clearCommunicationDevice()
             }

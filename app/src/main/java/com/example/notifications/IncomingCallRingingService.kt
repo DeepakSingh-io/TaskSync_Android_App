@@ -203,13 +203,14 @@ class IncomingCallRingingService : Service() {
 
         val prefs = NotificationSettingsStore.load(applicationContext)
         val commPrefs = CallSettingsStore.loadCommunicationPreferences(applicationContext)
-        val silencedUnknown = isUnknownCaller && commPrefs.silenceUnknownCallers
 
-        if (!silencedUnknown && prefs.soundEnabled) {
-            startRingtoneAudio()
-        }
-        if (!silencedUnknown && commPrefs.vibrateOnIncomingCall) {
-            startVibration()
+        if (prefs.incomingCallAlerts && commPrefs.allowIncomingCalls) {
+            if (prefs.soundEnabled) {
+                startRingtoneAudio()
+            }
+            if (commPrefs.vibrateOnIncomingCall) {
+                startVibration()
+            }
         }
 
         attachCallCancellationObserver(callId)

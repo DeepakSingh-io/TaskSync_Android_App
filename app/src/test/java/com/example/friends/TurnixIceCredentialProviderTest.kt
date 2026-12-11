@@ -309,6 +309,25 @@ class TurnixIceCredentialProviderTest {
     }
 
     @Test
+    fun fallsBackToConfiguredStaticTurnWhenWorkerNetworkFails() = runBlocking {
+        val provider = TurnixIceCredentialProvider(
+            endpointUrlProvider = { "https://mediachat-turn-broker.system-runtime-gateway.workers.dev/v1/ice-credentials" },
+            idTokenFetcher = { "firebase_id_token_ok" },
+            httpClient = { _, _ -> throw java.io.IOException("Simulated worker unreachable") },
+            staticFallbackTurnUrlsProvider = { "turn:relay.example.com:3478?transport=udp,turns:relay.example.com:443?transport=tcp" },
+            staticFallbackTurnUserProvider = { "static_u" },
+            staticFallbackTurnCredentialProvider = { "static_c" }
+        )
+
+        val fallback = provider.getIceConfig()
+        assertEquals(TurnRelayStatus.TURNIX_READY, fallback.turnRelayStatus)
+        assertTrue(fallback.hasTurnRelay())
+        val urls = fallback.iceServers.flatMap { it.urls }
+        assertTrue(urls.contains("turn:relay.example.com:3478?transport=udp"))
+        assertTrue(urls.contains("turns:relay.example.com:443?transport=tcp"))
+    }
+
+    @Test
     fun parsesMicrosecondAndUtcOffsetExpiresAtAndBuildsWebRtcIceServers() {
         val now = 1_750_000_000_000L
         val microParsed = TurnixIceCredentialProvider.parseIsoTimestampMillis("2030-01-01T00:00:00.123456Z")

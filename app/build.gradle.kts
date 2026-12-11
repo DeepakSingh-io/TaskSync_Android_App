@@ -16,8 +16,8 @@ android {
     applicationId = "com.aistudio.tasksync.vqkrmx"
     minSdk = 24
     targetSdk = 36
-    versionCode = 7
-    versionName = "1.5"
+    versionCode = 8
+    versionName = "1.6"
 
     val updateManifestUrl = (System.getenv("UPDATE_MANIFEST_URL")
       ?: (project.findProperty("updateManifestUrl") as? String)
@@ -34,6 +34,12 @@ android {
       ?: "https://mediachat-turn-broker.system-runtime-gateway.workers.dev/v1/ice-credentials")
       .trim().replace("\\", "\\\\").replace("\"", "\\\"")
     buildConfigField("String", "TURN_CREDENTIAL_ENDPOINT", "\"$turnCredentialEndpoint\"")
+
+    val publicIdServiceBaseUrl = (System.getenv("PUBLIC_ID_SERVICE_BASE_URL")
+      ?: (project.findProperty("publicIdServiceBaseUrl") as? String)
+      ?: "https://us-central1-gen-lang-client-0798846542.cloudfunctions.net")
+      .trim().trimEnd('/').replace("\\", "\\\\").replace("\"", "\\\"")
+    buildConfigField("String", "PUBLIC_ID_SERVICE_BASE_URL", "\"$publicIdServiceBaseUrl\"")
 
     val turnUrls = (System.getenv("WEBRTC_TURN_URLS")
       ?: (project.findProperty("webrtcTurnUrls") as? String)

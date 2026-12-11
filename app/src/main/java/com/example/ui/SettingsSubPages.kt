@@ -188,7 +188,7 @@ internal fun SettingsPrivacyPolicySubPage(
                 title = "5. Data Retention & Your Privacy Controls",
                 items = listOf(
                     "Full User Control: You can edit or delete statuses, call history entries, and chat messages (for yourself or for everyone) at any time.",
-                    "Visibility & Blocking: Control Online Visibility, Last Seen, Profile Visibility, Read Receipts, and Blocked Users inside Settings > Privacy & Security.",
+                    "Visibility & Blocking: Control Online Visibility, Last Seen, Read Receipts, and Blocked Users inside Settings > Privacy & Security.",
                     "Account Deletion (7-Day Grace Period): You may permanently delete your account from Settings > Account & Profile > Delete Account. Your account is signed out immediately and permanently purged after a 7-day grace period unless you sign back in to cancel."
                 )
             )

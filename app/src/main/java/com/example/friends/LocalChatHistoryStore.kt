@@ -36,12 +36,8 @@ object LocalChatHistoryStore {
 
     private fun key(userId: String, chatId: String): String = "${userId}__${chatId}"
 
-    private fun chatFile(context: Context, userId: String, chatId: String): File {
-        val safeUser = userId.replace(Regex("[^a-zA-Z0-9_\\-]"), "_")
-        val safeChat = chatId.replace(Regex("[^a-zA-Z0-9_\\-]"), "_")
-        val dir = File(File(context.filesDir, ROOT_DIR_NAME), safeUser).apply { mkdirs() }
-        return File(dir, "$safeChat.json")
-    }
+    private fun chatFile(context: Context, userId: String, chatId: String): File =
+        com.example.storage.AppLocalStorageManager.resolveChatHistoryFile(context, userId, chatId)
 
     fun observeChat(context: Context, userId: String, chatId: String): StateFlow<List<DecryptedChatMessage>> {
         val k = key(userId, chatId)

@@ -2,15 +2,47 @@ const {
   onDocumentCreated,
   onDocumentUpdated,
 } = require("firebase-functions/v2/firestore");
+const { onRequest } = require("firebase-functions/v2/https");
 const { initializeApp } = require("firebase-admin/app");
-const { getFirestore } = require("firebase-admin/firestore");
+const { getAuth } = require("firebase-admin/auth");
+const { getFirestore, FieldValue } = require("firebase-admin/firestore");
 const { getMessaging } = require("firebase-admin/messaging");
+const { createHttpHandlers } = require("./public_id_service");
 
 const DATABASE_ID = "ai-studio-android-synctask-d72423cc-e20f-4536-89fb-af27524de81b";
 
 initializeApp();
 
 const db = getFirestore(DATABASE_ID);
+const auth = getAuth();
+const publicIdHandlers = createHttpHandlers({ db, auth, FieldValue });
+
+/**
+ * Trusted server-side 8-digit TaskSync Public ID registration / ensure endpoint.
+ * Authenticates the caller with Firebase Auth ID token and atomically assigns a unique 8-digit publicId.
+ */
+exports.registerPublicId = onRequest(
+  { region: "us-central1", cors: false },
+  publicIdHandlers.handleRegisterPublicIdHttp
+);
+
+/**
+ * Authenticated, rate-limited exact 8-digit publicId lookup endpoint for friend search.
+ * Enforces mutual block checks and profile visibility; never exposes email or private fields.
+ */
+exports.lookupUserByPublicId = onRequest(
+  { region: "us-central1", cors: false },
+  publicIdHandlers.handleLookupPublicIdHttp
+);
+
+/**
+ * Authenticated permanent account identity cleanup endpoint (atomically deletes users/{uid},
+ * publicUserIds/{publicId}, and user_presence/{uid}).
+ */
+exports.deleteAccountIdentity = onRequest(
+  { region: "us-central1", cors: false },
+  publicIdHandlers.handleDeleteAccountIdentityHttp
+);
 
 const INVALID_TOKEN_CODES = new Set([
   "messaging/invalid-registration-token",

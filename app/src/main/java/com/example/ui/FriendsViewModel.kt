@@ -28,10 +28,13 @@ import com.example.friends.ChatThreadSummary
 import com.example.friends.CommunicationPreferences
 import com.example.friends.DecryptedChatMessage
 import com.example.friends.DeviceMediaStorageSaver
+import com.example.friends.FriendGroup
 import com.example.friends.FriendRecord
 import com.example.friends.FriendRepository
 import com.example.friends.FriendRequest
 import com.example.friends.FriendStatus
+import com.example.friends.GroupChatMessage
+import com.example.friends.GroupChatRepository
 import com.example.friends.LiveCallController
 import com.example.friends.LiveCallUiState
 import com.example.friends.LocalChatHistoryStore
@@ -57,10 +60,6 @@ import com.example.notifications.NotificationSettingsStore
 import com.example.notifications.PushRoutingStateStore
 import com.example.notifications.SocialNotificationHelper
 import com.example.settings.AppSettingsStore
-import com.example.settings.AutoDownloadMediaConfig
-import com.example.settings.MediaDownloadPolicy
-import com.example.settings.ProfileVisibility
-import com.example.settings.ProfileVisibilityPolicy
 import com.example.settings.VaultAutoLockTimeout
 import com.example.ui.theme.AppThemeAccent
 import com.example.ui.theme.ThemePreferenceStore
@@ -130,7 +129,6 @@ data class EncryptedChatUiState(
     val friend: FriendRecord? = null,
     val chatId: String = "",
     val peerPublicKeyB64: String? = null,
-    val hasCustomPassphrase: Boolean = false,
     val isLoadingKey: Boolean = false,
     val isSending: Boolean = false,
     val sendingProgressText: String? = null,
@@ -139,9 +137,18 @@ data class EncryptedChatUiState(
     val error: String? = null
 )
 
+data class GroupChatUiState(
+    val group: FriendGroup? = null,
+    val messages: List<GroupChatMessage> = emptyList(),
+    val localFilePaths: Map<String, String> = emptyMap(),
+    val isSending: Boolean = false,
+    val error: String? = null
+)
+
 class FriendsViewModel(
     private val appContext: Context,
     private val repository: FriendRepository,
+    private val groupRepository: GroupChatRepository,
     private val chatCrypto: ChatCryptoManager,
     private val currentUserId: String,
     private val displayNameHint: String?
@@ -153,6 +160,9 @@ class FriendsViewModel(
     private val _chatState = MutableStateFlow(EncryptedChatUiState())
     val chatState: StateFlow<EncryptedChatUiState> = _chatState.asStateFlow()
 
+    private val _groupChatState = MutableStateFlow(GroupChatUiState())
+    val groupChatState: StateFlow<GroupChatUiState> = _groupChatState.asStateFlow()
+
     private val _storageLimitPopup = MutableStateFlow<StorageLimitAlert?>(null)
     val storageLimitPopup: StateFlow<StorageLimitAlert?> = _storageLimitPopup.asStateFlow()
 
@@ -161,6 +171,7 @@ class FriendsViewModel(
     }
 
     private var chatCollectJob: Job? = null
+    private var groupCollectJob: Job? = null
     private var presenceHeartbeatJob: Job? = null
     private val activeMediaUploadJobs = ConcurrentHashMap<String, Job>()
     private val _pendingUploadsByChat = MutableStateFlow<Map<String, List<PendingMediaUpload>>>(emptyMap())
@@ -187,6 +198,25 @@ class FriendsViewModel(
 
     val blockedUsers: StateFlow<List<BlockedUserRecord>> = repository.observeBlockedUsers(currentUserId)
         .catch { err -> handleStreamError(err, "blockedUsers"); emit(emptyList()) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+
+    val groups: StateFlow<List<FriendGroup>> = groupRepository.observeMyGroups(currentUserId)
+        .retryWhen { err, attempt ->
+            handleStreamError(err, "groups")
+            delay(((attempt.coerceAtMost(4) + 1) * 2_000L))
+            true
+        }
+        .catch { err -> handleStreamError(err, "groups"); emit(emptyList()) }
+        .map { list ->
+            val activeId = _groupChatState.value.group?.id
+            if (!activeId.isNullOrBlank()) {
+                val updated = list.firstOrNull { it.id == activeId }
+                if (updated != null) {
+                    _groupChatState.update { it.copy(group = updated) }
+                }
+            }
+            list
+        }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
 
     val presences: StateFlow<Map<String, UserPresence>> = repository.observePresences(currentUserId)
@@ -420,9 +450,7 @@ class FriendsViewModel(
                             persistCallMediaSettingsToServer(
                                 videoResolution = _callVideoResolution.value,
                                 communicationPreferences = _communicationPreferences.value,
-                                callLowDataMode = curApp.callLowDataMode,
-                                wifiAutoDownload = curApp.wifiAutoDownload,
-                                mobileAutoDownload = curApp.mobileAutoDownload
+                                dataSaverEnabled = curApp.dataSaverEnabled
                             )
                         }
                         return@collect
@@ -434,11 +462,7 @@ class FriendsViewModel(
                         startAudioOnSpeaker = remote.startAudioOnSpeaker,
                         startVideoWithCameraEnabled = _communicationPreferences.value.startVideoWithCameraEnabled,
                         allowIncomingCalls = remote.allowIncomingCalls,
-                        vibrateOnIncomingCall = remote.vibrateOnIncomingCall,
-                        silenceUnknownCallers = remote.silenceUnknownCallers,
-                        mediaShareQuality = MediaShareQuality.fromRaw(remote.mediaShareQuality),
-                        autoCompressVideos = remote.autoCompressVideos,
-                        preserveOriginalFilenames = remote.preserveOriginalFilenames
+                        vibrateOnIncomingCall = remote.vibrateOnIncomingCall
                     )
                     if (_callVideoResolution.value != remoteRes) {
                         _callVideoResolution.value = remoteRes
@@ -449,30 +473,6 @@ class FriendsViewModel(
                         _communicationPreferences.value = remoteComm
                         CallSettingsStore.saveCommunicationPreferences(appContext, remoteComm)
                     }
-                    val remoteWifiConfig = remote.wifiAutoDownloadTypes?.let {
-                        AutoDownloadMediaConfig.fromTypeList(it)
-                    } ?: AutoDownloadMediaConfig.fromLegacyPolicy(
-                        MediaDownloadPolicy.fromRaw(remote.autoDownloadWifi)
-                    )
-                    val remoteMobileConfig = remote.mobileAutoDownloadTypes?.let {
-                        AutoDownloadMediaConfig.fromTypeList(it)
-                    } ?: AutoDownloadMediaConfig.fromLegacyPolicy(
-                        MediaDownloadPolicy.fromRaw(remote.autoDownloadMobile)
-                    )
-                    val curApp = AppSettingsStore.settingsFlow.value
-                    if (
-                        curApp.callLowDataMode != remote.callLowDataMode ||
-                        curApp.wifiAutoDownload != remoteWifiConfig ||
-                        curApp.mobileAutoDownload != remoteMobileConfig
-                    ) {
-                        AppSettingsStore.update(appContext) { cur ->
-                            cur.copy(
-                                callLowDataMode = remote.callLowDataMode,
-                                wifiAutoDownload = remoteWifiConfig,
-                                mobileAutoDownload = remoteMobileConfig
-                            )
-                        }
-                    }
                 }
         }
     }
@@ -480,19 +480,13 @@ class FriendsViewModel(
     private fun persistCallMediaSettingsToServer(
         videoResolution: CallVideoResolution,
         communicationPreferences: CommunicationPreferences,
-        callLowDataMode: Boolean,
-        wifiAutoDownload: AutoDownloadMediaConfig,
-        mobileAutoDownload: AutoDownloadMediaConfig
+        dataSaverEnabled: Boolean
     ) {
         viewModelScope.launch {
             repository.saveCallMediaSettings(
                 videoResolution = videoResolution,
                 communicationPreferences = communicationPreferences,
-                callLowDataMode = callLowDataMode,
-                autoDownloadWifi = wifiAutoDownload.toLegacyPolicy().name,
-                autoDownloadMobile = mobileAutoDownload.toLegacyPolicy().name,
-                wifiAutoDownloadTypes = wifiAutoDownload.toTypeList(),
-                mobileAutoDownloadTypes = mobileAutoDownload.toTypeList()
+                dataSaverEnabled = dataSaverEnabled
             )
         }
     }
@@ -513,39 +507,24 @@ class FriendsViewModel(
                             migratedLocalOnce = true
                             val curApp = AppSettingsStore.settingsFlow.value
                             syncAccountPreferencesToServer(
-                                profileVisibility = curApp.profileVisibility,
                                 readReceiptsEnabled = curApp.readReceiptsEnabled,
-                                vaultAutoLockTimeout = curApp.vaultAutoLockTimeout,
-                                selectedProfileViewerUids = curApp.selectedProfileViewerUids
+                                vaultAutoLockTimeout = curApp.vaultAutoLockTimeout
                             )
                         }
                         return@collect
                     }
                     migratedLocalOnce = true
-                    val remoteVis = ProfileVisibility.fromRaw(remote.profileVisibility)
-                    val remoteSelected = ProfileVisibilityPolicy.normalizeSelectedViewers(
-                        ownerUid = currentUserId,
-                        selectedViewerUids = remote.selectedProfileViewerUids
-                    ).toSet()
                     val remoteVault = VaultAutoLockTimeout.fromRaw(remote.vaultAutoLockTimeout)
                     val curApp = AppSettingsStore.settingsFlow.value
-                    val visibilityChanged = curApp.profileVisibility != remoteVis ||
-                        curApp.selectedProfileViewerUids != remoteSelected
                     if (
-                        visibilityChanged ||
                         curApp.readReceiptsEnabled != remote.readReceiptsEnabled ||
                         curApp.vaultAutoLockTimeout != remoteVault
                     ) {
                         AppSettingsStore.update(appContext) { cur ->
                             cur.copy(
-                                profileVisibility = remoteVis,
-                                selectedProfileViewerUids = remoteSelected,
                                 readReceiptsEnabled = remote.readReceiptsEnabled,
                                 vaultAutoLockTimeout = remoteVault
                             )
-                        }
-                        if (visibilityChanged) {
-                            launch { publishCurrentPresence(online = isAppInForeground) }
                         }
                     }
                 }
@@ -553,31 +532,14 @@ class FriendsViewModel(
     }
 
     fun syncAccountPreferencesToServer(
-        profileVisibility: ProfileVisibility,
         readReceiptsEnabled: Boolean,
-        vaultAutoLockTimeout: VaultAutoLockTimeout,
-        selectedProfileViewerUids: Set<String> = AppSettingsStore.settingsFlow.value.selectedProfileViewerUids
+        vaultAutoLockTimeout: VaultAutoLockTimeout
     ) {
         viewModelScope.launch {
-            val normalizedViewers = ProfileVisibilityPolicy.normalizeSelectedViewers(
-                ownerUid = currentUserId,
-                selectedViewerUids = selectedProfileViewerUids
-            )
             repository.saveAccountPreferences(
-                profileVisibility = profileVisibility.name,
                 readReceiptsEnabled = readReceiptsEnabled,
-                vaultAutoLockTimeout = vaultAutoLockTimeout.name,
-                selectedProfileViewerUids = normalizedViewers
+                vaultAutoLockTimeout = vaultAutoLockTimeout.name
             )
-            val handle = _actionState.value.profile?.handle
-            if (!handle.isNullOrBlank()) {
-                repository.syncDirectoryProfileVisibility(
-                    handle = handle,
-                    profileVisibility = profileVisibility,
-                    selectedProfileViewerUids = normalizedViewers
-                )
-            }
-            publishCurrentPresence(online = isAppInForeground)
         }
     }
 
@@ -761,9 +723,9 @@ class FriendsViewModel(
             return key
         }
 
-        // 4. Lookup in user_directory by handle (including ID- stripped/prefixed fallback)
-        if (friend.friendHandle.isNotBlank()) {
-            val dirEntry = repository.lookupUserByHandle(friend.friendHandle).getOrNull()
+        // 4. Lookup via trusted server-side 8-digit publicId service
+        if (com.example.friends.AccountIdentityValidator.isValidPublicId(friend.friendHandle)) {
+            val dirEntry = repository.lookupUserByPublicId(friend.friendHandle).getOrNull()
             dirEntry?.chatPublicKey?.takeIf { it.isNotBlank() }?.let { key ->
                 peerPublicKeyCache[uid] = key
                 chatCrypto.cachePeerPublicKey(uid, key)
@@ -782,16 +744,13 @@ class FriendsViewModel(
         val friendUids = friends.value.map { it.friendUid }
         val resolvedKey = profile.chatPublicKey?.takeIf { it.isNotBlank() }
             ?: _myPublicKeyReady.value
-        val curSettings = AppSettingsStore.ensureLoaded(appContext)
         repository.publishPresence(
             online = online,
             showOnlineStatus = profile.showOnlineStatus,
             displayName = profile.displayName,
             handle = profile.handle,
             chatPublicKey = resolvedKey,
-            friendUids = friendUids,
-            profileVisibility = curSettings.profileVisibility,
-            selectedProfileViewerUids = curSettings.selectedProfileViewerUids
+            friendUids = friendUids
         )
     }
 
@@ -871,7 +830,7 @@ class FriendsViewModel(
 
                             if (msg.senderUid != currentUserId && !isDeleted) {
                                 // Wait for keys to finish syncing before pulling/deleting encrypted messages
-                                if (msg.encryptionMode != ChatCryptoManager.MODE_PASSPHRASE && peerKey.isNullOrBlank()) {
+                                if (peerKey.isNullOrBlank()) {
                                     continue
                                 }
                                 val plain = chatCrypto.decryptMessage(
@@ -1120,7 +1079,12 @@ class FriendsViewModel(
             if (!myPublicKey.isNullOrBlank()) {
                 _myPublicKeyReady.value = myPublicKey
             }
-            repository.ensureUserProfile(displayNameHint, myPublicKey)
+            var profileResult = repository.ensureUserProfile(displayNameHint, myPublicKey)
+            if (profileResult.isFailure) {
+                delay(1500L)
+                profileResult = repository.ensureUserProfile(displayNameHint, myPublicKey)
+            }
+            profileResult
                 .onSuccess { rawProfile ->
                     val scheduledDeleteAt = rawProfile.deletionScheduledAtMillis ?: 0L
                     if (scheduledDeleteAt > 0L) {
@@ -1353,13 +1317,24 @@ class FriendsViewModel(
     }
 
     fun searchByUniqueId() {
-        val raw = _actionState.value.searchQuery.trim().uppercase()
+        val raw = _actionState.value.searchQuery.trim()
         if (raw.isEmpty()) return
+        if (!com.example.friends.AccountIdentityValidator.isValidPublicId(raw)) {
+            _actionState.update {
+                it.copy(
+                    isSearching = false,
+                    searchResult = null,
+                    searchNotFound = true,
+                    error = null
+                )
+            }
+            return
+        }
         viewModelScope.launch {
             _actionState.update {
                 it.copy(isSearching = true, searchResult = null, searchNotFound = false, error = null)
             }
-            repository.lookupUserByHandle(raw)
+            repository.lookupUserByPublicId(raw)
                 .onSuccess { entry ->
                     _actionState.update {
                         it.copy(
@@ -1574,7 +1549,6 @@ class FriendsViewModel(
             friend = friend,
             chatId = chatId,
             peerPublicKeyB64 = immediateKey,
-            hasCustomPassphrase = chatCrypto.getCustomPassphrase(chatId).isNotEmpty(),
             pendingUploads = _pendingUploadsByChat.value[chatId].orEmpty(),
             messages = cachedMessages,
             isLoadingKey = false
@@ -2078,11 +2052,13 @@ class FriendsViewModel(
                             ?: decryptAttachmentToFile(msg).getOrNull()
                         if (sourceFile != null && sourceFile.exists()) {
                             val sourceUri = Uri.fromFile(sourceFile)
-                            val commPrefs = _communicationPreferences.value
-                            val effectiveQuality = if (AppSettingsStore.current(appContext).dataSaverEnabled) {
+                            val appSettings = AppSettingsStore.current(appContext)
+                            val dataSaver = appSettings.dataSaverEnabled
+                            val compressMedia = appSettings.compressMediaEnabled || dataSaver
+                            val effectiveQuality = if (dataSaver) {
                                 MediaShareQuality.DATA_SAVER
                             } else {
-                                commPrefs.mediaShareQuality
+                                MediaShareQuality.STANDARD
                             }
                             val prep = withContext(Dispatchers.IO) {
                                 when (msg.messageType) {
@@ -2090,8 +2066,8 @@ class FriendsViewModel(
                                         context = appContext,
                                         uri = sourceUri,
                                         mediaQuality = effectiveQuality,
-                                        autoCompress = commPrefs.autoCompressVideos,
-                                        preserveOriginalFilename = commPrefs.preserveOriginalFilenames
+                                        autoCompress = compressMedia,
+                                        preserveOriginalFilename = true
                                     )
                                     ChatMessageType.VIDEO -> MediaAttachmentHelper.prepareBinaryPayload(
                                         context = appContext,
@@ -2099,8 +2075,8 @@ class FriendsViewModel(
                                         fallbackMimeType = msg.attachmentMimeType ?: "video/mp4",
                                         extractVideoThumbnail = false,
                                         extractAudioOrVideoDuration = true,
-                                        preserveOriginalFilename = commPrefs.preserveOriginalFilenames,
-                                        autoCompressVideo = commPrefs.autoCompressVideos,
+                                        preserveOriginalFilename = true,
+                                        autoCompressVideo = compressMedia,
                                         mediaQuality = effectiveQuality
                                     )
                                     ChatMessageType.AUDIO -> MediaAttachmentHelper.prepareBinaryPayload(
@@ -2109,13 +2085,13 @@ class FriendsViewModel(
                                         fallbackMimeType = msg.attachmentMimeType ?: "audio/mp4",
                                         extractVideoThumbnail = false,
                                         extractAudioOrVideoDuration = true,
-                                        preserveOriginalFilename = commPrefs.preserveOriginalFilenames
+                                        preserveOriginalFilename = true
                                     )
                                     else -> MediaAttachmentHelper.prepareBinaryPayload(
                                         context = appContext,
                                         uri = sourceUri,
                                         fallbackMimeType = msg.attachmentMimeType ?: "application/octet-stream",
-                                        preserveOriginalFilename = commPrefs.preserveOriginalFilenames
+                                        preserveOriginalFilename = true
                                     )
                                 }
                             }
@@ -2329,11 +2305,13 @@ class FriendsViewModel(
             return
         }
 
-        val commPrefs = _communicationPreferences.value
-        val effectiveQuality = if (AppSettingsStore.current(appContext).dataSaverEnabled) {
+        val appSettings = AppSettingsStore.current(appContext)
+        val dataSaver = appSettings.dataSaverEnabled
+        val compressMedia = appSettings.compressMediaEnabled || dataSaver
+        val effectiveQuality = if (dataSaver) {
             MediaShareQuality.DATA_SAVER
         } else {
-            commPrefs.mediaShareQuality
+            MediaShareQuality.STANDARD
         }
 
         val uploadId = "upload_${UUID.randomUUID()}"
@@ -2365,8 +2343,8 @@ class FriendsViewModel(
                             context = appContext,
                             uri = uri,
                             mediaQuality = effectiveQuality,
-                            autoCompress = commPrefs.autoCompressVideos,
-                            preserveOriginalFilename = commPrefs.preserveOriginalFilenames
+                            autoCompress = compressMedia,
+                            preserveOriginalFilename = true
                         )
                         ChatMessageType.VIDEO -> MediaAttachmentHelper.prepareBinaryPayload(
                             context = appContext,
@@ -2374,8 +2352,8 @@ class FriendsViewModel(
                             fallbackMimeType = "video/mp4",
                             extractVideoThumbnail = false,
                             extractAudioOrVideoDuration = true,
-                            preserveOriginalFilename = commPrefs.preserveOriginalFilenames,
-                            autoCompressVideo = commPrefs.autoCompressVideos,
+                            preserveOriginalFilename = true,
+                            autoCompressVideo = compressMedia,
                             mediaQuality = effectiveQuality
                         )
                         ChatMessageType.AUDIO -> MediaAttachmentHelper.prepareBinaryPayload(
@@ -2384,13 +2362,13 @@ class FriendsViewModel(
                             fallbackMimeType = "audio/mp4",
                             extractVideoThumbnail = false,
                             extractAudioOrVideoDuration = true,
-                            preserveOriginalFilename = commPrefs.preserveOriginalFilenames
+                            preserveOriginalFilename = true
                         )
                         else -> MediaAttachmentHelper.prepareBinaryPayload(
                             context = appContext,
                             uri = uri,
                             fallbackMimeType = "application/octet-stream",
-                            preserveOriginalFilename = commPrefs.preserveOriginalFilenames
+                            preserveOriginalFilename = true
                         )
                     }
                 }
@@ -2944,19 +2922,6 @@ class FriendsViewModel(
         }
     }
 
-    fun updateChatPassphrase(passphrase: String) {
-        val state = _chatState.value
-        if (state.chatId.isBlank()) return
-        chatCrypto.setCustomPassphrase(state.chatId, passphrase)
-        _chatState.update {
-            it.copy(
-                hasCustomPassphrase = passphrase.trim().isNotEmpty(),
-                error = null
-            )
-        }
-        startObservingChat(state.chatId, state.peerPublicKeyB64)
-    }
-
     fun deleteMessageForMe(messageId: String) {
         deleteMessagesForMe(listOf(messageId))
     }
@@ -3414,6 +3379,10 @@ class FriendsViewModel(
         AppCallRuntime.toggleCallRecording()
     }
 
+    fun onCallCameraPermissionDenied() {
+        AppCallRuntime.onCameraPermissionDenied()
+    }
+
     fun setCallVideoResolution(resolution: CallVideoResolution) {
         _callVideoResolution.value = resolution
         CallSettingsStore.saveVideoResolution(appContext, resolution)
@@ -3422,9 +3391,7 @@ class FriendsViewModel(
         persistCallMediaSettingsToServer(
             videoResolution = resolution,
             communicationPreferences = _communicationPreferences.value,
-            callLowDataMode = curApp.callLowDataMode,
-            wifiAutoDownload = curApp.wifiAutoDownload,
-            mobileAutoDownload = curApp.mobileAutoDownload
+            dataSaverEnabled = curApp.dataSaverEnabled
         )
         _actionState.update {
             it.copy(message = "Call video resolution set to ${resolution.shortLabel}", error = null)
@@ -3438,23 +3405,15 @@ class FriendsViewModel(
         persistCallMediaSettingsToServer(
             videoResolution = _callVideoResolution.value,
             communicationPreferences = updated,
-            callLowDataMode = curApp.callLowDataMode,
-            wifiAutoDownload = curApp.wifiAutoDownload,
-            mobileAutoDownload = curApp.mobileAutoDownload
+            dataSaverEnabled = curApp.dataSaverEnabled
         )
     }
 
-    fun syncMediaNetworkPrefsToServer(
-        callLowDataMode: Boolean,
-        wifiAutoDownload: AutoDownloadMediaConfig,
-        mobileAutoDownload: AutoDownloadMediaConfig
-    ) {
+    fun syncDataSaverPrefToServer(dataSaverEnabled: Boolean) {
         persistCallMediaSettingsToServer(
             videoResolution = _callVideoResolution.value,
             communicationPreferences = _communicationPreferences.value,
-            callLowDataMode = callLowDataMode,
-            wifiAutoDownload = wifiAutoDownload,
-            mobileAutoDownload = mobileAutoDownload
+            dataSaverEnabled = dataSaverEnabled
         )
     }
 
@@ -3469,9 +3428,7 @@ class FriendsViewModel(
         persistCallMediaSettingsToServer(
             videoResolution = defaultRes,
             communicationPreferences = defaultComm,
-            callLowDataMode = false,
-            wifiAutoDownload = AutoDownloadMediaConfig.WIFI_DEFAULT,
-            mobileAutoDownload = AutoDownloadMediaConfig.MOBILE_DEFAULT
+            dataSaverEnabled = false
         )
     }
 
@@ -3539,6 +3496,241 @@ class FriendsViewModel(
         AppCallRuntime.releaseForSignOut()
     }
 
+    // --- WhatsApp-Style Group Chats (Create, Add People, Message, Media, Leave) ---
+
+    fun createGroup(
+        name: String,
+        selectedFriends: List<FriendRecord>,
+        description: String = "",
+        colorIndex: Int = 0
+    ) {
+        val myProfile = _actionState.value.profile ?: return
+        val members = selectedFriends.map { friend ->
+            friend.friendUid to friend.resolvedDisplayName(presences.value[friend.friendUid])
+        }
+        viewModelScope.launch {
+            groupRepository.createGroup(
+                myProfile = myProfile,
+                groupName = name,
+                selectedMembers = members,
+                description = description,
+                avatarColorIndex = colorIndex
+            ).onSuccess { created ->
+                _actionState.update { it.copy(message = "Group \"${created.name}\" created", error = null) }
+                openGroupChat(created)
+            }.onFailure { err ->
+                _actionState.update { it.copy(error = err.localizedMessage ?: "Couldn't create group") }
+            }
+        }
+    }
+
+    fun openGroupChat(group: FriendGroup) {
+        closeEncryptedChat()
+        groupCollectJob?.cancel()
+        _groupChatState.value = GroupChatUiState(group = group)
+        groupCollectJob = viewModelScope.launch {
+            groupRepository.observeGroupMessages(group.id)
+                .catch { err -> handleStreamError(err, "groupMessages") }
+                .collect { messages ->
+                    val currentPaths = _groupChatState.value.localFilePaths.toMutableMap()
+                    messages.forEach { msg ->
+                        if (msg.messageTypeEnum == ChatMessageType.IMAGE &&
+                            !msg.deletedForEveryone &&
+                            !msg.inlineMediaBase64.isNullOrBlank() &&
+                            currentPaths[msg.id].isNullOrBlank()
+                        ) {
+                            groupRepository.downloadGroupAttachmentToAppStorage(appContext, msg)
+                                .onSuccess { savedFile ->
+                                    currentPaths[msg.id] = savedFile.absolutePath
+                                }
+                        }
+                    }
+                    _groupChatState.update {
+                        it.copy(
+                            messages = messages,
+                            localFilePaths = currentPaths
+                        )
+                    }
+                }
+        }
+    }
+
+    fun closeGroupChat() {
+        groupCollectJob?.cancel()
+        groupCollectJob = null
+        _groupChatState.value = GroupChatUiState()
+    }
+
+    fun sendGroupMessage(text: String) {
+        val group = _groupChatState.value.group ?: return
+        val myProfile = _actionState.value.profile ?: return
+        viewModelScope.launch {
+            _groupChatState.update { it.copy(isSending = true, error = null) }
+            groupRepository.sendGroupTextMessage(group, myProfile, text)
+                .onFailure { err ->
+                    _groupChatState.update { it.copy(error = err.localizedMessage ?: "Failed to send message") }
+                }
+            _groupChatState.update { it.copy(isSending = false) }
+        }
+    }
+
+    fun sendGroupMediaAttachment(type: ChatMessageType, uri: Uri, caption: String = "") {
+        val group = _groupChatState.value.group ?: return
+        val myProfile = _actionState.value.profile ?: return
+        val settings = AppSettingsStore.current(appContext)
+        val compressMedia = settings.compressMediaEnabled || settings.dataSaverEnabled
+        val quality = if (settings.dataSaverEnabled) MediaShareQuality.DATA_SAVER else MediaShareQuality.STANDARD
+
+        viewModelScope.launch {
+            _groupChatState.update { it.copy(isSending = true, error = null) }
+            val prep = withContext(Dispatchers.IO) {
+                when (type) {
+                    ChatMessageType.IMAGE -> MediaAttachmentHelper.prepareImagePayload(
+                        context = appContext,
+                        uri = uri,
+                        mediaQuality = quality,
+                        autoCompress = compressMedia,
+                        preserveOriginalFilename = true
+                    )
+                    ChatMessageType.VIDEO -> MediaAttachmentHelper.prepareBinaryPayload(
+                        context = appContext,
+                        uri = uri,
+                        fallbackMimeType = "video/mp4",
+                        extractVideoThumbnail = false,
+                        extractAudioOrVideoDuration = true,
+                        preserveOriginalFilename = true,
+                        autoCompressVideo = compressMedia,
+                        mediaQuality = quality
+                    )
+                    ChatMessageType.AUDIO -> MediaAttachmentHelper.prepareBinaryPayload(
+                        context = appContext,
+                        uri = uri,
+                        fallbackMimeType = "audio/mp4",
+                        extractVideoThumbnail = false,
+                        extractAudioOrVideoDuration = true,
+                        preserveOriginalFilename = true
+                    )
+                    else -> MediaAttachmentHelper.prepareBinaryPayload(
+                        context = appContext,
+                        uri = uri,
+                        fallbackMimeType = "application/octet-stream",
+                        preserveOriginalFilename = true
+                    )
+                }
+            }
+            prep.onSuccess { payload ->
+                groupRepository.sendGroupMediaMessage(group, myProfile, type, caption, payload)
+                    .onSuccess { msgId ->
+                        withContext(Dispatchers.IO) {
+                            runCatching {
+                                val temp = payload.tempFile ?: MediaAttachmentHelper.writeTempMediaFile(
+                                    context = appContext,
+                                    id = "grp_send_$msgId",
+                                    originalName = payload.fileName,
+                                    mimeType = payload.mimeType,
+                                    bytes = payload.bytes
+                                )
+                                val saved = com.example.storage.AppLocalStorageManager.saveMediaToAppStorage(
+                                    context = appContext,
+                                    sourceFile = temp,
+                                    messageType = type,
+                                    fileName = payload.fileName,
+                                    mimeType = payload.mimeType
+                                )
+                                _groupChatState.update {
+                                    it.copy(localFilePaths = it.localFilePaths + (msgId to saved.file.absolutePath))
+                                }
+                            }
+                            runCatching { payload.tempFile?.delete() }
+                        }
+                    }
+                    .onFailure { err ->
+                        _groupChatState.update { it.copy(error = err.localizedMessage ?: "Failed to send attachment") }
+                    }
+            }.onFailure { err ->
+                _groupChatState.update { it.copy(error = err.localizedMessage ?: "Could not prepare attachment") }
+            }
+            _groupChatState.update { it.copy(isSending = false) }
+        }
+    }
+
+    suspend fun downloadGroupAttachment(message: GroupChatMessage): Result<File> {
+        val result = groupRepository.downloadGroupAttachmentToAppStorage(appContext, message)
+        result.onSuccess { file ->
+            _groupChatState.update {
+                it.copy(localFilePaths = it.localFilePaths + (message.id to file.absolutePath))
+            }
+        }
+        return result
+    }
+
+    fun deleteGroupMessage(messageId: String) {
+        val group = _groupChatState.value.group ?: return
+        viewModelScope.launch {
+            groupRepository.deleteGroupMessageForEveryone(group.id, messageId)
+        }
+    }
+
+    fun addPeopleToGroup(selectedFriends: List<FriendRecord>) {
+        val group = _groupChatState.value.group ?: return
+        val myName = _actionState.value.profile?.displayName?.ifBlank { "Someone" } ?: "Someone"
+        val pairs = selectedFriends.map { friend ->
+            friend.friendUid to friend.resolvedDisplayName(presences.value[friend.friendUid])
+        }
+        viewModelScope.launch {
+            groupRepository.addMembersToGroup(group, myName, pairs)
+                .onSuccess { added ->
+                    if (added > 0) {
+                        val label = if (added == 1) "1 person" else "$added people"
+                        _actionState.update { it.copy(message = "Added $label to ${group.name}", error = null) }
+                    }
+                }
+                .onFailure { err ->
+                    _actionState.update { it.copy(error = err.localizedMessage ?: "Couldn't add people to group") }
+                }
+        }
+    }
+
+    fun removeMemberFromGroup(targetUid: String) {
+        val group = _groupChatState.value.group ?: return
+        viewModelScope.launch {
+            groupRepository.removeMemberFromGroup(group, targetUid)
+                .onSuccess {
+                    _actionState.update { it.copy(message = "Member removed from group", error = null) }
+                }
+                .onFailure { err ->
+                    _actionState.update { it.copy(error = err.localizedMessage ?: "Couldn't remove member") }
+                }
+        }
+    }
+
+    fun renameGroup(newName: String) {
+        val group = _groupChatState.value.group ?: return
+        viewModelScope.launch {
+            groupRepository.renameGroup(group, newName)
+                .onSuccess {
+                    _actionState.update { it.copy(message = "Group renamed to $newName", error = null) }
+                }
+                .onFailure { err ->
+                    _actionState.update { it.copy(error = err.localizedMessage ?: "Couldn't rename group") }
+                }
+        }
+    }
+
+    fun leaveGroup() {
+        val group = _groupChatState.value.group ?: return
+        viewModelScope.launch {
+            groupRepository.leaveGroup(group)
+                .onSuccess {
+                    closeGroupChat()
+                    _actionState.update { it.copy(message = "Left \"${group.name}\"", error = null) }
+                }
+                .onFailure { err ->
+                    _actionState.update { it.copy(error = err.localizedMessage ?: "Couldn't leave group") }
+                }
+        }
+    }
+
     override fun onCleared() {
         // Keep active calls running inside process-scoped AppCallRuntime + OngoingCallService
         // even when MainActivity is closed or swiped away from recents!
@@ -3546,6 +3738,7 @@ class FriendsViewModel(
         ProcessLifecycleOwner.get().lifecycle.removeObserver(this)
         presenceHeartbeatJob?.cancel()
         chatCollectJob?.cancel()
+        groupCollectJob?.cancel()
         super.onCleared()
     }
 

@@ -2,46 +2,33 @@
   "entities": {
     "UserProfile": {
       "title": "UserProfile",
-      "description": "Private per-user profile keyed by permanent Firebase Auth UID, storing an atomically allocated unique 8-digit numeric ID (00000000-99999999 as string preserving leading zeros), ECDH chat public key, and online visibility preference.",
+      "description": "Private per-user profile keyed by permanent Firebase Auth UID (private ID), storing a trusted server-assigned unique 8-digit TaskSync publicId string (00000000-99999999, leading zeros preserved, immutable), profile metadata, ECDH chat public key, and online visibility preference.",
       "type": "object",
       "properties": {
-        "userId": { "type": "string" },
-        "handle": { "type": "string", "description": "Atomically allocated unique 8-digit numeric ID string (00000000-99999999, leading zeros preserved, immutable once valid 8-digit)" },
+        "uid": { "type": "string", "description": "Permanent Firebase Authentication UID (private internal ID, never displayed as public ID)" },
+        "publicId": { "type": "string", "description": "Trusted server-assigned unique 8-digit numeric TaskSync ID string (00000000-99999999, leading zeros preserved, immutable)" },
+        "username": { "type": "string" },
         "displayName": { "type": "string" },
+        "email": { "type": "string", "description": "Private account email (strictly owner-only, never exposed in public lookup)" },
+        "photoUrl": { "type": "string" },
+        "publicIdVersion": { "type": "integer", "description": "Identity architecture version (2 = trusted server-assigned 8-digit publicId)" },
         "chatPublicKey": { "type": "string" },
         "showOnlineStatus": { "type": "boolean" },
         "deletionScheduledAtMillis": { "type": "integer", "description": "Epoch millis when scheduled account deletion takes effect (7-day grace period); 0 or omitted when active." },
         "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp (FieldValue.serverTimestamp())" },
         "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp (FieldValue.serverTimestamp())" }
       },
-      "required": ["userId", "handle", "displayName", "createdAt", "updatedAt"]
+      "required": ["uid", "publicId", "username", "displayName", "email", "photoUrl", "createdAt", "updatedAt"]
     },
-    "UserDirectoryEntry": {
-      "title": "UserDirectoryEntry",
-      "description": "PII-free exact-ID lookup entry mapping an 8-digit numeric account ID string (00000000-99999999) to permanent Firebase Auth UID, display name, and ECDH chat public key (exact get only, no list; atomic 1-to-1 transactional create enforced by Firestore rules).",
+    "PublicUserId": {
+      "title": "PublicUserId",
+      "description": "Server-managed atomic uniqueness index mapping an 8-digit numeric publicId string (00000000-99999999) to the owner's permanent Firebase Auth UID. Client writes and list queries are strictly denied.",
       "type": "object",
       "properties": {
-        "uid": { "type": "string" },
-        "handle": { "type": "string", "description": "Unique 8-digit numeric ID string matching the document ID" },
-        "displayName": { "type": "string" },
-        "chatPublicKey": { "type": "string" },
-        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp (FieldValue.serverTimestamp())" },
-        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp (FieldValue.serverTimestamp())" }
-      },
-      "required": ["uid", "handle", "displayName", "createdAt", "updatedAt"]
-    },
-    "AccountIdAlias": {
-      "title": "AccountIdAlias",
-      "description": "Generic temporary compatibility alias mapping a previously migrated account ID to the account's permanent Firebase Auth UID and canonical 8-digit numeric ID (exact get only, no list; atomic legacy migration create and deletion cleanup enforced by rules).",
-      "type": "object",
-      "properties": {
-        "aliasId": { "type": "string", "description": "Previous account ID matching the document ID" },
-        "uid": { "type": "string", "description": "Permanent Firebase Auth UID of the account owner" },
-        "currentHandle": { "type": "string", "description": "Canonical 8-digit numeric account ID string in user_directory" },
-        "expiresAtMillis": { "type": "integer", "description": "Optional epoch millis expiration timestamp (0 means no automatic expiry)" },
+        "uid": { "type": "string", "description": "Permanent Firebase Authentication UID" },
         "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp (FieldValue.serverTimestamp())" }
       },
-      "required": ["aliasId", "uid", "currentHandle", "createdAt"]
+      "required": ["uid", "createdAt"]
     },
     "UserPresence": {
       "title": "UserPresence",
@@ -401,7 +388,11 @@
   "firestore": {
     "/users/{userId}": {
       "schema": { "$ref": "#/entities/UserProfile" },
-      "description": "Owner-only user profile with unique 8-digit numeric handle, ECDH chat public key, and online visibility toggle."
+      "description": "Owner-only user profile keyed by Firebase Auth UID with trusted server-assigned 8-digit publicId, email (PII), ECDH chat public key, and online visibility toggle."
+    },
+    "/publicUserIds/{publicId}": {
+      "schema": { "$ref": "#/entities/PublicUserId" },
+      "description": "Server-managed atomic uniqueness lookup mapping an 8-digit numeric publicId string (00000000-99999999) to permanent Firebase Auth UID (all client writes and list queries denied)."
     },
     "/users/{userId}/vault_config/{configId}": {
       "schema": { "$ref": "#/entities/VaultCloudConfig" },
@@ -426,14 +417,6 @@
     "/users/{userId}/fcm_tokens/{tokenId}": {
       "schema": { "$ref": "#/entities/FcmDeviceToken" },
       "description": "Owner-only Firebase Cloud Messaging device tokens for background and closed-app push notifications."
-    },
-    "/user_directory/{handle}": {
-      "schema": { "$ref": "#/entities/UserDirectoryEntry" },
-      "description": "Exact-ID lookup directory keyed by 8-digit numeric ID string (exact get only, list denied; atomic 1-to-1 transactional reservation & owner-only mutable sync enforced by rules)."
-    },
-    "/account_id_aliases/{aliasId}": {
-      "schema": { "$ref": "#/entities/AccountIdAlias" },
-      "description": "Generic temporary compatibility aliases for migrated account IDs (exact get only, list denied; created only atomically during legacy migration)."
     },
     "/user_presence/{userId}": {
       "schema": { "$ref": "#/entities/UserPresence" },
@@ -490,6 +473,60 @@
     "/friend_calls/{callId}/video_frames/{frameOwnerUid}": {
       "schema": { "$ref": "#/entities/CallVideoFrame" },
       "description": "Cloud-relayed live video frames per call participant (overwritten in place)."
+    },
+    "/friend_groups/{groupId}": {
+      "schema": {
+        "type": "object",
+        "properties": {
+          "name": { "type": "string" },
+          "description": { "type": "string" },
+          "createdByUid": { "type": "string" },
+          "adminUids": { "type": "array", "items": { "type": "string" } },
+          "memberUids": { "type": "array", "items": { "type": "string" } },
+          "memberNames": { "type": "object" },
+          "avatarColorIndex": { "type": "integer" },
+          "lastMessagePreview": { "type": "string" },
+          "lastMessageSenderUid": { "type": "string" },
+          "lastMessageSenderName": { "type": "string" },
+          "lastMessageAtMillis": { "type": "integer" },
+          "lastMessageType": { "type": "string" }
+        },
+        "required": ["name", "createdByUid", "adminUids", "memberUids"]
+      },
+      "description": "WhatsApp-style multi-user group chats accessible exclusively to listed memberUids."
+    },
+    "/friend_groups/{groupId}/messages/{messageId}": {
+      "schema": {
+        "type": "object",
+        "properties": {
+          "groupId": { "type": "string" },
+          "senderUid": { "type": "string" },
+          "senderName": { "type": "string" },
+          "text": { "type": "string" },
+          "messageType": { "type": "string" },
+          "attachmentName": { "type": "string" },
+          "attachmentMimeType": { "type": "string" },
+          "attachmentSizeBytes": { "type": "integer" },
+          "attachmentDurationSec": { "type": "integer" },
+          "attachmentChunkCount": { "type": "integer" },
+          "inlineMediaBase64": { "type": "string" },
+          "deletedForEveryone": { "type": "boolean" }
+        },
+        "required": ["groupId", "senderUid", "messageType"]
+      },
+      "description": "Group chat text and media messages strictly scoped to members of the parent friend_groups document."
+    },
+    "/friend_groups/{groupId}/messages/{messageId}/chunks/{chunkId}": {
+      "schema": {
+        "type": "object",
+        "properties": {
+          "chunkIndex": { "type": "integer" },
+          "senderUid": { "type": "string" },
+          "dataBase64": { "type": "string" }
+        },
+        "required": ["chunkIndex", "senderUid", "dataBase64"]
+      },
+      "description": "Chunked media payloads for group chat attachments."
     }
   }
 }

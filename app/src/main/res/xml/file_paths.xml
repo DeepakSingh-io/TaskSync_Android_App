@@ -16,4 +16,10 @@
     <files-path
         name="app_updates"
         path="app_updates/" />
+    <external-files-path
+        name="mediachat_media"
+        path="MediaChat/Media/" />
+    <files-path
+        name="mediachat_media_internal"
+        path="MediaChat/Media/" />
 </paths>

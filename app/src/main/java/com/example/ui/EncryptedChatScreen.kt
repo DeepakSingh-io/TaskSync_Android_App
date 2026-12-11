@@ -171,7 +171,7 @@ import com.example.notifications.NotificationSettingsStore
 import com.example.security.SecurityHardeningHelper
 import com.example.settings.LocalAppSettings
 import com.example.settings.MediaAutoDownloadPolicy
-import com.example.settings.MediaResolutionPolicy
+import com.example.settings.MediaDisplayBounds
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -209,7 +209,6 @@ fun EncryptedChatScreen(
     onCancelMediaUpload: (String) -> Unit = {},
     onSendVoiceNote: (PreparedMediaPayload) -> Unit,
     onDecryptAttachmentFile: suspend (DecryptedChatMessage, (Int) -> Unit) -> Result<File>,
-    onUpdatePassphrase: (String) -> Unit,
     onDeleteMessagesForMe: (List<String>) -> Unit,
     onDeleteMessagesForEveryone: (List<String>) -> Unit,
     onBlockFriend: () -> Unit,
@@ -246,7 +245,6 @@ fun EncryptedChatScreen(
     val isSelectionMode = selectedMessages.isNotEmpty()
 
     var draft by remember { mutableStateOf("") }
-    var showPassphraseDialog by remember { mutableStateOf(false) }
     var showFriendProfile by remember { mutableStateOf(false) }
     var showFullscreenFriendAvatar by remember { mutableStateOf(false) }
     var showAttachDialog by remember { mutableStateOf(false) }
@@ -462,7 +460,6 @@ fun EncryptedChatScreen(
         isFriendOnline -> "Online • Encrypted"
         showLastSeenSetting && friendPresence != null && friendPresence.showOnlineStatus && friendPresence.lastSeenMillis > 0L ->
             "Last seen ${formatRelativeTime(friendPresence.lastSeenMillis)}"
-        chatState.hasCustomPassphrase -> "Passphrase E2E"
         chatState.peerPublicKeyB64 != null -> "End-to-end encrypted"
         else -> "Syncing key…"
     }
@@ -708,21 +705,6 @@ fun EncryptedChatScreen(
                             tint = MaterialTheme.colorScheme.onSurface
                         )
                     }
-
-                    IconButton(
-                        onClick = { showPassphraseDialog = true },
-                        modifier = Modifier.testTag("chat_passphrase_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.Key,
-                            contentDescription = "Custom shared passphrase",
-                            tint = if (chatState.hasCustomPassphrase) {
-                                MaterialTheme.colorScheme.primary
-                            } else {
-                                MaterialTheme.colorScheme.onSurfaceVariant
-                            }
-                        )
-                    }
                 }
             }
         }
@@ -803,14 +785,12 @@ fun EncryptedChatScreen(
                     if (reversedMessages.isNotEmpty()) {
                         items(reversedMessages, key = { it.id }) { msg ->
                             val chatSettings = LocalAppSettings.current
-                            // Auto-download permitted media types per Wi-Fi / Mobile Data & Data Saver settings
+                            // Auto-download permitted media types per Data Saver & network state
                             LaunchedEffect(
                                 msg.id,
                                 msg.messageType,
                                 msg.deletedForEveryone,
                                 msg.localFilePath,
-                                chatSettings.wifiAutoDownload,
-                                chatSettings.mobileAutoDownload,
                                 chatSettings.dataSaverEnabled
                             ) {
                                 val localFile = msg.localFilePath?.let(::File)?.takeIf { it.exists() }
@@ -940,16 +920,6 @@ fun EncryptedChatScreen(
                                             text = "Messages, audio, video & documents are end-to-end encrypted.",
                                             style = MaterialTheme.typography.labelSmall,
                                             color = MaterialTheme.colorScheme.onSecondaryContainer
-                                        )
-                                    }
-                                    if (isChatCompletelyEmpty) {
-                                        HorizontalDivider(
-                                            color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.14f)
-                                        )
-                                        Text(
-                                            text = "Say hello or share encrypted audio, video, or documents with $displayedFriendName",
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.88f)
                                         )
                                     }
                                 }
@@ -2181,43 +2151,6 @@ fun EncryptedChatScreen(
         )
     }
 
-    if (showPassphraseDialog) {
-        var passInput by remember { mutableStateOf("") }
-        AlertDialog(
-            onDismissRequest = { showPassphraseDialog = false },
-            title = { Text("Custom Shared Passphrase") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text(
-                        text = "Optional: Agree on a secret passphrase with $displayedFriendName for extra zero-knowledge encryption (or leave empty to use automatic ECDH P-256 keys).",
-                        style = MaterialTheme.typography.bodySmall
-                    )
-                    OutlinedTextField(
-                        value = passInput,
-                        onValueChange = { passInput = it },
-                        label = { Text("Shared Passphrase (blank = Auto ECDH)") },
-                        singleLine = true,
-                        visualTransformation = PasswordVisualTransformation(),
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                }
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        onUpdatePassphrase(passInput)
-                        showPassphraseDialog = false
-                    }
-                ) {
-                    Text("Apply")
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showPassphraseDialog = false }) { Text("Cancel") }
-            }
-        )
-    }
-
     // Chat profile is now rendered inline via the downward-animated overlay inside the main Box above.
 
     if (showFullscreenFriendAvatar) {
@@ -2622,7 +2555,7 @@ private fun WhatsAppMessageBubble(
                             ) {
                                 when {
                                     decryptedFile != null -> {
-                                        val maxImagePx = MediaResolutionPolicy.imagePreviewMaxPx(bubbleSettings.mediaDisplayResolution)
+                                        val maxImagePx = MediaDisplayBounds.imagePreviewMaxPx(bubbleSettings.dataSaverEnabled)
                                         val imageRequest = remember(decryptedFile.absolutePath, maxImagePx) {
                                             ImageRequest.Builder(bubbleContext)
                                                 .data(decryptedFile)
@@ -2770,7 +2703,7 @@ private fun WhatsAppMessageBubble(
                                 animationSpec = tween(durationMillis = 200),
                                 label = "video_download_progress"
                             )
-                            val maxThumbPx = MediaResolutionPolicy.videoThumbnailMaxPx(bubbleSettings.mediaDisplayResolution)
+                            val maxThumbPx = MediaDisplayBounds.videoThumbnailMaxPx(bubbleSettings.dataSaverEnabled)
                             val videoPreview by produceState<Pair<Bitmap?, Float>?>(
                                 initialValue = null,
                                 key1 = decryptedFile?.absolutePath,
@@ -3184,15 +3117,6 @@ private fun WhatsAppMessageBubble(
                                 }
                             )
                     ) {
-                        if (!message.deletedForEveryone && message.encryptionMode == ChatCryptoManager.MODE_PASSPHRASE) {
-                            Icon(
-                                imageVector = Icons.Filled.Key,
-                                contentDescription = null,
-                                tint = contentColor.copy(alpha = 0.65f),
-                                modifier = Modifier.size(11.dp)
-                            )
-                            Spacer(modifier = Modifier.width(4.dp))
-                        }
                         Text(
                             text = timeText,
                             style = MaterialTheme.typography.labelSmall,
@@ -3352,7 +3276,7 @@ private fun PendingMediaUploadBubble(
                 ) {
                     if (upload.messageType == ChatMessageType.IMAGE && upload.localUri != null) {
                         val pendingSettings = LocalAppSettings.current
-                        val pendingMaxPx = MediaResolutionPolicy.imagePreviewMaxPx(pendingSettings.mediaDisplayResolution)
+                        val pendingMaxPx = MediaDisplayBounds.imagePreviewMaxPx(pendingSettings.dataSaverEnabled)
                         val uploadImageReq = remember(upload.localUri, pendingMaxPx) {
                             ImageRequest.Builder(context)
                                 .data(upload.localUri)

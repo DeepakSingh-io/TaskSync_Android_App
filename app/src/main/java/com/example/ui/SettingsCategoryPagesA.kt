@@ -142,6 +142,7 @@ internal fun SettingsToggleItem(
                 subtitle = subtitle
             )
             .padding(vertical = 6.dp)
+            .testTag(testTag)
     ) {
         Box(
             contentAlignment = Alignment.Center,
@@ -179,9 +180,7 @@ internal fun SettingsToggleItem(
         Switch(
             checked = checked,
             onCheckedChange = onCheckedChange,
-            modifier = Modifier
-                .clearAndSetSemantics { }
-                .testTag(testTag)
+            modifier = Modifier.clearAndSetSemantics { }
         )
     }
 }
@@ -265,7 +264,7 @@ internal fun SettingsCallsPage(
     communicationPreferences: CommunicationPreferences,
     incomingCallAlertsEnabled: Boolean,
     onUpdateCommunicationPreferences: (CommunicationPreferences) -> Unit,
-    onOpenNotificationSettings: () -> Unit,
+    onToggleIncomingCallAlerts: (Boolean) -> Unit,
     onFeedback: (String) -> Unit,
     onBack: () -> Unit,
     modifier: Modifier = Modifier
@@ -287,6 +286,9 @@ internal fun SettingsCallsPage(
                 PackageManager.PERMISSION_GRANTED
         )
     }
+    var hasNotifPermission by remember {
+        mutableStateOf(SocialNotificationHelper.hasNotificationPermission(context))
+    }
 
     DisposableEffect(lifecycleOwner, context) {
         val observer = LifecycleEventObserver { _, event ->
@@ -299,6 +301,7 @@ internal fun SettingsCallsPage(
                     context,
                     Manifest.permission.CAMERA
                 ) == PackageManager.PERMISSION_GRANTED
+                hasNotifPermission = SocialNotificationHelper.hasNotificationPermission(context)
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -329,6 +332,15 @@ internal fun SettingsCallsPage(
         }
     }
 
+    val notifPermLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        hasNotifPermission = granted || SocialNotificationHelper.hasNotificationPermission(context)
+        if (!hasNotifPermission) {
+            onFeedback("Enable notification permission in Android Settings to receive incoming call alerts")
+        }
+    }
+
     LazyColumn(
         contentPadding = PaddingValues(bottom = 28.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
@@ -338,48 +350,15 @@ internal fun SettingsCallsPage(
             SettingsSubPageHeader(title = "Calls", onBack = onBack)
         }
 
-        // 1. Incoming Call Behavior
-        item(key = "incoming_call_behavior_card") {
+        // 1. Audio calls
+        item(key = "audio_calls_card") {
             SettingsSectionCard(
-                title = "Incoming Call Behavior"
-            ) {
-                SettingsToggleItem(
-                    icon = Icons.Filled.Vibration,
-                    title = "Vibration on Call",
-                    subtitle = "",
-                    checked = commPrefs.vibrateOnIncomingCall,
-                    testTag = "comm_vibrate_incoming_switch",
-                    onCheckedChange = {
-                        saveComm(commPrefs.copy(vibrateOnIncomingCall = it))
-                        onFeedback(if (it) "Call vibration enabled" else "Call vibration turned off")
-                    }
-                )
-
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-
-                SettingsToggleItem(
-                    icon = Icons.Filled.NotificationsOff,
-                    title = "Silence Unknown Calls",
-                    subtitle = "",
-                    checked = commPrefs.silenceUnknownCallers,
-                    testTag = "comm_silence_unknown_switch",
-                    onCheckedChange = {
-                        saveComm(commPrefs.copy(silenceUnknownCallers = it))
-                        onFeedback(if (it) "Unknown callers will be silenced" else "All callers will ring normally")
-                    }
-                )
-            }
-        }
-
-        // 2. Audio & Video Call Settings
-        item(key = "audio_video_call_settings_card") {
-            SettingsSectionCard(
-                title = "Audio & Video Call Settings"
+                title = "Audio calls"
             ) {
                 SettingsToggleItem(
                     icon = Icons.Filled.VolumeUp,
-                    title = "Start Audio Calls on Speaker",
-                    subtitle = "",
+                    title = "Start audio calls on speaker",
+                    subtitle = "Automatically route audio calls to speakerphone unless a Bluetooth or wired headset is connected",
                     checked = commPrefs.startAudioOnSpeaker,
                     testTag = "calls_start_speaker_switch",
                     onCheckedChange = {
@@ -387,37 +366,99 @@ internal fun SettingsCallsPage(
                         onFeedback(if (it) "Audio calls will start on speaker" else "Audio calls will start on earpiece")
                     }
                 )
+            }
+        }
 
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-
+        // 2. Video calls
+        item(key = "video_calls_card") {
+            SettingsSectionCard(
+                title = "Video calls"
+            ) {
                 SettingsToggleItem(
                     icon = Icons.Filled.Videocam,
-                    title = "Start Video Calls with Camera On",
-                    subtitle = "",
+                    title = "Start video calls with camera ON",
+                    subtitle = "Automatically enable your camera when starting a video call",
                     checked = commPrefs.startVideoWithCameraEnabled,
                     testTag = "calls_start_camera_on_switch",
                     onCheckedChange = {
                         saveComm(commPrefs.copy(startVideoWithCameraEnabled = it))
-                        onFeedback(if (it) "Video calls will start with camera on" else "Video calls will start with camera muted")
+                        onFeedback(if (it) "Video calls will start with camera ON" else "Video calls will start with camera OFF")
                     }
                 )
             }
         }
 
-        // 3. Incoming Call Alerts shortcut (managed in Notifications — no duplicate toggle)
-        item(key = "incoming_call_alerts_shortcut") {
+        // 3. Incoming calls
+        item(key = "incoming_calls_card") {
             SettingsSectionCard(
-                title = "Incoming Call Alerts"
+                title = "Incoming calls"
             ) {
-                SettingsNavRow(
+                SettingsToggleItem(
                     icon = Icons.Filled.Call,
-                    title = if (incomingCallAlertsEnabled) {
-                        "Incoming Call Alerts • Enabled"
-                    } else {
-                        "Incoming Call Alerts • Off"
-                    },
-                    testTag = "calls_open_notifications_shortcut",
-                    onClick = onOpenNotificationSettings
+                    title = "Incoming call alerts",
+                    subtitle = "Show incoming call notifications with ringtone and vibration",
+                    checked = incomingCallAlertsEnabled,
+                    testTag = "calls_incoming_alerts_switch",
+                    onCheckedChange = { enabled ->
+                        onToggleIncomingCallAlerts(enabled)
+                        if (enabled && !hasNotifPermission) {
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                            } else {
+                                SocialNotificationHelper.openSystemNotificationSettings(context)
+                            }
+                        }
+                        onFeedback(if (enabled) "Incoming call alerts enabled" else "Incoming call alerts turned off")
+                    }
+                )
+
+                if (incomingCallAlertsEnabled && !hasNotifPermission) {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.7f),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 10.dp)
+                        ) {
+                            Text(
+                                text = "Notification permission is required for incoming call alerts.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onErrorContainer,
+                                modifier = Modifier.weight(1f)
+                            )
+                            TextButton(
+                                onClick = {
+                                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                        notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                    } else {
+                                        SocialNotificationHelper.openSystemNotificationSettings(context)
+                                    }
+                                },
+                                modifier = Modifier.testTag("calls_enable_notif_perm_button")
+                            ) {
+                                Text("Allow")
+                            }
+                        }
+                    }
+                }
+
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+                SettingsToggleItem(
+                    icon = Icons.Filled.Vibration,
+                    title = "Vibration on Call",
+                    subtitle = "Vibrate when receiving an incoming call",
+                    checked = commPrefs.vibrateOnIncomingCall,
+                    testTag = "comm_vibrate_incoming_switch",
+                    onCheckedChange = {
+                        saveComm(commPrefs.copy(vibrateOnIncomingCall = it))
+                        onFeedback(if (it) "Call vibration enabled" else "Call vibration turned off")
+                    }
                 )
             }
         }

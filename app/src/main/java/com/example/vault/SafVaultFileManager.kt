@@ -97,26 +97,19 @@ class SafVaultFileManager(
         get() = "vault_index_${userId.take(24)}.enc"
 
     private val internalVaultDir: File
-        get() = File(appContext.filesDir, "vault_data_${userId.take(24)}").apply {
-            if (!exists()) mkdirs()
-            val nomedia = File(this, ".nomedia")
-            if (!nomedia.exists()) {
-                runCatching { nomedia.createNewFile() }
-            }
-        }
+        get() = com.example.storage.AppLocalStorageManager.vaultUserDir(appContext, userId)
 
     private val internalIndexFile: File
-        get() = File(appContext.filesDir, indexFileName)
+        get() = com.example.storage.AppLocalStorageManager.vaultIndexFile(appContext, userId)
 
     val previewCacheDir: File
         get() = File(appContext.cacheDir, "vault_preview").apply { if (!exists()) mkdirs() }
 
     /**
      * Automatically detects the active storage location without prompting the user:
-     * 1. Saved persistent SAF folder (if permission is still held by Android)
+     * 1. Saved persistent SAF folder (if a legacy SAF grant is already held)
      * 2. Any already-granted persisted SAF tree containing our `TaskSyncData` folder
-     * 3. Previously selected App-Private Data mode (or existing internal vault files)
-     * 4. Otherwise returns UNCONFIGURED (first-install prompt needed once)
+     * 3. Unified App Storage (`MediaChat/Vault`) — auto-configured immediately with zero prompts
      */
     fun autoDetectStorageLocation(): VaultStorageMode {
         val persistedUris = appContext.contentResolver.persistedUriPermissions
@@ -124,37 +117,21 @@ class SafVaultFileManager(
             .map { it.uri }
             .toSet()
 
-        // 1. Check saved persistent SAF tree URI
+        // 1. Check saved persistent SAF tree URI (preserves existing user-configured SAF folders)
         val savedUri = readSavedTreeUri(KEY_TREE_URI)
-        if (savedUri != null && savedUri in persistedUris) {
+        if (savedUri != null && savedUri in persistedUris &&
+            prefs.getString(KEY_STORAGE_MODE, null) == VaultStorageMode.PERSISTENT_FOLDER.name
+        ) {
             val resolved = resolveOrCreatePersistentDataDir(savedUri, createIfMissing = true)
             if (resolved != null && resolved.canWrite()) {
-                prefs.edit().putString(KEY_STORAGE_MODE, VaultStorageMode.PERSISTENT_FOLDER.name).apply()
                 return VaultStorageMode.PERSISTENT_FOLDER
             }
         }
 
-        // 2. Scan all persisted SAF grants for an existing TaskSyncData folder (auto-detect!)
-        for (grantUri in persistedUris) {
-            val existing = findExistingPersistentDataDir(grantUri)
-            if (existing != null && existing.canWrite()) {
-                prefs.edit()
-                    .putString(KEY_TREE_URI, grantUri.toString())
-                    .putString(KEY_STORAGE_MODE, VaultStorageMode.PERSISTENT_FOLDER.name)
-                    .apply()
-                return VaultStorageMode.PERSISTENT_FOLDER
-            }
-        }
-
-        // 3. Check if app-private mode was explicitly configured OR already contains files
-        val savedMode = prefs.getString(KEY_STORAGE_MODE, null)
-        if (savedMode == VaultStorageMode.APP_PRIVATE.name || internalIndexFile.exists()) {
-            internalVaultDir // ensure exists
-            prefs.edit().putString(KEY_STORAGE_MODE, VaultStorageMode.APP_PRIVATE.name).apply()
-            return VaultStorageMode.APP_PRIVATE
-        }
-
-        return VaultStorageMode.UNCONFIGURED
+        // 2. Automatically configure unified WhatsApp-style App Storage (`MediaChat/Vault`)
+        internalVaultDir
+        prefs.edit().putString(KEY_STORAGE_MODE, VaultStorageMode.APP_PRIVATE.name).apply()
+        return VaultStorageMode.APP_PRIVATE
     }
 
     /**
@@ -209,8 +186,8 @@ class SafVaultFileManager(
                     "$rootName / $APP_DATA_SUBFOLDER • Auto-Detected"
                 }
             }
-            VaultStorageMode.APP_PRIVATE -> "App Private Data • Automatic"
-            VaultStorageMode.UNCONFIGURED -> "Not configured yet"
+            VaultStorageMode.APP_PRIVATE -> "App Storage / MediaChat / Vault"
+            VaultStorageMode.UNCONFIGURED -> "App Storage / MediaChat / Vault"
         }
     }
 

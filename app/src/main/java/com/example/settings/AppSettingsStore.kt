@@ -5,12 +5,8 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Typeface
-import android.net.ConnectivityManager
-import android.net.NetworkCapabilities
-import android.net.TrafficStats
 import android.net.Uri
 import android.os.Build
-import android.os.Process
 import android.provider.OpenableColumns
 import android.provider.Settings
 import android.util.Base64
@@ -19,7 +15,6 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import com.example.BuildConfig
 import com.example.friends.CallSettingsStore
 import com.example.friends.CallVideoResolution
-import com.example.friends.ChatMessageType
 import com.example.friends.CommunicationPreferences
 import com.example.notifications.NotificationPreferences
 import com.example.notifications.NotificationSettingsStore
@@ -71,16 +66,16 @@ enum class ChatWallpaperStyle(
     val lightAccentHex: Long,
     val darkAccentHex: Long
 ) {
-    DEFAULT("Default", 0xFFF8FAFC, 0xFF0F172A, 0xFFE2E8F0, 0xFF1E293B),
-    SOFT_TINT("Mint Aqua", 0xFFE6FAF5, 0xFF0A1F1D, 0xFFCCFBF1, 0xFF134E4A),
-    SLATE_MIST("Slate Mist", 0xFFF1F5F9, 0xFF0F172A, 0xFFE2E8F0, 0xFF1E293B),
-    WARM_PAPER("Warm Sand", 0xFFFFF8E7, 0xFF1E1915, 0xFFFEF3C7, 0xFF2E2419),
-    SKY_BREEZE("Sky Breeze", 0xFFEFF6FF, 0xFF0C1A2E, 0xFFDBEAFE, 0xFF172D4F),
-    LAVENDER_HAZE("Lavender", 0xFFF5F3FF, 0xFF1A132B, 0xFFEDE9FE, 0xFF2D1E4D),
-    ROSE_BLUSH("Rose Blush", 0xFFFFF1F2, 0xFF261217, 0xFFFFE4E6, 0xFF3E1922),
-    SAGE_GARDEN("Sage Green", 0xFFF0FDF4, 0xFF0D2016, 0xFFDCFCE7, 0xFF143624),
-    AMBER_GLOW("Sunset Peach", 0xFFFFF7ED, 0xFF24160E, 0xFFFFEDD5, 0xFF3B2214),
-    MIDNIGHT_INK("Midnight", 0xFFE2E8F0, 0xFF090D16, 0xFFCBD5E1, 0xFF151E30);
+    DEFAULT("Default", 0xFFF4F6FA, 0xFF0E141F, 0xFFE2E8F0, 0xFF1E293B),
+    CLASSIC_LINEN("Linen Sand", 0xFFEFEAE2, 0xFF0B141A, 0xFFDAD1C3, 0xFF18262E),
+    EMERALD_FOREST("Forest Pine", 0xFFD9F0E6, 0xFF0A1D19, 0xFFAEDBC8, 0xFF143C33),
+    OCEAN_DEPTH("Ocean Depth", 0xFFD8ECF8, 0xFF091926, 0xFFABD2EC, 0xFF13334D),
+    NORDIC_SLATE("Nordic Slate", 0xFFE1E8F0, 0xFF111827, 0xFFC2CFDF, 0xFF233047),
+    TERRACOTTA_CLAY("Terracotta", 0xFFF7E4D8, 0xFF211410, 0xFFE8C1AA, 0xFF3E241B),
+    MIDNIGHT_INDIGO("Indigo Dusk", 0xFFE2E4FA, 0xFF12142B, 0xFFC0C5F2, 0xFF242854),
+    AURORA_TEAL("Aurora Teal", 0xFFD6F3F2, 0xFF071E22, 0xFFA2DFDC, 0xFF113C43),
+    PLUM_VELVET("Plum Velvet", 0xFFEDE0F3, 0xFF1D1126, 0xFFD5B9E4, 0xFF38204A),
+    OBSIDIAN_NOIR("Graphite Ink", 0xFFE3E5EA, 0xFF090B10, 0xFFC6CBD6, 0xFF1C212E);
 
     companion object {
         fun fromRaw(raw: String?): ChatWallpaperStyle =
@@ -90,9 +85,13 @@ enum class ChatWallpaperStyle(
 
 enum class ChatBackgroundPattern(val label: String) {
     SOLID("Solid"),
-    SOFT_GRADIENT("Gradient"),
-    SUBTLE_DOTS("Dot Grid"),
-    DIAGONAL_LINES("Stripes");
+    SOFT_GRADIENT("Soft Gradient"),
+    MESH_GLOW("Aurora Glow"),
+    DOODLE_ICONS("Chat Doodles"),
+    SUBTLE_DOTS("Dot Matrix"),
+    DIAGONAL_LINES("Diagonal Weave"),
+    HEX_GRID("Honeycomb"),
+    TOPO_WAVES("Silk Waves");
 
     companion object {
         fun fromRaw(raw: String?): ChatBackgroundPattern =
@@ -100,124 +99,7 @@ enum class ChatBackgroundPattern(val label: String) {
     }
 }
 
-enum class MediaDownloadPolicy(val label: String) {
-    ALL("All Media"),
-    PHOTOS_ONLY("Photos Only"),
-    NEVER("Manual Only");
 
-    companion object {
-        fun fromRaw(raw: String?): MediaDownloadPolicy =
-            entries.firstOrNull { it.name.equals(raw, ignoreCase = true) } ?: PHOTOS_ONLY
-    }
-}
-
-/**
- * Granular per-media-type auto-download configuration used independently for Wi-Fi
- * and Mobile Data networks.
- */
-data class AutoDownloadMediaConfig(
-    val images: Boolean = true,
-    val videos: Boolean = false,
-    val audio: Boolean = false,
-    val documents: Boolean = false
-) {
-    fun allows(messageType: ChatMessageType): Boolean = when (messageType) {
-        ChatMessageType.IMAGE -> images
-        ChatMessageType.VIDEO -> videos
-        ChatMessageType.AUDIO -> audio
-        ChatMessageType.DOCUMENT -> documents
-        ChatMessageType.TEXT -> false
-    }
-
-    fun toTypeList(): List<String> = buildList {
-        if (images) add("IMAGE")
-        if (videos) add("VIDEO")
-        if (audio) add("AUDIO")
-        if (documents) add("DOCUMENT")
-    }
-
-    fun toLegacyPolicy(): MediaDownloadPolicy = when {
-        images && videos && audio && documents -> MediaDownloadPolicy.ALL
-        !images && !videos && !audio && !documents -> MediaDownloadPolicy.NEVER
-        else -> MediaDownloadPolicy.PHOTOS_ONLY
-    }
-
-    fun summaryLabel(): String {
-        val enabled = buildList {
-            if (images) add("Images")
-            if (videos) add("Videos")
-            if (audio) add("Audio")
-            if (documents) add("Documents")
-        }
-        return when {
-            enabled.isEmpty() -> "Manual only"
-            enabled.size == 4 -> "All media"
-            else -> enabled.joinToString(", ")
-        }
-    }
-
-    companion object {
-        val WIFI_DEFAULT = AutoDownloadMediaConfig(
-            images = true,
-            videos = true,
-            audio = true,
-            documents = true
-        )
-
-        val MOBILE_DEFAULT = AutoDownloadMediaConfig(
-            images = true,
-            videos = false,
-            audio = false,
-            documents = false
-        )
-
-        fun fromLegacyPolicy(policy: MediaDownloadPolicy): AutoDownloadMediaConfig = when (policy) {
-            MediaDownloadPolicy.ALL -> AutoDownloadMediaConfig(
-                images = true,
-                videos = true,
-                audio = true,
-                documents = true
-            )
-            MediaDownloadPolicy.PHOTOS_ONLY -> AutoDownloadMediaConfig(
-                images = true,
-                videos = false,
-                audio = false,
-                documents = false
-            )
-            MediaDownloadPolicy.NEVER -> AutoDownloadMediaConfig(
-                images = false,
-                videos = false,
-                audio = false,
-                documents = false
-            )
-        }
-
-        fun fromTypeList(types: Collection<String>): AutoDownloadMediaConfig {
-            val upper = types.map { it.trim().uppercase() }.toSet()
-            return AutoDownloadMediaConfig(
-                images = "IMAGE" in upper,
-                videos = "VIDEO" in upper,
-                audio = "AUDIO" in upper,
-                documents = "DOCUMENT" in upper
-            )
-        }
-    }
-}
-
-enum class ProfileVisibility(val label: String, val subtitle: String) {
-    EVERYONE("Everyone", "Anyone who looks up your 8-digit Account ID can view your profile details"),
-    MUTUAL_FRIENDS("Mutual Friends", "Only accepted mutual friends can view your profile and online presence"),
-    SELECTED_FRIENDS("Selected Users", "Only the specific users you choose can view your profile and online presence");
-
-    companion object {
-        fun fromRaw(raw: String?): ProfileVisibility = when (raw?.uppercase()) {
-            "EVERYONE", "EVERYONE_BY_ID" -> EVERYONE
-            "MUTUAL_FRIENDS", "FRIENDS_ONLY" -> MUTUAL_FRIENDS
-            "SELECTED_FRIENDS", "SELECTED_USERS", "HIDDEN" -> SELECTED_FRIENDS
-            else -> EVERYONE
-        }
-    }
-}
 
 enum class AppLockTimeout(val label: String, val timeoutMs: Long) {
     IMMEDIATE("Immediately", 0L),
@@ -242,21 +124,6 @@ enum class VaultAutoLockTimeout(val label: String, val timeoutMs: Long) {
     }
 }
 
-enum class MediaDisplayResolution(val label: String, val subtitle: String, val maxPreviewPx: Int) {
-    DATA_SAVER("Low", "Compact 480px previews & 480p video cap to minimize memory and data", 480),
-    STANDARD("Medium", "Balanced 1080px previews & 1080p video cap for everyday viewing", 1080),
-    HIGH("High", "Full-detail 2048px photo previews & original video playback quality", 2048);
-
-    companion object {
-        fun fromRaw(raw: String?): MediaDisplayResolution = when (raw?.trim()?.uppercase()) {
-            "LOW", "DATA_SAVER" -> DATA_SAVER
-            "MEDIUM", "STANDARD" -> STANDARD
-            "HIGH", "HIGH_QUALITY" -> HIGH
-            else -> STANDARD
-        }
-    }
-}
-
 data class AppSettings(
     // Vault
     val vaultAutoLockTimeout: VaultAutoLockTimeout = VaultAutoLockTimeout.ONE_MIN,
@@ -272,19 +139,12 @@ data class AppSettings(
 
     // Accessibility
     val accessibilityTextScale: Float = 1.0f,
-    val screenReaderEnhanced: Boolean = false,
     val reducedAnimations: Boolean = false,
     val highContrastMode: Boolean = false,
-    val mediaDisplayResolution: MediaDisplayResolution = MediaDisplayResolution.STANDARD,
 
     // Data & Networks
     val dataSaverEnabled: Boolean = false,
-    val wifiAutoDownload: AutoDownloadMediaConfig = AutoDownloadMediaConfig.WIFI_DEFAULT,
-    val mobileAutoDownload: AutoDownloadMediaConfig = AutoDownloadMediaConfig.MOBILE_DEFAULT,
-    val autoDownloadWifi: MediaDownloadPolicy = MediaDownloadPolicy.ALL,
-    val autoDownloadMobile: MediaDownloadPolicy = MediaDownloadPolicy.PHOTOS_ONLY,
-    val allowBackgroundData: Boolean = true,
-    val callLowDataMode: Boolean = false,
+    val compressMediaEnabled: Boolean = true,
 
     // Privacy & Security
     val appLockEnabled: Boolean = false,
@@ -292,8 +152,6 @@ data class AppSettings(
     val hasAppLockPin: Boolean = false,
     val biometricUnlockEnabled: Boolean = false,
     val showLastSeen: Boolean = true,
-    val profileVisibility: ProfileVisibility = ProfileVisibility.EVERYONE,
-    val selectedProfileViewerUids: Set<String> = emptySet(),
     val readReceiptsEnabled: Boolean = true,
 
     // App Updates (default: allow updates over any network — Wi-Fi or mobile data)
@@ -312,16 +170,6 @@ data class StorageBreakdown(
 ) {
     val totalManagedBytes: Long
         get() = cacheBytes + internalVaultBytes
-}
-
-data class NetworkUsageSnapshot(
-    val rxBytesSinceBaseline: Long,
-    val txBytesSinceBaseline: Long,
-    val activeConnectionLabel: String,
-    val isMetered: Boolean,
-    val baselineResetAtMillis: Long
-) {
-    val totalBytes: Long get() = (rxBytesSinceBaseline + txBytesSinceBaseline).coerceAtLeast(0L)
 }
 
 data class UpdateHistoryEntry(
@@ -374,11 +222,10 @@ object AppSettingsStore {
 
     fun update(context: Context, transform: (AppSettings) -> AppSettings): AppSettings {
         val currentState = ensureLoaded(context)
-        val rawNext = transform(currentState)
-        val reconciled = reconcileAutoDownloadFields(currentState, rawNext)
-        saveToDisk(context, reconciled)
-        _settingsFlow.value = reconciled
-        return reconciled
+        val next = transform(currentState)
+        saveToDisk(context, next)
+        _settingsFlow.value = next
+        return next
     }
 
     /**
@@ -390,27 +237,6 @@ object AppSettingsStore {
             initialized = false
             _settingsFlow.value = AppSettings()
         }
-    }
-
-    private fun reconcileAutoDownloadFields(previous: AppSettings, next: AppSettings): AppSettings {
-        val wifiConfig = when {
-            next.wifiAutoDownload != previous.wifiAutoDownload -> next.wifiAutoDownload
-            next.autoDownloadWifi != previous.autoDownloadWifi ->
-                AutoDownloadMediaConfig.fromLegacyPolicy(next.autoDownloadWifi)
-            else -> next.wifiAutoDownload
-        }
-        val mobileConfig = when {
-            next.mobileAutoDownload != previous.mobileAutoDownload -> next.mobileAutoDownload
-            next.autoDownloadMobile != previous.autoDownloadMobile ->
-                AutoDownloadMediaConfig.fromLegacyPolicy(next.autoDownloadMobile)
-            else -> next.mobileAutoDownload
-        }
-        return next.copy(
-            wifiAutoDownload = wifiConfig,
-            mobileAutoDownload = mobileConfig,
-            autoDownloadWifi = wifiConfig.toLegacyPolicy(),
-            autoDownloadMobile = mobileConfig.toLegacyPolicy()
-        )
     }
 
     fun resetAllSettingsToDefaults(context: Context): AppSettings {
@@ -440,39 +266,6 @@ object AppSettingsStore {
             fontPreset.scaleFactor.coerceIn(0.85f, 1.35f)
         }
 
-        val legacyWifi = MediaDownloadPolicy.fromRaw(
-            p.getString(KEY_AUTO_DL_WIFI, MediaDownloadPolicy.ALL.name)
-        )
-        val legacyMobile = MediaDownloadPolicy.fromRaw(
-            p.getString(KEY_AUTO_DL_MOBILE, MediaDownloadPolicy.PHOTOS_ONLY.name)
-        )
-
-        // Seamless migration: if granular keys were never persisted yet, initialize them from
-        // the user's legacy Wi-Fi / Mobile Data auto-download setting without losing preferences.
-        val migratedWifi = AutoDownloadMediaConfig.fromLegacyPolicy(legacyWifi)
-        val wifiAutoDownload = if (p.contains(KEY_WIFI_DL_IMAGES)) {
-            AutoDownloadMediaConfig(
-                images = p.getBoolean(KEY_WIFI_DL_IMAGES, migratedWifi.images),
-                videos = p.getBoolean(KEY_WIFI_DL_VIDEOS, migratedWifi.videos),
-                audio = p.getBoolean(KEY_WIFI_DL_AUDIO, migratedWifi.audio),
-                documents = p.getBoolean(KEY_WIFI_DL_DOCUMENTS, migratedWifi.documents)
-            )
-        } else {
-            migratedWifi
-        }
-
-        val migratedMobile = AutoDownloadMediaConfig.fromLegacyPolicy(legacyMobile)
-        val mobileAutoDownload = if (p.contains(KEY_MOBILE_DL_IMAGES)) {
-            AutoDownloadMediaConfig(
-                images = p.getBoolean(KEY_MOBILE_DL_IMAGES, migratedMobile.images),
-                videos = p.getBoolean(KEY_MOBILE_DL_VIDEOS, migratedMobile.videos),
-                audio = p.getBoolean(KEY_MOBILE_DL_AUDIO, migratedMobile.audio),
-                documents = p.getBoolean(KEY_MOBILE_DL_DOCUMENTS, migratedMobile.documents)
-            )
-        } else {
-            migratedMobile
-        }
-
         return AppSettings(
             vaultAutoLockTimeout = VaultAutoLockTimeout.fromRaw(p.getString(KEY_VAULT_AUTOLOCK, VaultAutoLockTimeout.ONE_MIN.name)),
             fontSizePreset = fontPreset,
@@ -483,26 +276,15 @@ object AppSettingsStore {
             chatWallpaperStyle = ChatWallpaperStyle.fromRaw(p.getString(KEY_CHAT_WALLPAPER, ChatWallpaperStyle.DEFAULT.name)),
             chatBackgroundPattern = ChatBackgroundPattern.fromRaw(p.getString(KEY_CHAT_BG_PATTERN, ChatBackgroundPattern.SOLID.name)),
             accessibilityTextScale = p.getFloat(KEY_A11Y_TEXT_SCALE, 1.0f).coerceIn(0.85f, 1.35f),
-            screenReaderEnhanced = p.getBoolean(KEY_SCREEN_READER_ENHANCED, false),
             reducedAnimations = p.getBoolean(KEY_REDUCED_ANIMATIONS, false),
             highContrastMode = p.getBoolean(KEY_HIGH_CONTRAST, false),
-            mediaDisplayResolution = MediaDisplayResolution.fromRaw(
-                p.getString(KEY_MEDIA_DISPLAY_RESOLUTION, MediaDisplayResolution.STANDARD.name)
-            ),
             dataSaverEnabled = p.getBoolean(KEY_DATA_SAVER, false),
-            wifiAutoDownload = wifiAutoDownload,
-            mobileAutoDownload = mobileAutoDownload,
-            autoDownloadWifi = wifiAutoDownload.toLegacyPolicy(),
-            autoDownloadMobile = mobileAutoDownload.toLegacyPolicy(),
-            allowBackgroundData = p.getBoolean(KEY_ALLOW_BG_DATA, true),
-            callLowDataMode = p.getBoolean(KEY_CALL_LOW_DATA, false),
+            compressMediaEnabled = p.getBoolean(KEY_COMPRESS_MEDIA, true),
             appLockEnabled = p.getBoolean(KEY_APP_LOCK_ENABLED, false),
             appLockTimeout = AppLockTimeout.fromRaw(p.getString(KEY_APP_LOCK_TIMEOUT, AppLockTimeout.IMMEDIATE.name)),
             hasAppLockPin = hasPin,
             biometricUnlockEnabled = p.getBoolean(KEY_BIOMETRIC_ENABLED, false),
             showLastSeen = p.getBoolean(KEY_SHOW_LAST_SEEN, true),
-            profileVisibility = ProfileVisibility.fromRaw(p.getString(KEY_PROFILE_VISIBILITY, ProfileVisibility.EVERYONE.name)),
-            selectedProfileViewerUids = p.getStringSet(KEY_SELECTED_PROFILE_VIEWERS, emptySet())?.toSet() ?: emptySet(),
             readReceiptsEnabled = p.getBoolean(KEY_READ_RECEIPTS, true),
             autoUpdateChecksEnabled = p.getBoolean(KEY_AUTO_UPDATES, true),
             wifiOnlyUpdatesEnabled = p.getBoolean(KEY_WIFI_ONLY_UPDATES, false)
@@ -521,32 +303,37 @@ object AppSettingsStore {
             .putString(KEY_CHAT_WALLPAPER, s.chatWallpaperStyle.name)
             .putString(KEY_CHAT_BG_PATTERN, s.chatBackgroundPattern.name)
             .putFloat(KEY_A11Y_TEXT_SCALE, s.accessibilityTextScale)
-            .putBoolean(KEY_SCREEN_READER_ENHANCED, s.screenReaderEnhanced)
             .putBoolean(KEY_REDUCED_ANIMATIONS, s.reducedAnimations)
             .putBoolean(KEY_HIGH_CONTRAST, s.highContrastMode)
-            .putString(KEY_MEDIA_DISPLAY_RESOLUTION, s.mediaDisplayResolution.name)
             .putBoolean(KEY_DATA_SAVER, s.dataSaverEnabled)
-            .putBoolean(KEY_WIFI_DL_IMAGES, s.wifiAutoDownload.images)
-            .putBoolean(KEY_WIFI_DL_VIDEOS, s.wifiAutoDownload.videos)
-            .putBoolean(KEY_WIFI_DL_AUDIO, s.wifiAutoDownload.audio)
-            .putBoolean(KEY_WIFI_DL_DOCUMENTS, s.wifiAutoDownload.documents)
-            .putBoolean(KEY_MOBILE_DL_IMAGES, s.mobileAutoDownload.images)
-            .putBoolean(KEY_MOBILE_DL_VIDEOS, s.mobileAutoDownload.videos)
-            .putBoolean(KEY_MOBILE_DL_AUDIO, s.mobileAutoDownload.audio)
-            .putBoolean(KEY_MOBILE_DL_DOCUMENTS, s.mobileAutoDownload.documents)
-            .putString(KEY_AUTO_DL_WIFI, s.wifiAutoDownload.toLegacyPolicy().name)
-            .putString(KEY_AUTO_DL_MOBILE, s.mobileAutoDownload.toLegacyPolicy().name)
-            .putBoolean(KEY_ALLOW_BG_DATA, s.allowBackgroundData)
-            .putBoolean(KEY_CALL_LOW_DATA, s.callLowDataMode)
+            .putBoolean(KEY_COMPRESS_MEDIA, s.compressMediaEnabled)
             .putBoolean(KEY_APP_LOCK_ENABLED, s.appLockEnabled)
             .putString(KEY_APP_LOCK_TIMEOUT, s.appLockTimeout.name)
             .putBoolean(KEY_BIOMETRIC_ENABLED, s.biometricUnlockEnabled)
             .putBoolean(KEY_SHOW_LAST_SEEN, s.showLastSeen)
-            .putString(KEY_PROFILE_VISIBILITY, s.profileVisibility.name)
-            .putStringSet(KEY_SELECTED_PROFILE_VIEWERS, s.selectedProfileViewerUids.toSet())
             .putBoolean(KEY_READ_RECEIPTS, s.readReceiptsEnabled)
             .putBoolean(KEY_AUTO_UPDATES, s.autoUpdateChecksEnabled)
             .putBoolean(KEY_WIFI_ONLY_UPDATES, s.wifiOnlyUpdatesEnabled)
+            // Clean up obsolete preference keys
+            .remove(LEGACY_KEY_SCREEN_READER_ENHANCED)
+            .remove(LEGACY_KEY_MEDIA_DISPLAY_RESOLUTION)
+            .remove(LEGACY_KEY_WIFI_DL_IMAGES)
+            .remove(LEGACY_KEY_WIFI_DL_VIDEOS)
+            .remove(LEGACY_KEY_WIFI_DL_AUDIO)
+            .remove(LEGACY_KEY_WIFI_DL_DOCUMENTS)
+            .remove(LEGACY_KEY_MOBILE_DL_IMAGES)
+            .remove(LEGACY_KEY_MOBILE_DL_VIDEOS)
+            .remove(LEGACY_KEY_MOBILE_DL_AUDIO)
+            .remove(LEGACY_KEY_MOBILE_DL_DOCUMENTS)
+            .remove(LEGACY_KEY_AUTO_DL_WIFI)
+            .remove(LEGACY_KEY_AUTO_DL_MOBILE)
+            .remove(LEGACY_KEY_ALLOW_BG_DATA)
+            .remove(LEGACY_KEY_CALL_LOW_DATA)
+            .remove(LEGACY_KEY_PROFILE_VISIBILITY)
+            .remove(LEGACY_KEY_SELECTED_PROFILE_VIEWERS)
+            .remove(LEGACY_KEY_NET_BASE_RX)
+            .remove(LEGACY_KEY_NET_BASE_TX)
+            .remove(LEGACY_KEY_NET_BASE_TS)
             .apply()
     }
 
@@ -620,7 +407,8 @@ object AppSettingsStore {
         val cacheBytes = dirSize(app.cacheDir)
         val tempPreviewBytes = listOf("vault_preview", "chat_media", "media_docs")
             .sumOf { dirSize(File(app.cacheDir, it)) }
-        val internalVaultBytes = dirSize(File(app.filesDir, "vault_data_$currentUserId"))
+        val internalVaultBytes = com.example.storage.AppLocalStorageManager.computeVaultBytes(app, currentUserId) +
+            com.example.storage.AppLocalStorageManager.computeMediaAndDatabaseBytes(app)
         val recentsPrefs = app.getSharedPreferences(MEDIA_RECENTS_PREFS, Context.MODE_PRIVATE)
         val recentsCount = recentsPrefs.getStringSet("picked_uris", emptySet())?.size ?: 0
         return StorageBreakdown(
@@ -652,50 +440,6 @@ object AppSettingsStore {
         if (file == null || !file.exists()) return 0L
         if (file.isFile) return file.length()
         return file.listFiles()?.sumOf { dirSize(it) } ?: 0L
-    }
-
-    // --- Real Network Usage Statistics (TrafficStats + ConnectivityManager) ---
-
-    fun readNetworkUsage(context: Context): NetworkUsageSnapshot {
-        val uid = Process.myUid()
-        val rawRx = TrafficStats.getUidRxBytes(uid).let { if (it == TrafficStats.UNSUPPORTED.toLong()) 0L else it }
-        val rawTx = TrafficStats.getUidTxBytes(uid).let { if (it == TrafficStats.UNSUPPORTED.toLong()) 0L else it }
-        val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        val baseRx = prefs.getLong(KEY_NET_BASE_RX, 0L)
-        val baseTx = prefs.getLong(KEY_NET_BASE_TX, 0L)
-        val resetAt = prefs.getLong(KEY_NET_BASE_TS, 0L)
-
-        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
-        val activeNetwork = cm?.activeNetwork
-        val caps = if (activeNetwork != null) cm.getNetworkCapabilities(activeNetwork) else null
-        val isMetered = cm?.isActiveNetworkMetered == true
-        val connLabel = when {
-            caps == null -> "Offline"
-            caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> "Wi-Fi Connected"
-            caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> "Mobile Data"
-            caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> "Ethernet"
-            else -> "Connected"
-        }
-
-        return NetworkUsageSnapshot(
-            rxBytesSinceBaseline = (rawRx - baseRx).coerceAtLeast(0L),
-            txBytesSinceBaseline = (rawTx - baseTx).coerceAtLeast(0L),
-            activeConnectionLabel = connLabel,
-            isMetered = isMetered,
-            baselineResetAtMillis = resetAt
-        )
-    }
-
-    fun resetNetworkUsageBaseline(context: Context) {
-        val uid = Process.myUid()
-        val rawRx = TrafficStats.getUidRxBytes(uid).let { if (it == TrafficStats.UNSUPPORTED.toLong()) 0L else it }
-        val rawTx = TrafficStats.getUidTxBytes(uid).let { if (it == TrafficStats.UNSUPPORTED.toLong()) 0L else it }
-        val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        prefs.edit()
-            .putLong(KEY_NET_BASE_RX, rawRx)
-            .putLong(KEY_NET_BASE_TX, rawTx)
-            .putLong(KEY_NET_BASE_TS, System.currentTimeMillis())
-            .apply()
     }
 
     // --- Real Accessibility Status ---
@@ -787,7 +531,7 @@ object AppSettingsStore {
             UpdateHistoryEntry(
                 version = "v${BuildConfig.VERSION_NAME} (Build ${BuildConfig.VERSION_CODE})",
                 timestampMillis = getBuildMetadata(context).lastUpdateMillis,
-                summary = "Profile visibility enforcement, Background Data & per-media Wi-Fi/Mobile auto-download controls, Media Display Resolution, TalkBack accessibility, WebRTC Turnix TURN, and codebase cleanup."
+                summary = "Streamlined Calls, Accessibility, Data Saver, and Privacy & Security settings, smart speaker/headset call audio routing, WebRTC Turnix TURN, and codebase cleanup."
             ),
             UpdateHistoryEntry(
                 version = "v1.0 (Core Release)",
@@ -884,22 +628,18 @@ object AppSettingsStore {
         runCatching { context.startActivity(intent) }
     }
 
-    fun openSystemAccessibilitySettings(context: Context) {
+    fun openSystemAccessibilitySettings(context: Context): Boolean {
         val intent = Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
-        runCatching { context.startActivity(intent) }
-    }
-
-    fun openSystemDataUsageSettings(context: Context) {
-        val intent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            Intent(Settings.ACTION_DATA_USAGE_SETTINGS)
-        } else {
-            Intent(Settings.ACTION_WIRELESS_SETTINGS)
-        }.apply {
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        }
-        runCatching { context.startActivity(intent) }
+        val canResolve = runCatching {
+            intent.resolveActivity(context.packageManager) != null
+        }.getOrDefault(false)
+        if (!canResolve) return false
+        return runCatching {
+            context.startActivity(intent)
+            true
+        }.getOrDefault(false)
     }
 
     private const val KEY_VAULT_AUTOLOCK = "vault_autolock_timeout"
@@ -911,36 +651,39 @@ object AppSettingsStore {
     private const val KEY_CHAT_WALLPAPER = "chat_wallpaper_style"
     private const val KEY_CHAT_BG_PATTERN = "chat_bg_pattern"
     private const val KEY_A11Y_TEXT_SCALE = "a11y_text_scale"
-    private const val KEY_SCREEN_READER_ENHANCED = "screen_reader_enhanced"
     private const val KEY_REDUCED_ANIMATIONS = "reduced_animations"
     private const val KEY_HIGH_CONTRAST = "high_contrast_mode"
-    private const val KEY_MEDIA_DISPLAY_RESOLUTION = "media_display_resolution"
     private const val KEY_DATA_SAVER = "data_saver_enabled"
-    private const val KEY_WIFI_DL_IMAGES = "wifi_dl_images"
-    private const val KEY_WIFI_DL_VIDEOS = "wifi_dl_videos"
-    private const val KEY_WIFI_DL_AUDIO = "wifi_dl_audio"
-    private const val KEY_WIFI_DL_DOCUMENTS = "wifi_dl_documents"
-    private const val KEY_MOBILE_DL_IMAGES = "mobile_dl_images"
-    private const val KEY_MOBILE_DL_VIDEOS = "mobile_dl_videos"
-    private const val KEY_MOBILE_DL_AUDIO = "mobile_dl_audio"
-    private const val KEY_MOBILE_DL_DOCUMENTS = "mobile_dl_documents"
-    private const val KEY_AUTO_DL_WIFI = "auto_dl_wifi"
-    private const val KEY_AUTO_DL_MOBILE = "auto_dl_mobile"
-    private const val KEY_ALLOW_BG_DATA = "allow_bg_data"
-    private const val KEY_CALL_LOW_DATA = "call_low_data"
+    private const val KEY_COMPRESS_MEDIA = "compress_media_enabled"
     private const val KEY_APP_LOCK_ENABLED = "app_lock_enabled"
     private const val KEY_APP_LOCK_TIMEOUT = "app_lock_timeout"
     private const val KEY_BIOMETRIC_ENABLED = "biometric_unlock_enabled"
     private const val KEY_SHOW_LAST_SEEN = "show_last_seen"
-    private const val KEY_PROFILE_VISIBILITY = "profile_visibility"
-    private const val KEY_SELECTED_PROFILE_VIEWERS = "selected_profile_viewer_uids"
     private const val KEY_READ_RECEIPTS = "read_receipts_enabled"
     private const val KEY_AUTO_UPDATES = "auto_updates_enabled"
     private const val KEY_WIFI_ONLY_UPDATES = "wifi_only_updates_enabled"
-    private const val KEY_NET_BASE_RX = "net_base_rx"
-    private const val KEY_NET_BASE_TX = "net_base_tx"
-    private const val KEY_NET_BASE_TS = "net_base_ts"
     private const val KEY_UPDATE_HISTORY_JSON = "update_history_json"
+
+    // Legacy keys purged on save
+    private const val LEGACY_KEY_SCREEN_READER_ENHANCED = "screen_reader_enhanced"
+    private const val LEGACY_KEY_MEDIA_DISPLAY_RESOLUTION = "media_display_resolution"
+    private const val LEGACY_KEY_WIFI_DL_IMAGES = "wifi_dl_images"
+    private const val LEGACY_KEY_WIFI_DL_VIDEOS = "wifi_dl_videos"
+    private const val LEGACY_KEY_WIFI_DL_AUDIO = "wifi_dl_audio"
+    private const val LEGACY_KEY_WIFI_DL_DOCUMENTS = "wifi_dl_documents"
+    private const val LEGACY_KEY_MOBILE_DL_IMAGES = "mobile_dl_images"
+    private const val LEGACY_KEY_MOBILE_DL_VIDEOS = "mobile_dl_videos"
+    private const val LEGACY_KEY_MOBILE_DL_AUDIO = "mobile_dl_audio"
+    private const val LEGACY_KEY_MOBILE_DL_DOCUMENTS = "mobile_dl_documents"
+    private const val LEGACY_KEY_AUTO_DL_WIFI = "auto_dl_wifi"
+    private const val LEGACY_KEY_AUTO_DL_MOBILE = "auto_dl_mobile"
+    private const val LEGACY_KEY_ALLOW_BG_DATA = "allow_bg_data"
+    private const val LEGACY_KEY_CALL_LOW_DATA = "call_low_data"
+    private const val LEGACY_KEY_PROFILE_VISIBILITY = "profile_visibility"
+    private const val LEGACY_KEY_SELECTED_PROFILE_VIEWERS = "selected_profile_viewer_uids"
+    private const val LEGACY_KEY_NET_BASE_RX = "net_base_rx"
+    private const val LEGACY_KEY_NET_BASE_TX = "net_base_tx"
+    private const val LEGACY_KEY_NET_BASE_TS = "net_base_ts"
 
     private const val KEY_LOCK_PIN_SALT = "lock_pin_salt"
     private const val KEY_LOCK_PIN_HASH = "lock_pin_hash"

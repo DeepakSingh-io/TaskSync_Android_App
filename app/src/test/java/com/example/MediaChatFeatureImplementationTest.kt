@@ -1,37 +1,46 @@
 package com.example
 
+import android.Manifest
 import android.app.Application
+import android.content.ComponentName
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.media.AudioDeviceInfo
+import android.provider.Settings
 import androidx.test.core.app.ApplicationProvider
+import com.example.friends.CallAudioRoute
+import com.example.friends.CallAudioRoutingPolicy
+import com.example.friends.CallSettingsStore
+import com.example.friends.CallType
 import com.example.friends.ChatMessageType
+import com.example.friends.CommunicationPreferences
 import com.example.friends.DecryptedChatMessage
 import com.example.friends.MessageDeliveryStatus
-import com.example.friends.UserDirectoryEntry
-import com.example.friends.UserPresence
+import com.example.notifications.NotificationPreferences
+import com.example.notifications.NotificationSettingsStore
+import com.example.notifications.SocialNotificationHelper
 import com.example.settings.ActiveNetworkKind
 import com.example.settings.AppSettings
 import com.example.settings.AppSettingsStore
-import com.example.settings.AutoDownloadMediaConfig
 import com.example.settings.BackgroundDataPolicy
 import com.example.settings.DeviceNetworkState
 import com.example.settings.MediaAutoDownloadPolicy
-import com.example.settings.MediaDisplayResolution
-import com.example.settings.MediaDownloadPolicy
-import com.example.settings.MediaResolutionPolicy
-import com.example.settings.ProfileVisibility
-import com.example.settings.ProfileVisibilityPolicy
+import com.example.settings.MediaDisplayBounds
 import com.example.ui.AccessibilityDescriptions
 import com.example.vault.VaultCategory
 import com.example.vault.VaultFileItem
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 
 @RunWith(RobolectricTestRunner::class)
@@ -43,10 +52,13 @@ class MediaChatFeatureImplementationTest {
     @Before
     fun setUp() {
         context = ApplicationProvider.getApplicationContext()
-        context.getSharedPreferences("tasksync_app_settings_v2", Context.MODE_PRIVATE)
-            .edit()
-            .clear()
-            .commit()
+        listOf(
+            "tasksync_app_settings_v2",
+            "task_sync_call_settings",
+            "task_sync_notification_settings"
+        ).forEach { name ->
+            context.getSharedPreferences(name, Context.MODE_PRIVATE).edit().clear().commit()
+        }
         AppSettingsStore.resetMemoryCacheForTesting()
         BackgroundDataPolicy.networkStateProvider = BackgroundDataPolicy::readDeviceNetworkState
     }
@@ -58,154 +70,166 @@ class MediaChatFeatureImplementationTest {
     }
 
     // -------------------------------------------------------------------------
-    // A. Profile Visibility (Everyone / Mutual Friends / Selected Users)
+    // 1. Calls Settings: Audio Speaker Routing + Headset Respect + Video Camera + Alerts
     // -------------------------------------------------------------------------
 
     @Test
-    fun profileVisibility_enforcesEveryoneMutualAndSelectedUsersRules() {
-        val owner = "uid_owner"
-        val friendAllowed = "uid_friend_1"
-        val friendNotSelected = "uid_friend_2"
-        val stranger = "uid_stranger"
+    fun callPreferences_haveExpectedDefaultsAndPersistCleanly() {
+        val defaults = CallSettingsStore.loadCommunicationPreferences(context)
+        assertTrue(defaults.startAudioOnSpeaker)
+        assertTrue(defaults.startVideoWithCameraEnabled)
+        assertTrue(defaults.allowIncomingCalls)
+        assertTrue(defaults.vibrateOnIncomingCall)
 
-        // Everyone: owner, friends, and strangers can view
+        val notifDefaults = NotificationSettingsStore.load(context)
+        assertTrue(notifDefaults.incomingCallAlerts)
+
+        CallSettingsStore.saveCommunicationPreferences(
+            context,
+            defaults.copy(
+                startAudioOnSpeaker = false,
+                startVideoWithCameraEnabled = false,
+                allowIncomingCalls = false
+            )
+        )
+        val restored = CallSettingsStore.loadCommunicationPreferences(context)
+        assertFalse(restored.startAudioOnSpeaker)
+        assertFalse(restored.startVideoWithCameraEnabled)
+        assertFalse(restored.allowIncomingCalls)
+    }
+
+    @Test
+    fun callAudioRoutingPolicy_defaultsAudioCallsToSpeaker_andRespectsBluetoothAndWiredHeadsets() {
+        val internalOnly = listOf(AudioDeviceInfo.TYPE_BUILTIN_EARPIECE, AudioDeviceInfo.TYPE_BUILTIN_SPEAKER)
+        val withBluetoothSco = internalOnly + AudioDeviceInfo.TYPE_BLUETOOTH_SCO
+        val withBleHeadset = internalOnly + AudioDeviceInfo.TYPE_BLE_HEADSET
+        val withWiredHeadset = internalOnly + AudioDeviceInfo.TYPE_WIRED_HEADSET
+        val withUsbHeadset = internalOnly + AudioDeviceInfo.TYPE_USB_HEADSET
+
+        // Audio call with speaker ON (default) and no external device -> speakerphone
         assertTrue(
-            ProfileVisibilityPolicy.canViewProfile(
-                viewerUid = stranger,
-                targetUid = owner,
-                visibility = ProfileVisibility.EVERYONE,
-                isMutualFriend = false,
-                selectedViewerUids = emptyList()
+            CallAudioRoutingPolicy.resolveInitialSpeakerOn(
+                isVideoCall = false,
+                startAudioOnSpeaker = true,
+                availableDeviceTypes = internalOnly
+            )
+        )
+        assertEquals(
+            CallAudioRoute.SPEAKER,
+            CallAudioRoutingPolicy.resolveTargetRoute(
+                speakerOn = true,
+                userManuallyOverrodeSpeaker = false,
+                availableDeviceTypes = internalOnly
             )
         )
 
-        // Mutual Friends: owner & mutual friend allowed; stranger denied
-        assertTrue(
-            ProfileVisibilityPolicy.canViewProfile(
-                viewerUid = owner,
-                targetUid = owner,
-                visibility = ProfileVisibility.MUTUAL_FRIENDS,
-                isMutualFriend = false,
-                selectedViewerUids = emptyList()
-            )
-        )
-        assertTrue(
-            ProfileVisibilityPolicy.canViewProfile(
-                viewerUid = friendAllowed,
-                targetUid = owner,
-                visibility = ProfileVisibility.MUTUAL_FRIENDS,
-                isMutualFriend = true,
-                selectedViewerUids = emptyList()
-            )
-        )
+        // Audio call with speaker OFF and no external device -> earpiece
         assertFalse(
-            ProfileVisibilityPolicy.canViewProfile(
-                viewerUid = stranger,
-                targetUid = owner,
-                visibility = ProfileVisibility.MUTUAL_FRIENDS,
-                isMutualFriend = false,
-                selectedViewerUids = emptyList()
+            CallAudioRoutingPolicy.resolveInitialSpeakerOn(
+                isVideoCall = false,
+                startAudioOnSpeaker = false,
+                availableDeviceTypes = internalOnly
+            )
+        )
+        assertEquals(
+            CallAudioRoute.EARPIECE,
+            CallAudioRoutingPolicy.resolveTargetRoute(
+                speakerOn = false,
+                userManuallyOverrodeSpeaker = false,
+                availableDeviceTypes = internalOnly
             )
         )
 
-        // Selected Users: only owner & specifically chosen UIDs allowed
-        val selected = listOf(friendAllowed)
-        assertTrue(
-            ProfileVisibilityPolicy.canViewProfile(
-                viewerUid = owner,
-                targetUid = owner,
-                visibility = ProfileVisibility.SELECTED_FRIENDS,
-                isMutualFriend = false,
-                selectedViewerUids = selected
+        // Bluetooth SCO, BLE headset, wired headset, USB headset -> NEVER force speakerphone
+        listOf(withBluetoothSco, withBleHeadset, withWiredHeadset, withUsbHeadset).forEach { devices ->
+            assertFalse(
+                CallAudioRoutingPolicy.resolveInitialSpeakerOn(
+                    isVideoCall = false,
+                    startAudioOnSpeaker = true,
+                    availableDeviceTypes = devices
+                )
             )
-        )
-        assertTrue(
-            ProfileVisibilityPolicy.canViewProfile(
-                viewerUid = friendAllowed,
-                targetUid = owner,
-                visibility = ProfileVisibility.SELECTED_FRIENDS,
-                isMutualFriend = true,
-                selectedViewerUids = selected
+            assertFalse(
+                CallAudioRoutingPolicy.resolveInitialSpeakerOn(
+                    isVideoCall = true,
+                    startAudioOnSpeaker = true,
+                    availableDeviceTypes = devices
+                )
             )
-        )
-        assertFalse(
-            ProfileVisibilityPolicy.canViewProfile(
-                viewerUid = friendNotSelected,
-                targetUid = owner,
-                visibility = ProfileVisibility.SELECTED_FRIENDS,
-                isMutualFriend = true,
-                selectedViewerUids = selected
+            assertEquals(
+                CallAudioRoute.EXTERNAL_HEADSET,
+                CallAudioRoutingPolicy.resolveTargetRoute(
+                    speakerOn = true,
+                    userManuallyOverrodeSpeaker = false,
+                    availableDeviceTypes = devices
+                )
             )
-        )
-        assertFalse(
-            ProfileVisibilityPolicy.canViewProfile(
-                viewerUid = stranger,
-                targetUid = owner,
-                visibility = ProfileVisibility.SELECTED_FRIENDS,
-                isMutualFriend = false,
-                selectedViewerUids = selected
+        }
+
+        // Explicit manual user tap on in-call speaker button overrides external headset when requested
+        assertEquals(
+            CallAudioRoute.SPEAKER,
+            CallAudioRoutingPolicy.resolveTargetRoute(
+                speakerOn = true,
+                userManuallyOverrodeSpeaker = true,
+                availableDeviceTypes = withBluetoothSco
             )
         )
     }
 
     @Test
-    fun profileVisibility_directoryAndPresenceChecksFilterUnauthorizedViewers() {
-        val entry = UserDirectoryEntry(
-            handle = "12345678",
-            uid = "uid_owner",
-            displayName = "Owner",
-            profileVisibility = ProfileVisibility.SELECTED_FRIENDS.name,
-            selectedProfileViewerUids = listOf("uid_chosen")
-        )
-        assertTrue(ProfileVisibilityPolicy.canViewDirectoryEntry("uid_owner", entry, isMutualFriend = false))
-        assertTrue(ProfileVisibilityPolicy.canViewDirectoryEntry("uid_chosen", entry, isMutualFriend = true))
-        assertFalse(ProfileVisibilityPolicy.canViewDirectoryEntry("uid_other_friend", entry, isMutualFriend = true))
+    fun incomingCallAlerts_buildsCallStyleNotificationWhenEnabledAndSuppressesWhenDisabled() {
+        shadowOf(context).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
 
-        val presenceViewers = ProfileVisibilityPolicy.computePresenceViewerUids(
-            ownerUid = "uid_owner",
-            visibility = ProfileVisibility.SELECTED_FRIENDS,
-            friendUids = listOf("uid_chosen", "uid_other_friend"),
-            selectedViewerUids = listOf("uid_chosen", "uid_owner", " ")
+        // Default ON -> builds notification
+        val enabledNotif = SocialNotificationHelper.buildIncomingCallNotification(
+            context = context,
+            callId = "call_alert_1",
+            callerUid = "uid_caller",
+            callerName = "Maya",
+            callType = CallType.AUDIO
         )
-        assertEquals(listOf("uid_owner", "uid_chosen"), presenceViewers)
+        assertNotNull(enabledNotif)
 
-        val presence = UserPresence(
-            uid = "uid_owner",
-            online = true,
-            profileVisibility = ProfileVisibility.SELECTED_FRIENDS.name,
-            viewerUids = presenceViewers
+        // Turning off incoming call alerts suppresses notification
+        NotificationSettingsStore.save(
+            context,
+            NotificationPreferences(incomingCallAlerts = false)
         )
-        assertTrue(ProfileVisibilityPolicy.canViewPresence("uid_chosen", presence, isMutualFriend = true))
-        assertFalse(ProfileVisibilityPolicy.canViewPresence("uid_other_friend", presence, isMutualFriend = true))
+        val disabledNotif = SocialNotificationHelper.buildIncomingCallNotification(
+            context = context,
+            callId = "call_alert_2",
+            callerUid = "uid_caller",
+            callerName = "Maya",
+            callType = CallType.VIDEO
+        )
+        assertNull(disabledNotif)
     }
 
     // -------------------------------------------------------------------------
-    // B. Background Data Policy
+    // 2. Accessibility: Open Android Accessibility Settings Intent
     // -------------------------------------------------------------------------
 
     @Test
-    fun backgroundDataPolicy_respectsToggleOfflineAndAndroidDataSaver() {
-        val allowedSettings = AppSettings(allowBackgroundData = true)
-        val restrictedSettings = AppSettings(allowBackgroundData = false)
+    fun openSystemAccessibilitySettings_launchesIntentWhenResolvable_andHandlesUnresolvableGracefully() {
+        val shadowPm = shadowOf(context.packageManager)
 
-        val wifiState = DeviceNetworkState(ActiveNetworkKind.WIFI_OR_UNMETERED, isAndroidBackgroundDataRestricted = false)
-        val mobileNormal = DeviceNetworkState(ActiveNetworkKind.MOBILE_OR_METERED, isAndroidBackgroundDataRestricted = false)
-        val mobileAndroidSaver = DeviceNetworkState(ActiveNetworkKind.MOBILE_OR_METERED, isAndroidBackgroundDataRestricted = true)
-        val offlineState = DeviceNetworkState(ActiveNetworkKind.OFFLINE, isAndroidBackgroundDataRestricted = false)
+        // Unresolvable device (no handler registered) -> returns false without throwing
+        assertFalse(AppSettingsStore.openSystemAccessibilitySettings(context))
 
-        assertTrue(BackgroundDataPolicy.evaluateNonEssentialBackgroundData(allowedSettings, wifiState))
-        assertTrue(BackgroundDataPolicy.evaluateNonEssentialBackgroundData(allowedSettings, mobileNormal))
-        assertFalse(BackgroundDataPolicy.evaluateNonEssentialBackgroundData(allowedSettings, mobileAndroidSaver))
-        assertFalse(BackgroundDataPolicy.evaluateNonEssentialBackgroundData(allowedSettings, offlineState))
+        // Register Android Accessibility Settings activity handler (with CATEGORY_DEFAULT for resolveActivity)
+        val component = ComponentName("com.android.settings", "com.android.settings.Settings\$AccessibilitySettingsActivity")
+        val filter = IntentFilter(Settings.ACTION_ACCESSIBILITY_SETTINGS).apply {
+            addCategory(Intent.CATEGORY_DEFAULT)
+        }
+        shadowPm.addActivityIfNotPresent(component)
+        shadowPm.addIntentFilterForActivity(component, filter)
 
-        // When user turns Background Data OFF, non-essential background work is blocked on every network
-        assertFalse(BackgroundDataPolicy.evaluateNonEssentialBackgroundData(restrictedSettings, wifiState))
-        assertFalse(BackgroundDataPolicy.evaluateNonEssentialBackgroundData(restrictedSettings, mobileNormal))
+        assertTrue(AppSettingsStore.openSystemAccessibilitySettings(context))
+        val launched = shadowOf(context).nextStartedActivity
+        assertNotNull(launched)
+        assertEquals(Settings.ACTION_ACCESSIBILITY_SETTINGS, launched.action)
     }
-
-    // -------------------------------------------------------------------------
-    // C. Screen Reader / TalkBack Accessibility Descriptions
-    // -------------------------------------------------------------------------
 
     @Test
     fun accessibilityDescriptions_generatesClearChatAndVaultSpokenSummaries() {
@@ -258,143 +282,74 @@ class MediaChatFeatureImplementationTest {
     }
 
     // -------------------------------------------------------------------------
-    // D. Media Display Resolution (Low / Medium / High)
+    // 3. Data & Networks: Data Saver Behavior, Persistence & Legacy Key Cleanup
     // -------------------------------------------------------------------------
 
     @Test
-    fun mediaDisplayResolution_mapsLowMediumHighAndLegacyRawValuesCorrectly() {
-        assertEquals("Low", MediaDisplayResolution.DATA_SAVER.label)
-        assertEquals("Medium", MediaDisplayResolution.STANDARD.label)
-        assertEquals("High", MediaDisplayResolution.HIGH.label)
-
-        assertEquals(MediaDisplayResolution.DATA_SAVER, MediaDisplayResolution.fromRaw("LOW"))
-        assertEquals(MediaDisplayResolution.DATA_SAVER, MediaDisplayResolution.fromRaw("DATA_SAVER"))
-        assertEquals(MediaDisplayResolution.STANDARD, MediaDisplayResolution.fromRaw("MEDIUM"))
-        assertEquals(MediaDisplayResolution.STANDARD, MediaDisplayResolution.fromRaw("STANDARD"))
-        assertEquals(MediaDisplayResolution.HIGH, MediaDisplayResolution.fromRaw("HIGH"))
-
-        assertEquals(480, MediaResolutionPolicy.imagePreviewMaxPx(MediaDisplayResolution.DATA_SAVER))
-        assertEquals(1080, MediaResolutionPolicy.imagePreviewMaxPx(MediaDisplayResolution.STANDARD))
-        assertEquals(2048, MediaResolutionPolicy.imagePreviewMaxPx(MediaDisplayResolution.HIGH))
-
-        assertEquals(360, MediaResolutionPolicy.videoThumbnailMaxPx(MediaDisplayResolution.DATA_SAVER))
-        assertEquals(720, MediaResolutionPolicy.videoThumbnailMaxPx(MediaDisplayResolution.STANDARD))
-        assertEquals(1280, MediaResolutionPolicy.videoThumbnailMaxPx(MediaDisplayResolution.HIGH))
-
-        assertEquals(480 to 854, MediaResolutionPolicy.maxVideoPlaybackDimensions(MediaDisplayResolution.DATA_SAVER))
-        assertEquals(1080 to 1920, MediaResolutionPolicy.maxVideoPlaybackDimensions(MediaDisplayResolution.STANDARD))
-        assertNull(MediaResolutionPolicy.maxVideoPlaybackDimensions(MediaDisplayResolution.HIGH))
-    }
-
-    // -------------------------------------------------------------------------
-    // E & F. Wi-Fi & Mobile Data Granular Auto-Download
-    // -------------------------------------------------------------------------
-
-    @Test
-    fun mediaAutoDownloadPolicy_enforcesIndependentPerMediaTypeOnWifiAndMobileData() {
-        val settings = AppSettings(
-            dataSaverEnabled = false,
-            wifiAutoDownload = AutoDownloadMediaConfig(
-                images = true,
-                videos = false,
-                audio = true,
-                documents = false
-            ),
-            mobileAutoDownload = AutoDownloadMediaConfig(
-                images = false,
-                videos = false,
-                audio = true,
-                documents = true
-            )
-        )
+    fun dataSaver_enforcesBackgroundDataAutoDownloadAndMediaDisplayBounds() {
+        val normal = AppSettings(dataSaverEnabled = false)
+        val saver = AppSettings(dataSaverEnabled = true)
 
         val wifi = DeviceNetworkState(ActiveNetworkKind.WIFI_OR_UNMETERED, isAndroidBackgroundDataRestricted = false)
         val mobile = DeviceNetworkState(ActiveNetworkKind.MOBILE_OR_METERED, isAndroidBackgroundDataRestricted = false)
-        val mobileRestricted = DeviceNetworkState(ActiveNetworkKind.MOBILE_OR_METERED, isAndroidBackgroundDataRestricted = true)
+        val mobileOsSaver = DeviceNetworkState(ActiveNetworkKind.MOBILE_OR_METERED, isAndroidBackgroundDataRestricted = true)
         val offline = DeviceNetworkState(ActiveNetworkKind.OFFLINE, isAndroidBackgroundDataRestricted = false)
 
-        // Wi-Fi checks
-        assertTrue(MediaAutoDownloadPolicy.evaluateAutoDownload(settings, ChatMessageType.IMAGE, wifi))
-        assertFalse(MediaAutoDownloadPolicy.evaluateAutoDownload(settings, ChatMessageType.VIDEO, wifi))
-        assertTrue(MediaAutoDownloadPolicy.evaluateAutoDownload(settings, ChatMessageType.AUDIO, wifi))
-        assertFalse(MediaAutoDownloadPolicy.evaluateAutoDownload(settings, ChatMessageType.DOCUMENT, wifi))
-        assertFalse(MediaAutoDownloadPolicy.evaluateAutoDownload(settings, ChatMessageType.TEXT, wifi))
+        // Background data policy respects offline, Android OS Data Saver, and app Data Saver on mobile
+        assertTrue(BackgroundDataPolicy.evaluateNonEssentialBackgroundData(normal, wifi))
+        assertTrue(BackgroundDataPolicy.evaluateNonEssentialBackgroundData(normal, mobile))
+        assertFalse(BackgroundDataPolicy.evaluateNonEssentialBackgroundData(normal, mobileOsSaver))
+        assertFalse(BackgroundDataPolicy.evaluateNonEssentialBackgroundData(normal, offline))
+        assertTrue(BackgroundDataPolicy.evaluateNonEssentialBackgroundData(saver, wifi))
+        assertFalse(BackgroundDataPolicy.evaluateNonEssentialBackgroundData(saver, mobile))
 
-        // Mobile Data checks (independent from Wi-Fi)
-        assertFalse(MediaAutoDownloadPolicy.evaluateAutoDownload(settings, ChatMessageType.IMAGE, mobile))
-        assertFalse(MediaAutoDownloadPolicy.evaluateAutoDownload(settings, ChatMessageType.VIDEO, mobile))
-        assertTrue(MediaAutoDownloadPolicy.evaluateAutoDownload(settings, ChatMessageType.AUDIO, mobile))
-        assertTrue(MediaAutoDownloadPolicy.evaluateAutoDownload(settings, ChatMessageType.DOCUMENT, mobile))
+        // Auto-download policy: Wi-Fi allowed; mobile paused when Data Saver ON or OS Data Saver ON
+        assertTrue(MediaAutoDownloadPolicy.evaluateAutoDownload(normal, ChatMessageType.IMAGE, wifi))
+        assertTrue(MediaAutoDownloadPolicy.evaluateAutoDownload(normal, ChatMessageType.VIDEO, wifi))
+        assertTrue(MediaAutoDownloadPolicy.evaluateAutoDownload(normal, ChatMessageType.IMAGE, mobile))
+        assertFalse(MediaAutoDownloadPolicy.evaluateAutoDownload(normal, ChatMessageType.VIDEO, mobile))
+        assertFalse(MediaAutoDownloadPolicy.evaluateAutoDownload(saver, ChatMessageType.IMAGE, mobile))
+        assertFalse(MediaAutoDownloadPolicy.evaluateAutoDownload(normal, ChatMessageType.IMAGE, mobileOsSaver))
+        assertTrue(MediaAutoDownloadPolicy.evaluateAutoDownload(saver, ChatMessageType.IMAGE, wifi))
+        assertFalse(MediaAutoDownloadPolicy.evaluateAutoDownload(normal, ChatMessageType.IMAGE, offline))
 
-        // Android OS Data Saver blocks mobile auto-download even for enabled media types
-        assertFalse(MediaAutoDownloadPolicy.evaluateAutoDownload(settings, ChatMessageType.AUDIO, mobileRestricted))
-        assertFalse(MediaAutoDownloadPolicy.evaluateAutoDownload(settings, ChatMessageType.DOCUMENT, mobileRestricted))
-
-        // In-app Data Saver blocks mobile auto-download but preserves Wi-Fi preferences
-        val dataSaverOn = settings.copy(dataSaverEnabled = true)
-        assertFalse(MediaAutoDownloadPolicy.evaluateAutoDownload(dataSaverOn, ChatMessageType.AUDIO, mobile))
-        assertTrue(MediaAutoDownloadPolicy.evaluateAutoDownload(dataSaverOn, ChatMessageType.IMAGE, wifi))
-
-        // Offline blocks all automatic downloads
-        assertFalse(MediaAutoDownloadPolicy.evaluateAutoDownload(settings, ChatMessageType.IMAGE, offline))
-    }
-
-    // -------------------------------------------------------------------------
-    // Settings Persistence & Legacy Migration
-    // -------------------------------------------------------------------------
-
-    @Test
-    fun appSettingsStore_persistsAndRestoresAllNewSettingsAcrossSimulatedRestart() {
-        val customWifi = AutoDownloadMediaConfig(images = true, videos = false, audio = true, documents = true)
-        val customMobile = AutoDownloadMediaConfig(images = false, videos = false, audio = true, documents = false)
-
-        AppSettingsStore.update(context) {
-            it.copy(
-                profileVisibility = ProfileVisibility.SELECTED_FRIENDS,
-                selectedProfileViewerUids = setOf("uid_alpha", "uid_beta"),
-                allowBackgroundData = false,
-                screenReaderEnhanced = true,
-                mediaDisplayResolution = MediaDisplayResolution.DATA_SAVER,
-                wifiAutoDownload = customWifi,
-                mobileAutoDownload = customMobile
-            )
-        }
-
-        // Simulate full process restart by clearing in-memory cache
-        AppSettingsStore.resetMemoryCacheForTesting()
-        val restored = AppSettingsStore.ensureLoaded(context)
-
-        assertEquals(ProfileVisibility.SELECTED_FRIENDS, restored.profileVisibility)
-        assertEquals(setOf("uid_alpha", "uid_beta"), restored.selectedProfileViewerUids)
-        assertFalse(restored.allowBackgroundData)
-        assertTrue(restored.screenReaderEnhanced)
-        assertEquals(MediaDisplayResolution.DATA_SAVER, restored.mediaDisplayResolution)
-        assertEquals(customWifi, restored.wifiAutoDownload)
-        assertEquals(customMobile, restored.mobileAutoDownload)
+        // Media display bounds scale down when Data Saver is enabled
+        assertEquals(640, MediaDisplayBounds.imagePreviewMaxPx(dataSaverEnabled = true))
+        assertEquals(1080, MediaDisplayBounds.imagePreviewMaxPx(dataSaverEnabled = false))
+        assertEquals(360, MediaDisplayBounds.videoThumbnailMaxPx(dataSaverEnabled = true))
+        assertEquals(720, MediaDisplayBounds.videoThumbnailMaxPx(dataSaverEnabled = false))
+        assertEquals(480 to 854, MediaDisplayBounds.maxVideoPlaybackDimensions(dataSaverEnabled = true))
+        assertNull(MediaDisplayBounds.maxVideoPlaybackDimensions(dataSaverEnabled = false))
     }
 
     @Test
-    fun appSettingsStore_migratesLegacyAutoDownloadPoliciesWithoutLosingPreferences() {
+    fun appSettingsStore_persistsDataSaverAndPurgesRemovedLegacyKeys() {
         val prefs = context.getSharedPreferences("tasksync_app_settings_v2", Context.MODE_PRIVATE)
         prefs.edit()
-            .putString("auto_dl_wifi", MediaDownloadPolicy.PHOTOS_ONLY.name)
-            .putString("auto_dl_mobile", MediaDownloadPolicy.NEVER.name)
             .putString("profile_visibility", "SELECTED_USERS")
             .putString("media_display_resolution", "LOW")
+            .putBoolean("allow_bg_data", false)
+            .putBoolean("call_low_data", true)
+            .putBoolean("screen_reader_enhanced", true)
+            .putString("auto_dl_wifi", "PHOTOS_ONLY")
+            .putString("auto_dl_mobile", "NEVER")
             .commit()
 
         AppSettingsStore.resetMemoryCacheForTesting()
-        val migrated = AppSettingsStore.ensureLoaded(context)
+        AppSettingsStore.update(context) { it.copy(dataSaverEnabled = true) }
 
-        assertEquals(
-            AutoDownloadMediaConfig(images = true, videos = false, audio = false, documents = false),
-            migrated.wifiAutoDownload
-        )
-        assertEquals(
-            AutoDownloadMediaConfig(images = false, videos = false, audio = false, documents = false),
-            migrated.mobileAutoDownload
-        )
-        assertEquals(ProfileVisibility.SELECTED_FRIENDS, migrated.profileVisibility)
-        assertEquals(MediaDisplayResolution.DATA_SAVER, migrated.mediaDisplayResolution)
+        // Simulate full process restart
+        AppSettingsStore.resetMemoryCacheForTesting()
+        val restored = AppSettingsStore.ensureLoaded(context)
+        assertTrue(restored.dataSaverEnabled)
+
+        // Removed legacy preference keys must be cleaned up on save
+        assertFalse(prefs.contains("profile_visibility"))
+        assertFalse(prefs.contains("media_display_resolution"))
+        assertFalse(prefs.contains("allow_bg_data"))
+        assertFalse(prefs.contains("call_low_data"))
+        assertFalse(prefs.contains("screen_reader_enhanced"))
+        assertFalse(prefs.contains("auto_dl_wifi"))
+        assertFalse(prefs.contains("auto_dl_mobile"))
     }
 }

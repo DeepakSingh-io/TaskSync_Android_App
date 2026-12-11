@@ -145,8 +145,10 @@ import com.example.friends.ChatReactionPreview
 import com.example.friends.ChatThreadSummary
 import com.example.friends.DecryptedChatMessage
 import com.example.drive.LocalUserDataStore
+import com.example.friends.FriendGroup
 import com.example.friends.FriendRecord
 import com.example.friends.FriendStatus
+import com.example.friends.GroupChatMessage
 import com.example.friends.PreparedMediaPayload
 import com.example.friends.StatusBgColor
 import com.example.friends.StatusInteraction
@@ -176,6 +178,7 @@ enum class WhatsAppMainTab(val label: String) {
 
 private enum class ChatListFilter(val label: String) {
     ALL("All"),
+    GROUPS("Groups"),
     UNREAD("Unread"),
     ONLINE("Online")
 }
@@ -223,7 +226,6 @@ fun FriendsScreen(
     onCancelMediaUpload: (String) -> Unit = {},
     onSendVoiceNote: (PreparedMediaPayload) -> Unit,
     onDecryptAttachmentFile: suspend (DecryptedChatMessage, (Int) -> Unit) -> Result<File>,
-    onUpdateChatPassphrase: (String) -> Unit,
     onDeleteChatMessagesForMe: (List<String>) -> Unit,
     onDeleteChatMessagesForEveryone: (List<String>) -> Unit,
     onPostMediaStatus: (
@@ -242,9 +244,45 @@ fun FriendsScreen(
     onStartAudioCall: (FriendRecord) -> Unit,
     onStartVideoCall: (FriendRecord) -> Unit,
     onDeleteCallRecords: (List<String>) -> Unit,
+    groups: List<FriendGroup> = emptyList(),
+    groupChatState: GroupChatUiState = GroupChatUiState(),
+    onCreateGroup: (name: String, selectedFriends: List<FriendRecord>, description: String, colorIndex: Int) -> Unit = { _, _, _, _ -> },
+    onOpenGroupChat: (FriendGroup) -> Unit = {},
+    onCloseGroupChat: () -> Unit = {},
+    onSendGroupMessage: (String) -> Unit = {},
+    onSendGroupMediaAttachment: (ChatMessageType, Uri, String) -> Unit = { _, _, _ -> },
+    onDownloadGroupAttachment: suspend (GroupChatMessage) -> Result<File> = { Result.failure(IllegalStateException("Not configured")) },
+    onDeleteGroupMessage: (String) -> Unit = {},
+    onAddPeopleToGroup: (List<FriendRecord>) -> Unit = {},
+    onRemoveGroupMember: (String) -> Unit = {},
+    onRenameGroup: (String) -> Unit = {},
+    onLeaveGroup: () -> Unit = {},
     onFeedback: (String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
+    // Full-screen Group Chat view
+    if (isActivePage && groupChatState.group != null) {
+        Box(modifier = modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+            GroupChatScreen(
+                state = groupChatState,
+                currentUserId = currentUserId,
+                allFriends = friends,
+                presences = presences,
+                onBack = onCloseGroupChat,
+                onSendMessage = onSendGroupMessage,
+                onSendMediaAttachment = onSendGroupMediaAttachment,
+                onDownloadAttachment = onDownloadGroupAttachment,
+                onDeleteMessage = onDeleteGroupMessage,
+                onAddPeople = onAddPeopleToGroup,
+                onRemoveMember = onRemoveGroupMember,
+                onRenameGroup = onRenameGroup,
+                onLeaveGroup = onLeaveGroup,
+                onFeedback = onFeedback
+            )
+        }
+        return
+    }
+
     // Full-screen Encrypted Chat view (Audio/Video Call icons live inside here)
     if (isActivePage && chatState.friend != null) {
         val activeFriend = chatState.friend
@@ -265,7 +303,6 @@ fun FriendsScreen(
                 onCancelMediaUpload = onCancelMediaUpload,
                 onSendVoiceNote = onSendVoiceNote,
                 onDecryptAttachmentFile = onDecryptAttachmentFile,
-                onUpdatePassphrase = onUpdateChatPassphrase,
                 onDeleteMessagesForMe = onDeleteChatMessagesForMe,
                 onDeleteMessagesForEveryone = onDeleteChatMessagesForEveryone,
                 onBlockFriend = { onBlockFriends(listOf(activeFriend)) },
@@ -295,11 +332,12 @@ fun FriendsScreen(
     var selectedCallIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var showDeleteCallsDialog by remember { mutableStateOf(false) }
     var showCreateStatusDialog by remember { mutableStateOf(false) }
+    var showCreateGroupDialog by remember { mutableStateOf(false) }
     var viewingStatuses by remember { mutableStateOf<Pair<List<FriendStatus>, Int>?>(null) }
 
-    // Auto-lookup exact 8-digit numeric Profile IDs (preserving leading zeros) and temporary legacy aliases
+    // Auto-lookup exact 8-digit numeric TaskSync Public IDs (preserving leading zeros)
     LaunchedEffect(chatFilterQuery) {
-        if (com.example.friends.AccountIdentityValidator.isValidLookupHandle(chatFilterQuery)) {
+        if (com.example.friends.AccountIdentityValidator.isValidPublicId(chatFilterQuery)) {
             onSearchById()
         }
     }
@@ -348,6 +386,7 @@ fun FriendsScreen(
         sortedFriends.filter { friend ->
             val matchesFilter = when (chatListFilter) {
                 ChatListFilter.ALL -> true
+                ChatListFilter.GROUPS -> false
                 ChatListFilter.UNREAD -> friend.friendUid in unreadFriendUids
                 ChatListFilter.ONLINE -> presences[friend.friendUid]?.isCurrentlyOnline() == true
             }
@@ -461,6 +500,21 @@ fun FriendsScreen(
                         )
 
                         Spacer(modifier = Modifier.weight(1f))
+
+                        if (activeSection == WhatsAppMainTab.CHATS) {
+                            IconButton(
+                                onClick = { showCreateGroupDialog = true },
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .testTag("chats_new_group_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.GroupAdd,
+                                    contentDescription = "New Group",
+                                    tint = MaterialTheme.colorScheme.primary
+                                )
+                            }
+                        }
 
                         // Clean upper-right User Profile Avatar opening Account & Profile
                         Box(
@@ -664,13 +718,13 @@ fun FriendsScreen(
                                 modifier = Modifier.fillMaxWidth()
                             ) {
                                 Text(
-                                    text = "No account found with that exact ID.",
+                                    text = "No account found for that 8-digit TaskSync ID.",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
                                 )
                             }
-                        } else if (trimmedQuery.length >= 3 && !actionState.isSearching) {
+                        } else if (com.example.friends.AccountIdentityValidator.isValidPublicId(trimmedQuery) && !actionState.isSearching) {
                             Surface(
                                 onClick = onSearchById,
                                 shape = RoundedCornerShape(14.dp),
@@ -692,7 +746,7 @@ fun FriendsScreen(
                                         modifier = Modifier.size(18.dp)
                                     )
                                     Text(
-                                        text = "Find new user by ID: ${trimmedQuery.uppercase()}",
+                                        text = "Find user by 8-digit ID: $trimmedQuery",
                                         style = MaterialTheme.typography.labelLarge,
                                         fontWeight = FontWeight.SemiBold,
                                         color = MaterialTheme.colorScheme.onPrimaryContainer,
@@ -729,9 +783,22 @@ fun FriendsScreen(
 
             when (activeSection) {
                 WhatsAppMainTab.CHATS -> {
+                    val filteredGroups = remember(groups, chatFilterQuery, chatListFilter) {
+                        val q = chatFilterQuery.trim().lowercase()
+                        val byFilter = when (chatListFilter) {
+                            ChatListFilter.ALL, ChatListFilter.GROUPS -> groups
+                            ChatListFilter.UNREAD, ChatListFilter.ONLINE -> emptyList()
+                        }
+                        if (q.isEmpty()) byFilter
+                        else byFilter.filter { g ->
+                            g.name.lowercase().contains(q) || g.lastMessagePreview.lowercase().contains(q)
+                        }
+                    }
+                    val shownFriends = if (chatListFilter == ChatListFilter.GROUPS) emptyList() else filteredFriends
                     ChatsListTabContent(
                         currentUserId = currentUserId,
-                        friends = filteredFriends,
+                        friends = shownFriends,
+                        groups = filteredGroups,
                         activeFilter = chatListFilter,
                         searchQuery = chatFilterQuery,
                         presences = presences,
@@ -754,6 +821,7 @@ fun FriendsScreen(
                         },
                         onOpenNotifications = onOpenNotifications,
                         onOpenChat = onOpenEncryptedChat,
+                        onOpenGroupChat = onOpenGroupChat,
                         onViewFriendAvatar = { friendName, avatarB64 ->
                             viewingFriendAvatar = friendName to avatarB64
                         },
@@ -1165,6 +1233,18 @@ fun FriendsScreen(
             }
         }
     }
+
+    if (showCreateGroupDialog) {
+        CreateGroupDialog(
+            friends = friends,
+            presences = presences,
+            onCreateGroup = { name, chosen, desc, colorIdx ->
+                showCreateGroupDialog = false
+                onCreateGroup(name, chosen, desc, colorIdx)
+            },
+            onDismiss = { showCreateGroupDialog = false }
+        )
+    }
 }
 
 @Composable
@@ -1329,6 +1409,7 @@ internal fun WhatsAppSelectionTopBar(
 private fun ChatsListTabContent(
     currentUserId: String,
     friends: List<FriendRecord>,
+    groups: List<FriendGroup>,
     activeFilter: ChatListFilter,
     searchQuery: String,
     presences: Map<String, UserPresence>,
@@ -1345,6 +1426,7 @@ private fun ChatsListTabContent(
     onToggleSelectFriend: (String) -> Unit,
     onOpenNotifications: () -> Unit,
     onOpenChat: (FriendRecord) -> Unit,
+    onOpenGroupChat: (FriendGroup) -> Unit,
     onViewFriendAvatar: (String, String?) -> Unit,
     onViewFriendStatus: (String) -> Unit,
     modifier: Modifier = Modifier
@@ -1387,10 +1469,24 @@ private fun ChatsListTabContent(
             }
         }
 
-        if (friends.isEmpty()) {
+        if (groups.isNotEmpty()) {
+            items(groups, key = { "grp_${it.id}" }) { group ->
+                GroupChatListRow(
+                    group = group,
+                    onClick = { onOpenGroupChat(group) }
+                )
+            }
+        }
+
+        if (friends.isEmpty() && groups.isEmpty()) {
             item(key = "friends_empty") {
                 val trimmedQuery = searchQuery.trim()
                 val emptyText = when (activeFilter) {
+                    ChatListFilter.GROUPS -> if (trimmedQuery.isNotEmpty()) {
+                        "No groups matching \"$trimmedQuery\"."
+                    } else {
+                        "No groups yet. Tap the New Group icon above to create one."
+                    }
                     ChatListFilter.UNREAD -> if (trimmedQuery.isNotEmpty()) {
                         "No unread chats matching \"$trimmedQuery\"."
                     } else {

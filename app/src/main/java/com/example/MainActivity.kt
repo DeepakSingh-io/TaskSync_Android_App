@@ -17,13 +17,18 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -35,14 +40,19 @@ import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBars
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.PagerDefaults
 import androidx.compose.foundation.pager.PagerSnapDistance
 import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Chat
@@ -212,7 +222,7 @@ class MainActivity : ComponentActivity() {
                 accent = selectedAccent,
                 appSettings = appSettings
             ) {
-                val screenReaderActive = appSettings.screenReaderEnhanced ||
+                val screenReaderActive =
                     com.example.settings.AppSettingsStore.isSystemScreenReaderActive(context)
                 CompositionLocalProvider(com.example.ui.LocalScreenReaderMode provides screenReaderActive) {
                     Box(modifier = Modifier.fillMaxSize()) {
@@ -269,6 +279,7 @@ class MainActivity : ComponentActivity() {
     override fun onStart() {
         super.onStart()
         PushRoutingStateStore.isAppUiInForeground = true
+        com.example.friends.AppCallRuntime.onAppForegrounded()
         if (com.example.ui.AppLockGuard.consumeExternalFlowSuppression()) {
             lastPausedMillis = 0L
             return
@@ -505,6 +516,7 @@ private fun AuthenticatedWorkspace(
                 FriendsViewModel(
                     appContext = app,
                     repository = FriendRepository(db),
+                    groupRepository = com.example.friends.GroupChatRepository(db),
                     chatCrypto = ChatCryptoManager(app, currentUserId),
                     currentUserId = currentUserId,
                     displayNameHint = userDisplayName
@@ -516,7 +528,9 @@ private fun AuthenticatedWorkspace(
     val vaultState by vaultViewModel.uiState.collectAsStateWithLifecycle()
     val friendsActionState by friendsViewModel.actionState.collectAsStateWithLifecycle()
     val chatState by friendsViewModel.chatState.collectAsStateWithLifecycle()
+    val groupChatState by friendsViewModel.groupChatState.collectAsStateWithLifecycle()
     val friends by friendsViewModel.friends.collectAsStateWithLifecycle()
+    val groups by friendsViewModel.groups.collectAsStateWithLifecycle()
     val blockedUsers by friendsViewModel.blockedUsers.collectAsStateWithLifecycle()
     val accountExpiredDeleted by friendsViewModel.accountExpiredDeleted.collectAsStateWithLifecycle()
     val presences by friendsViewModel.presences.collectAsStateWithLifecycle()
@@ -770,6 +784,7 @@ private fun AuthenticatedWorkspace(
         vaultState.activeMediaItem != null
     val isMediaPlayerActive = isVaultMediaActive
     val showChrome = chatState.friend == null &&
+        groupChatState.group == null &&
         !isFullScreenCallVisible &&
         !(currentDestination == AppDestination.SETTINGS && profileSubScreen != ProfileSubScreen.NONE)
 
@@ -794,9 +809,9 @@ private fun AuthenticatedWorkspace(
             } else {
                 pagerState.animateScrollToPage(
                     page = targetIndex,
-                    animationSpec = spring(
-                        dampingRatio = Spring.DampingRatioNoBouncy,
-                        stiffness = Spring.StiffnessMediumLow
+                    animationSpec = tween(
+                        durationMillis = 135,
+                        easing = FastOutSlowInEasing
                     )
                 )
                 if (pagerState.currentPage != targetIndex || abs(pagerState.currentPageOffsetFraction) > 0.001f) {
@@ -804,6 +819,13 @@ private fun AuthenticatedWorkspace(
                 }
             }
         }
+    }
+
+    // Immediate nav bar highlight: tracks swipe targetPage live instead of waiting for settle.
+    val activeNavDestination = if (pagerState.isScrollInProgress) {
+        AppDestination.entries.getOrElse(pagerState.targetPage) { currentDestination }
+    } else {
+        currentDestination
     }
 
     // Single-source-of-truth pager settle watcher: syncs destination once scrolling finishes
@@ -841,9 +863,9 @@ private fun AuthenticatedWorkspace(
             } else {
                 pagerState.animateScrollToPage(
                     page = target,
-                    animationSpec = spring(
-                        dampingRatio = Spring.DampingRatioNoBouncy,
-                        stiffness = Spring.StiffnessMediumLow
+                    animationSpec = tween(
+                        durationMillis = 135,
+                        easing = FastOutSlowInEasing
                     )
                 )
             }
@@ -861,10 +883,10 @@ private fun AuthenticatedWorkspace(
     val pagerFlingBehavior = PagerDefaults.flingBehavior(
         state = pagerState,
         pagerSnapDistance = PagerSnapDistance.atMost(1),
-        snapPositionalThreshold = 0.25f,
+        snapPositionalThreshold = 0.22f,
         snapAnimationSpec = spring(
             dampingRatio = Spring.DampingRatioNoBouncy,
-            stiffness = Spring.StiffnessMediumLow
+            stiffness = Spring.StiffnessHigh
         )
     )
 
@@ -881,39 +903,100 @@ private fun AuthenticatedWorkspace(
             containerColor = MaterialTheme.colorScheme.background,
             bottomBar = {
                 if (!useNavRail && showChrome) {
-                    NavigationBar(containerColor = MaterialTheme.colorScheme.surface) {
-                        navItems.forEach { (destination, label, icons) ->
-                            val selected = currentDestination == destination
-                            val badgeCount = when (destination) {
-                                AppDestination.CHATS -> unreadSendersCount + notificationCount
-                                AppDestination.STATUS -> newFriendStatusCount
-                                else -> 0
-                            }
-                            NavigationBarItem(
-                                selected = selected,
-                                onClick = { navigateToDestination(destination) },
-                                icon = {
-                                    BadgedBox(
-                                        badge = {
-                                            if (badgeCount > 0) {
-                                                Badge(
-                                                    containerColor = MaterialTheme.colorScheme.tertiary,
-                                                    contentColor = MaterialTheme.colorScheme.onTertiary
-                                                ) {
-                                                    Text("$badgeCount")
+                    Surface(
+                        color = MaterialTheme.colorScheme.surface,
+                        tonalElevation = 2.dp,
+                        shadowElevation = 4.dp,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceEvenly,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .windowInsetsPadding(WindowInsets.navigationBars)
+                                .height(68.dp)
+                                .padding(horizontal = 6.dp)
+                        ) {
+                            navItems.forEach { (destination, label, icons) ->
+                                val selected = activeNavDestination == destination
+                                val badgeCount = when (destination) {
+                                    AppDestination.CHATS -> unreadSendersCount + notificationCount
+                                    AppDestination.STATUS -> newFriendStatusCount
+                                    else -> 0
+                                }
+                                val pillWidth by animateDpAsState(
+                                    targetValue = if (selected) 58.dp else 0.dp,
+                                    animationSpec = tween(durationMillis = 90, easing = FastOutSlowInEasing),
+                                    label = "nav_pill_w_${destination.name}"
+                                )
+                                val contentTint by animateColorAsState(
+                                    targetValue = if (selected) {
+                                        MaterialTheme.colorScheme.onSecondaryContainer
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    },
+                                    animationSpec = tween(durationMillis = 80),
+                                    label = "nav_tint_${destination.name}"
+                                )
+                                Column(
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.Center,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .fillMaxHeight()
+                                        .clickable { navigateToDestination(destination) }
+                                        .testTag("nav_${destination.name.lowercase()}")
+                                ) {
+                                    Box(
+                                        contentAlignment = Alignment.Center,
+                                        modifier = Modifier.height(30.dp)
+                                    ) {
+                                        if (pillWidth > 0.dp) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .width(pillWidth)
+                                                    .height(30.dp)
+                                                    .background(
+                                                        color = MaterialTheme.colorScheme.secondaryContainer,
+                                                        shape = CircleShape
+                                                    )
+                                            )
+                                        }
+                                        BadgedBox(
+                                            badge = {
+                                                if (badgeCount > 0) {
+                                                    Badge(
+                                                        containerColor = MaterialTheme.colorScheme.tertiary,
+                                                        contentColor = MaterialTheme.colorScheme.onTertiary
+                                                    ) {
+                                                        Text("$badgeCount")
+                                                    }
                                                 }
                                             }
+                                        ) {
+                                            Icon(
+                                                imageVector = if (selected) icons.first else icons.second,
+                                                contentDescription = label,
+                                                tint = contentTint,
+                                                modifier = Modifier.size(22.dp)
+                                            )
                                         }
-                                    ) {
-                                        Icon(
-                                            imageVector = if (selected) icons.first else icons.second,
-                                            contentDescription = label
-                                        )
                                     }
-                                },
-                                label = { Text(label) },
-                                modifier = Modifier.testTag("nav_${destination.name.lowercase()}")
-                            )
+                                    Text(
+                                        text = label,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                        color = if (selected) {
+                                            MaterialTheme.colorScheme.onSurface
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurfaceVariant
+                                        },
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -931,7 +1014,7 @@ private fun AuthenticatedWorkspace(
                         modifier = Modifier.fillMaxHeight()
                     ) {
                         navItems.forEach { (destination, label, icons) ->
-                            val selected = currentDestination == destination
+                            val selected = activeNavDestination == destination
                             val badgeCount = when (destination) {
                                 AppDestination.CHATS -> unreadSendersCount + notificationCount
                                 AppDestination.STATUS -> newFriendStatusCount
@@ -1076,7 +1159,6 @@ private fun AuthenticatedWorkspace(
                                             friendsViewModel.sendPreparedAudioAttachment(payload)
                                         },
                                         onDecryptAttachmentFile = friendsViewModel::decryptAttachmentToFileWithProgress,
-                                        onUpdateChatPassphrase = friendsViewModel::updateChatPassphrase,
                                         onDeleteChatMessagesForMe = friendsViewModel::deleteMessagesForMe,
                                         onDeleteChatMessagesForEveryone = friendsViewModel::deleteMessagesForEveryone,
                                         onPostMediaStatus = friendsViewModel::postMediaStatus,
@@ -1088,6 +1170,19 @@ private fun AuthenticatedWorkspace(
                                         onStartAudioCall = friendsViewModel::startAudioCall,
                                         onStartVideoCall = friendsViewModel::startVideoCall,
                                         onDeleteCallRecords = friendsViewModel::deleteCallRecords,
+                                        groups = groups,
+                                        groupChatState = groupChatState,
+                                        onCreateGroup = friendsViewModel::createGroup,
+                                        onOpenGroupChat = friendsViewModel::openGroupChat,
+                                        onCloseGroupChat = friendsViewModel::closeGroupChat,
+                                        onSendGroupMessage = friendsViewModel::sendGroupMessage,
+                                        onSendGroupMediaAttachment = friendsViewModel::sendGroupMediaAttachment,
+                                        onDownloadGroupAttachment = friendsViewModel::downloadGroupAttachment,
+                                        onDeleteGroupMessage = friendsViewModel::deleteGroupMessage,
+                                        onAddPeopleToGroup = friendsViewModel::addPeopleToGroup,
+                                        onRemoveGroupMember = friendsViewModel::removeMemberFromGroup,
+                                        onRenameGroup = friendsViewModel::renameGroup,
+                                        onLeaveGroup = friendsViewModel::leaveGroup,
                                         onFeedback = { msg -> showMiniNotice(msg, false) }
                                     )
                                 }
@@ -1164,38 +1259,27 @@ private fun AuthenticatedWorkspace(
                                                 val prev = appSettings
                                                 val next = transform(prev)
                                                 onUpdateAppSettings { next }
-                                                if (
-                                                    next.callLowDataMode != prev.callLowDataMode ||
-                                                    next.wifiAutoDownload != prev.wifiAutoDownload ||
-                                                    next.mobileAutoDownload != prev.mobileAutoDownload
-                                                ) {
-                                                    friendsViewModel.syncMediaNetworkPrefsToServer(
-                                                        callLowDataMode = next.callLowDataMode,
-                                                        wifiAutoDownload = next.wifiAutoDownload,
-                                                        mobileAutoDownload = next.mobileAutoDownload
+                                                if (next.dataSaverEnabled != prev.dataSaverEnabled) {
+                                                    friendsViewModel.syncDataSaverPrefToServer(
+                                                        dataSaverEnabled = next.dataSaverEnabled
                                                     )
                                                 }
                                                 if (
-                                                    next.profileVisibility != prev.profileVisibility ||
-                                                    next.selectedProfileViewerUids != prev.selectedProfileViewerUids ||
                                                     next.readReceiptsEnabled != prev.readReceiptsEnabled ||
                                                     next.vaultAutoLockTimeout != prev.vaultAutoLockTimeout
                                                 ) {
                                                     friendsViewModel.syncAccountPreferencesToServer(
-                                                        profileVisibility = next.profileVisibility,
                                                         readReceiptsEnabled = next.readReceiptsEnabled,
-                                                        vaultAutoLockTimeout = next.vaultAutoLockTimeout,
-                                                        selectedProfileViewerUids = next.selectedProfileViewerUids
+                                                        vaultAutoLockTimeout = next.vaultAutoLockTimeout
                                                     )
                                                 }
                                                 if (
-                                                    next.allowBackgroundData != prev.allowBackgroundData ||
                                                     next.autoUpdateChecksEnabled != prev.autoUpdateChecksEnabled ||
                                                     next.wifiOnlyUpdatesEnabled != prev.wifiOnlyUpdatesEnabled
                                                 ) {
                                                     com.example.update.AppUpdateManager.schedulePeriodicAutoUpdateCheck(
                                                         context = context,
-                                                        enabled = next.autoUpdateChecksEnabled && next.allowBackgroundData,
+                                                        enabled = next.autoUpdateChecksEnabled,
                                                         wifiOnly = next.wifiOnlyUpdatesEnabled
                                                     )
                                                 }
@@ -1221,10 +1305,8 @@ private fun AuthenticatedWorkspace(
                                                 friendsViewModel.updateThemeAccent(AppThemeAccent.TEAL)
                                                 friendsViewModel.resetCallMediaSettingsToDefaults()
                                                 friendsViewModel.syncAccountPreferencesToServer(
-                                                    profileVisibility = com.example.settings.ProfileVisibility.EVERYONE,
                                                     readReceiptsEnabled = true,
-                                                    vaultAutoLockTimeout = com.example.settings.VaultAutoLockTimeout.ONE_MIN,
-                                                    selectedProfileViewerUids = emptySet()
+                                                    vaultAutoLockTimeout = com.example.settings.VaultAutoLockTimeout.ONE_MIN
                                                 )
                                                 com.example.update.AppUpdateManager.schedulePeriodicAutoUpdateCheck(
                                                     context = context,
@@ -1235,6 +1317,7 @@ private fun AuthenticatedWorkspace(
                                             onChangeAccount = performChangeAccount,
                                             onScheduleDeleteAccount = performScheduleDeleteAccount,
                                             onSignOut = performSignOut,
+                                            onRetryLoadProfile = friendsViewModel::ensureProfile,
                                             openAppUpdatesTrigger = pendingOpenAppUpdates,
                                             onConsumedOpenAppUpdates = onConsumedOpenAppUpdatesIntent,
                                             openAccountProfileTrigger = pendingOpenAccountProfile,
@@ -1349,6 +1432,7 @@ private fun AuthenticatedWorkspace(
                 onSwitchCamera = friendsViewModel::switchCallCamera,
                 onToggleNoiseCancellation = friendsViewModel::toggleCallNoiseCancellation,
                 onToggleRecording = friendsViewModel::toggleCallRecording,
+                onCameraPermissionDenied = friendsViewModel::onCallCameraPermissionDenied,
                 autoAnswerCall = pendingAutoAnswerCall,
                 onAutoAnswerConsumed = onConsumedAutoAnswerCall,
                 resolvedPeerName = resolvedPeerName,

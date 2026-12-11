@@ -165,6 +165,7 @@ fun ProfileScreen(
     onChangeAccount: () -> Unit,
     onScheduleDeleteAccount: () -> Unit,
     onSignOut: () -> Unit,
+    onRetryLoadProfile: () -> Unit = {},
     isActivePage: Boolean = true,
     openAppUpdatesTrigger: Boolean = false,
     onConsumedOpenAppUpdates: () -> Unit = {},
@@ -277,6 +278,7 @@ fun ProfileScreen(
                         onCopySuccess("Copied ID $handle")
                     },
                     onShareId = shareUniqueId,
+                    onRetryLoadProfile = onRetryLoadProfile,
                     onSelectPage = { activeSubPage = it },
                     modifier = centeredMod.align(Alignment.TopCenter)
                 )
@@ -287,6 +289,7 @@ fun ProfileScreen(
                     resolvedDisplayName = resolvedDisplayName,
                     userEmail = userEmail,
                     uniqueHandle = uniqueHandle,
+                    isLoadingHandle = isLoadingHandle,
                     avatarBase64 = avatarBase64,
                     isUpdatingAvatar = isUpdatingAvatar,
                     selectedAccent = selectedAccent,
@@ -298,6 +301,7 @@ fun ProfileScreen(
                         onCopySuccess("Copied ID $handle")
                     },
                     onShareId = shareUniqueId,
+                    onRetryLoadProfile = onRetryLoadProfile,
                     onChangeAccount = onChangeAccount,
                     onRequestDeleteAccount = requestDeleteAccountFlow,
                     onRequestLogout = { showLogoutConfirmDialog = true },
@@ -310,7 +314,16 @@ fun ProfileScreen(
                     communicationPreferences = communicationPreferences,
                     incomingCallAlertsEnabled = notifPrefs.incomingCallAlerts && communicationPreferences.allowIncomingCalls,
                     onUpdateCommunicationPreferences = onUpdateCommunicationPreferences,
-                    onOpenNotificationSettings = { activeSubPage = SettingsSubPage.NOTIFICATIONS },
+                    onToggleIncomingCallAlerts = { enabled ->
+                        val updatedNotif = notifPrefs.copy(incomingCallAlerts = enabled)
+                        notifPrefs = updatedNotif
+                        NotificationSettingsStore.save(context, updatedNotif)
+                        if (communicationPreferences.allowIncomingCalls != enabled) {
+                            onUpdateCommunicationPreferences(
+                                communicationPreferences.copy(allowIncomingCalls = enabled)
+                            )
+                        }
+                    },
                     onFeedback = onCopySuccess,
                     onBack = { activeSubPage = SettingsSubPage.MENU },
                     modifier = centeredMod.align(Alignment.TopCenter)
@@ -363,11 +376,7 @@ fun ProfileScreen(
             SettingsSubPage.ACCESSIBILITY -> {
                 SettingsAccessibilityPage(
                     appSettings = appSettings,
-                    callVideoResolution = callVideoResolution,
-                    communicationPreferences = communicationPreferences,
                     onUpdateSettings = onUpdateAppSettings,
-                    onSelectCallVideoResolution = onSelectCallVideoResolution,
-                    onUpdateCommunicationPreferences = onUpdateCommunicationPreferences,
                     onRequestResetAllSettings = { showResetAllSettingsDialog = true },
                     onFeedback = onCopySuccess,
                     onBack = { activeSubPage = SettingsSubPage.MENU },
@@ -379,11 +388,8 @@ fun ProfileScreen(
                 SettingsDataNetworksPage(
                     appSettings = appSettings,
                     callVideoResolution = callVideoResolution,
-                    communicationPreferences = communicationPreferences,
-                    calls = calls,
                     onUpdateSettings = onUpdateAppSettings,
                     onSelectCallVideoResolution = onSelectCallVideoResolution,
-                    onUpdateCommunicationPreferences = onUpdateCommunicationPreferences,
                     onFeedback = onCopySuccess,
                     onBack = { activeSubPage = SettingsSubPage.MENU },
                     modifier = centeredMod.align(Alignment.TopCenter)
@@ -392,12 +398,8 @@ fun ProfileScreen(
 
             SettingsSubPage.PRIVACY_SECURITY -> {
                 SettingsPrivacySecurityPage(
-                    currentUserId = currentUserId,
-                    userEmail = userEmail,
-                    uniqueHandle = uniqueHandle,
                     chatPublicKeyB64 = chatPublicKeyB64,
                     showOnlineStatus = showOnlineStatus,
-                    friends = friends,
                     blockedUsersCount = blockedUsers.size,
                     appSettings = appSettings,
                     vaultState = vaultState,
@@ -407,7 +409,6 @@ fun ProfileScreen(
                     onOpenBlockedUsers = { activeSubPage = SettingsSubPage.BLOCKED_USERS },
                     onUpdateSettings = onUpdateAppSettings,
                     onOpenPrivacyPolicy = { activeSubPage = SettingsSubPage.PRIVACY_POLICY },
-                    onSignOut = { showLogoutConfirmDialog = true },
                     onFeedback = onCopySuccess,
                     onBack = { activeSubPage = SettingsSubPage.MENU },
                     modifier = centeredMod.align(Alignment.TopCenter)
@@ -1115,6 +1116,7 @@ private fun SettingsMainMenu(
     onOpenVaultTool: () -> Unit,
     onCopyId: (String) -> Unit,
     onShareId: (String) -> Unit,
+    onRetryLoadProfile: () -> Unit = {},
     onSelectPage: (SettingsSubPage) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -1317,6 +1319,23 @@ private fun SettingsMainMenu(
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
+                        } else {
+                            Surface(
+                                onClick = onRetryLoadProfile,
+                                shape = RoundedCornerShape(999.dp),
+                                color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.7f),
+                                modifier = Modifier
+                                    .padding(top = 2.dp)
+                                    .testTag("retry_profile_id_chip")
+                            ) {
+                                Text(
+                                    text = "Tap to retry Profile ID",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Medium,
+                                    color = MaterialTheme.colorScheme.onErrorContainer,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                                )
+                            }
                         }
                     }
 
@@ -1525,6 +1544,7 @@ private fun SettingsAccountProfilePage(
     resolvedDisplayName: String,
     userEmail: String?,
     uniqueHandle: String?,
+    isLoadingHandle: Boolean = false,
     avatarBase64: String?,
     isUpdatingAvatar: Boolean,
     selectedAccent: AppThemeAccent,
@@ -1533,6 +1553,7 @@ private fun SettingsAccountProfilePage(
     onEditNameClick: () -> Unit,
     onCopyId: (String) -> Unit,
     onShareId: (String) -> Unit,
+    onRetryLoadProfile: () -> Unit = {},
     onChangeAccount: () -> Unit,
     onRequestDeleteAccount: () -> Unit,
     onRequestLogout: () -> Unit,
@@ -1777,6 +1798,42 @@ private fun SettingsAccountProfilePage(
                                                     modifier = Modifier.size(18.dp)
                                                 )
                                             }
+                                        }
+                                    }
+                                }
+                            }
+                        } else {
+                            Surface(
+                                shape = innerTileShape,
+                                color = innerTileColor,
+                                border = innerTileBorder,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 14.dp, vertical = 10.dp)
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = "UNIQUE PROFILE ID",
+                                            style = MaterialTheme.typography.labelSmall.copy(letterSpacing = 0.8.sp),
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                        Text(
+                                            text = if (isLoadingHandle) "Generating 8-digit ID..." else "Could not load Profile ID",
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    if (!isLoadingHandle) {
+                                        TextButton(
+                                            onClick = onRetryLoadProfile,
+                                            modifier = Modifier.testTag("account_retry_profile_id_button")
+                                        ) {
+                                            Text("Retry")
                                         }
                                     }
                                 }

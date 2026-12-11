@@ -126,7 +126,7 @@ import com.example.media.MediaFileKind
 import com.example.media.MediaFormatClassifier
 import com.example.security.SecurityHardeningHelper
 import com.example.settings.LocalAppSettings
-import com.example.settings.MediaResolutionPolicy
+import com.example.settings.MediaDisplayBounds
 import com.example.ui.theme.AccentAmber
 import com.example.ui.theme.AccentCoral
 import com.example.ui.theme.AccentIndigo
@@ -613,7 +613,7 @@ fun VaultScreen(
             ) {
                 Box(modifier = Modifier.fillMaxSize()) {
                     val vaultSettings = LocalAppSettings.current
-                    val maxPreviewPx = MediaResolutionPolicy.imagePreviewMaxPx(vaultSettings.mediaDisplayResolution)
+                    val maxPreviewPx = MediaDisplayBounds.imagePreviewMaxPx(vaultSettings.dataSaverEnabled)
                     val vaultPreviewRequest = remember(file.absolutePath, maxPreviewPx) {
                         ImageRequest.Builder(context)
                             .data(file)

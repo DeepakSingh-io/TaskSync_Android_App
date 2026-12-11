@@ -2,1415 +2,554 @@ rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
 
-    // Global safety net: default deny all paths
+    // Default deny all paths (including retired legacy /user_directory and /account_id_aliases)
     match /{document=**} {
       allow read, write: if false;
     }
 
-    // --- GLOBAL SECURITY PRIMITIVES ---
-    function isSignedIn() {
-      return request.auth != null;
-    }
-
-    function isOwner(userId) {
-      return isSignedIn() && request.auth.uid == userId;
-    }
-
-    function isValidId(id) {
-      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
-    }
-
-    function isValidNewHandle(handle) {
-      return handle is string && handle.size() == 8 && handle.matches('^[0-9]{8}$');
-    }
-
-    function isValidLegacyHandle(handle) {
-      return handle is string && (
-        (handle.size() == 9 && handle.matches('^ID-[A-Z0-9]{6}$')) ||
-        (handle.size() == 11 && handle.matches('^ID-[0-9]{8}$'))
-      );
-    }
-
-    function isValidAnyHandle(handle) {
-      return isValidNewHandle(handle) || isValidLegacyHandle(handle);
-    }
-
-    function incoming() {
-      return request.resource.data;
-    }
-
-    function existing() {
-      return resource.data;
-    }
-
-    // --- VALIDATION BLUEPRINTS ---
-    function isValidOptionalChatKey(data) {
-      return !('chatPublicKey' in data) ||
-             data.chatPublicKey == null ||
-             (data.chatPublicKey is string && data.chatPublicKey.size() <= 512);
-    }
-
-    function isValidOptionalShowOnline(data) {
-      return !('showOnlineStatus' in data) ||
-             data.showOnlineStatus == null ||
-             data.showOnlineStatus is bool;
-    }
-
-    function isValidOptionalDeletionScheduledAt(data) {
-      return !('deletionScheduledAtMillis' in data) ||
-             data.deletionScheduledAtMillis == null ||
-             (data.deletionScheduledAtMillis is int && data.deletionScheduledAtMillis >= 0);
-    }
-
-    function isValidUserProfile(data) {
-      return data.userId is string &&
-             data.userId == request.auth.uid &&
-             isValidAnyHandle(data.handle) &&
-             data.displayName is string &&
-             data.displayName.size() >= 1 &&
-             data.displayName.size() <= 60 &&
-             isValidOptionalChatKey(data) &&
-             isValidOptionalShowOnline(data) &&
-             isValidOptionalDeletionScheduledAt(data) &&
-             !('avatarBase64' in data) &&
-             !('themeAccent' in data) &&
-             data.createdAt is timestamp &&
-             data.createdAt <= request.time &&
-             data.updatedAt is timestamp &&
-             data.updatedAt <= request.time;
-    }
-
-    function isValidFriendRecord(data, friendUid) {
-      return data.friendUid is string &&
-             data.friendUid == friendUid &&
-             isValidId(data.friendUid) &&
-             data.friendUid != request.auth.uid &&
-             data.friendHandle is string &&
-             (data.friendHandle == '' || isValidAnyHandle(data.friendHandle)) &&
-             data.friendName is string &&
-             data.friendName.size() >= 1 &&
-             data.friendName.size() <= 60 &&
-             (!('customNickname' in data) || data.customNickname == null || (data.customNickname is string && data.customNickname.size() <= 60)) &&
-             !('avatarBase64' in data) &&
-             data.createdAt is timestamp &&
-             data.createdAt <= request.time &&
-             (!('updatedAt' in data) || data.updatedAt == null || (data.updatedAt is timestamp && data.updatedAt <= request.time));
-    }
-
-    function isValidBlockedUser(data, blockedUid) {
-      return data.blockedUid is string &&
-             data.blockedUid == blockedUid &&
-             isValidId(data.blockedUid) &&
-             data.blockedUid != request.auth.uid &&
-             data.blockedHandle is string &&
-             (data.blockedHandle == '' || isValidAnyHandle(data.blockedHandle)) &&
-             data.blockedName is string &&
-             data.blockedName.size() >= 1 &&
-             data.blockedName.size() <= 60 &&
-             !('avatarBase64' in data) &&
-             data.blockedAtMillis is int &&
-             data.blockedAtMillis > 0 &&
-             data.createdAt is timestamp &&
-             data.createdAt <= request.time;
-    }
-
-    function isValidOptionalProfileVisibility(data) {
-      return !('profileVisibility' in data) ||
-             data.profileVisibility == null ||
-             (data.profileVisibility is string && data.profileVisibility in ['EVERYONE', 'MUTUAL_FRIENDS', 'SELECTED_FRIENDS']);
-    }
-
-    function isValidOptionalSelectedViewers(data) {
-      return !('selectedProfileViewerUids' in data) ||
-             data.selectedProfileViewerUids == null ||
-             (data.selectedProfileViewerUids is list && data.selectedProfileViewerUids.size() <= 100);
-    }
-
-    function canReadDirectoryProfile(data) {
-      return data.uid == request.auth.uid ||
-             !('profileVisibility' in data) ||
-             data.profileVisibility == null ||
-             data.profileVisibility == 'EVERYONE' ||
-             (
-               data.profileVisibility == 'MUTUAL_FRIENDS' &&
-               exists(/databases/$(database)/documents/users/$(data.uid)/friends/$(request.auth.uid)) &&
-               exists(/databases/$(database)/documents/users/$(request.auth.uid)/friends/$(data.uid))
-             ) ||
-             (
-               data.profileVisibility == 'SELECTED_FRIENDS' &&
-               'selectedProfileViewerUids' in data &&
-               data.selectedProfileViewerUids is list &&
-               request.auth.uid in data.selectedProfileViewerUids
-             );
-    }
-
-    function isValidDirectoryEntry(data, handle) {
-      return data.uid is string &&
-             data.uid == request.auth.uid &&
-             data.handle == handle &&
-             isValidAnyHandle(data.handle) &&
-             data.displayName is string &&
-             data.displayName.size() >= 1 &&
-             data.displayName.size() <= 60 &&
-             isValidOptionalChatKey(data) &&
-             isValidOptionalProfileVisibility(data) &&
-             isValidOptionalSelectedViewers(data) &&
-             !('avatarBase64' in data) &&
-             data.createdAt is timestamp &&
-             data.createdAt <= request.time &&
-             data.updatedAt is timestamp &&
-             data.updatedAt <= request.time;
-    }
-
-    function isValidAliasEntry(data, aliasId) {
-      return data.aliasId is string &&
-             data.aliasId == aliasId &&
-             isValidLegacyHandle(aliasId) &&
-             data.uid is string &&
-             data.uid == request.auth.uid &&
-             isValidNewHandle(data.currentHandle) &&
-             (!('expiresAtMillis' in data) || (data.expiresAtMillis is int && data.expiresAtMillis > 0)) &&
-             data.createdAt is timestamp &&
-             data.createdAt <= request.time;
-    }
-
-    function isValidOptionalDisplayName(data) {
-      return !('displayName' in data) ||
-             data.displayName == null ||
-             (data.displayName is string && data.displayName.size() <= 60);
-    }
-
-    function isValidOptionalPresenceHandle(data) {
-      return !('handle' in data) ||
-             data.handle == null ||
-             data.handle == '' ||
-             isValidAnyHandle(data.handle);
-    }
-
-    function isValidUserPresence(data, userId) {
-      return data.uid is string &&
-             data.uid == userId &&
-             data.uid == request.auth.uid &&
-             data.online is bool &&
-             data.showOnlineStatus is bool &&
-             data.lastSeenMillis is int &&
-             data.lastSeenMillis >= 0 &&
-             !('avatarBase64' in data) &&
-             isValidOptionalDisplayName(data) &&
-             isValidOptionalPresenceHandle(data) &&
-             isValidOptionalChatKey(data) &&
-             isValidOptionalProfileVisibility(data) &&
-             data.viewerUids is list &&
-             data.viewerUids.size() >= 1 &&
-             data.viewerUids.size() <= 100 &&
-             data.uid in data.viewerUids &&
-             data.updatedAt is timestamp &&
-             data.updatedAt <= request.time;
-    }
-
-    function isValidVaultCloudConfig(data) {
-      return data.pbkdf2Salt is string &&
-             data.pbkdf2Salt.size() >= 1 &&
-             data.pbkdf2Salt.size() <= 256 &&
-             data.wrappedMaster is string &&
-             data.wrappedMaster.size() >= 1 &&
-             data.wrappedMaster.size() <= 512 &&
-             data.recoverySalt is string &&
-             data.recoverySalt.size() >= 1 &&
-             data.recoverySalt.size() <= 256 &&
-             data.recoveryWrappedMaster is string &&
-             data.recoveryWrappedMaster.size() >= 1 &&
-             data.recoveryWrappedMaster.size() <= 512 &&
-             data.createdAt is timestamp &&
-             data.createdAt <= request.time &&
-             data.updatedAt is timestamp &&
-             data.updatedAt <= request.time;
-    }
-
-    function isValidChatReadMarker(data, chatId) {
-      return data.chatId is string &&
-             data.chatId == chatId &&
-             data.lastReadAtMillis is int &&
-             data.lastReadAtMillis >= 0 &&
-             data.updatedAt is timestamp &&
-             data.updatedAt <= request.time;
-    }
-
-    function isValidOptionalChatReceiptMillis(data, field) {
-      return !(field in data) ||
-             data[field] == null ||
-             (data[field] is int && data[field] >= 0);
-    }
-
-    function isValidChatThreadSummary(data, chatId) {
-      return data.chatId is string &&
-             data.chatId == chatId &&
-             data.participants is list &&
-             data.participants.size() == 2 &&
-             data.participants[0] is string &&
-             data.participants[1] is string &&
-             data.participants[0] != data.participants[1] &&
-             chatId == (data.participants[0] < data.participants[1]
-               ? data.participants[0] + '_' + data.participants[1]
-               : data.participants[1] + '_' + data.participants[0]) &&
-             data.lastMessageSenderUid is string &&
-             data.lastMessageSenderUid in data.participants &&
-             data.lastMessageSenderName is string &&
-             data.lastMessageSenderName.size() >= 1 &&
-             data.lastMessageSenderName.size() <= 60 &&
-             data.lastMessageAtMillis is int &&
-             data.lastMessageAtMillis > 0 &&
-             data.lastMessageType is string &&
-             data.lastMessageType in ['TEXT', 'IMAGE', 'VIDEO', 'AUDIO', 'DOCUMENT', 'DELETED'] &&
-             isValidOptionalChatReceiptMillis(data, 'uid0DeliveredAtMillis') &&
-             isValidOptionalChatReceiptMillis(data, 'uid1DeliveredAtMillis') &&
-             isValidOptionalChatReceiptMillis(data, 'uid0ReadAtMillis') &&
-             isValidOptionalChatReceiptMillis(data, 'uid1ReadAtMillis') &&
-             data.updatedAt is timestamp &&
-             data.updatedAt <= request.time;
-    }
-
-    function isValidFriendRequest(data) {
-      return data.fromUid is string &&
-             isValidId(data.fromUid) &&
-             isValidAnyHandle(data.fromHandle) &&
-             data.fromName is string &&
-             data.fromName.size() >= 1 &&
-             data.fromName.size() <= 60 &&
-             data.toUid is string &&
-             isValidId(data.toUid) &&
-             data.fromUid != data.toUid &&
-             isValidAnyHandle(data.toHandle) &&
-             data.toName is string &&
-             data.toName.size() >= 1 &&
-             data.toName.size() <= 60 &&
-             data.status is string &&
-             data.status in ['PENDING', 'ACCEPTED', 'REJECTED'] &&
-             data.createdAt is timestamp &&
-             data.createdAt <= request.time &&
-             data.updatedAt is timestamp &&
-             data.updatedAt <= request.time;
-    }
-
-    // shared_items writes are permanently disabled (legacy read/delete only).
-
-    function isValidEncryptedMessageOptionalFields(data) {
-      return (!('messageType' in data) || (data.messageType is string && data.messageType in ['TEXT', 'IMAGE', 'VIDEO', 'AUDIO', 'DOCUMENT'])) &&
-             (!('attachmentName' in data) || data.attachmentName == null || (data.attachmentName is string && data.attachmentName.size() <= 200)) &&
-             (!('attachmentMimeType' in data) || data.attachmentMimeType == null || (data.attachmentMimeType is string && data.attachmentMimeType.size() <= 120)) &&
-             (!('attachmentSizeBytes' in data) || data.attachmentSizeBytes == null || (data.attachmentSizeBytes is int && data.attachmentSizeBytes >= 0 && data.attachmentSizeBytes <= 52428800)) &&
-             (!('attachmentDurationSec' in data) || data.attachmentDurationSec == null || (data.attachmentDurationSec is int && data.attachmentDurationSec >= 0)) &&
-             (!('attachmentChunkCount' in data) || data.attachmentChunkCount == null || (data.attachmentChunkCount is int && data.attachmentChunkCount >= 0 && data.attachmentChunkCount <= 120)) &&
-             (!('inlineMediaCiphertext' in data) || data.inlineMediaCiphertext == null || (data.inlineMediaCiphertext is string && data.inlineMediaCiphertext.size() <= 750000)) &&
-             (!('deletedForEveryone' in data) || data.deletedForEveryone is bool) &&
-             (!('deletedByUid' in data) || data.deletedByUid == null || (data.deletedByUid is string && data.deletedByUid.size() <= 128)) &&
-             (!('deletedByName' in data) || data.deletedByName == null || (data.deletedByName is string && data.deletedByName.size() <= 60)) &&
-             (!('deletedForUids' in data) || data.deletedForUids == null || (data.deletedForUids is list && data.deletedForUids.size() <= 2)) &&
-             (!('updatedAt' in data) || data.updatedAt == null || (data.updatedAt is timestamp && data.updatedAt <= request.time));
-    }
-
-    function isValidEncryptedMessageCreate(data, chatId) {
-      return data.chatId is string &&
-             data.chatId == chatId &&
-             data.senderUid is string &&
-             data.senderUid == request.auth.uid &&
-             data.senderName is string &&
-             data.senderName.size() >= 1 &&
-             data.senderName.size() <= 60 &&
-             data.recipientUid is string &&
-             isValidId(data.recipientUid) &&
-             data.recipientUid != request.auth.uid &&
-             chatId == (data.senderUid < data.recipientUid
-               ? data.senderUid + '_' + data.recipientUid
-               : data.recipientUid + '_' + data.senderUid) &&
-             data.participants is list &&
-             data.participants.size() == 2 &&
-             data.senderUid in data.participants &&
-             data.recipientUid in data.participants &&
-             data.ciphertext is string &&
-             data.ciphertext.size() >= 16 &&
-             data.ciphertext.size() <= 750000 &&
-             data.encryptionMode is string &&
-             data.encryptionMode in ['ECDH_AES256_GCM', 'PASSPHRASE_AES256_GCM'] &&
-             (!('deletedForEveryone' in data) || data.deletedForEveryone == false) &&
-             isValidEncryptedMessageOptionalFields(data) &&
-             data.createdAt is timestamp &&
-             data.createdAt <= request.time;
-    }
-
-    function isValidEncryptedMediaChunk(data) {
-      return data.chunkIndex is int &&
-             data.chunkIndex >= 0 &&
-             data.chunkIndex <= 119 &&
-             data.senderUid is string &&
-             data.senderUid == request.auth.uid &&
-             data.participants is list &&
-             data.participants.size() == 2 &&
-             data.senderUid in data.participants &&
-             data.ciphertext is string &&
-             data.ciphertext.size() >= 16 &&
-             data.ciphertext.size() <= 750000 &&
-             data.createdAt is timestamp &&
-             data.createdAt <= request.time;
-    }
-
-    function isValidFriendStatus(data) {
-      return data.authorUid is string &&
-             isValidId(data.authorUid) &&
-             data.authorName is string &&
-             data.authorName.size() >= 1 &&
-             data.authorName.size() <= 60 &&
-             data.authorHandle is string &&
-             isValidAnyHandle(data.authorHandle) &&
-             data.viewerUids is list &&
-             data.viewerUids.size() >= 1 &&
-             data.viewerUids.size() <= 100 &&
-             data.authorUid in data.viewerUids &&
-             data.text is string &&
-             data.text.size() <= 5000 &&
-             (
-               (!('mediaType' in data) || data.mediaType == 'TEXT')
-                 ? data.text.size() >= 1
-                 : (data.mediaType is string && data.mediaType in ['IMAGE', 'VIDEO', 'AUDIO'])
-             ) &&
-             (!('mediaMimeType' in data) || data.mediaMimeType == null || (data.mediaMimeType is string && data.mediaMimeType.size() <= 120)) &&
-             (!('mediaBase64' in data) || data.mediaBase64 == null || (data.mediaBase64 is string && data.mediaBase64.size() <= 750000)) &&
-             (!('thumbnailBase64' in data) || data.thumbnailBase64 == null || (data.thumbnailBase64 is string && data.thumbnailBase64.size() <= 150000)) &&
-             (!('mediaDurationSec' in data) || data.mediaDurationSec == null || (data.mediaDurationSec is int && data.mediaDurationSec >= 0)) &&
-             (!('mediaSizeBytes' in data) || data.mediaSizeBytes == null || (data.mediaSizeBytes is int && data.mediaSizeBytes >= 0 && data.mediaSizeBytes <= 157286400)) &&
-             (!('mediaChunkCount' in data) || data.mediaChunkCount == null || (data.mediaChunkCount is int && data.mediaChunkCount >= 0 && data.mediaChunkCount <= 320)) &&
-             data.bgColorKey is string &&
-             data.bgColorKey in ['TEAL', 'NAVY', 'EMERALD', 'CORAL', 'INDIGO', 'AMBER'] &&
-             data.moodEmoji is string &&
-             data.moodEmoji.size() <= 64 &&
-             data.expiresAtMillis is int &&
-             data.expiresAtMillis > 0 &&
-             data.createdAt is timestamp &&
-             data.createdAt <= request.time;
-    }
-
-    function isValidStatusMediaChunk(data) {
-      return data.chunkIndex is int &&
-             data.chunkIndex >= 0 &&
-             data.chunkIndex <= 319 &&
-             data.authorUid is string &&
-             data.authorUid == request.auth.uid &&
-             data.viewerUids is list &&
-             data.viewerUids.size() >= 1 &&
-             data.viewerUids.size() <= 100 &&
-             data.authorUid in data.viewerUids &&
-             data.dataBase64 is string &&
-             data.dataBase64.size() >= 1 &&
-             data.dataBase64.size() <= 750000 &&
-             data.createdAt is timestamp &&
-             data.createdAt <= request.time;
-    }
-
-    function isValidStatusInteraction(data, statusId, viewerUid) {
-      return data.statusId is string &&
-             data.statusId == statusId &&
-             data.authorUid is string &&
-             isValidId(data.authorUid) &&
-             data.viewerUid is string &&
-             data.viewerUid == viewerUid &&
-             data.viewerUid == request.auth.uid &&
-             data.viewerUid != data.authorUid &&
-             data.viewerName is string &&
-             data.viewerName.size() >= 1 &&
-             data.viewerName.size() <= 60 &&
-             data.viewerHandle is string &&
-             (data.viewerHandle == '' || isValidAnyHandle(data.viewerHandle)) &&
-             data.liked is bool &&
-             data.viewedAtMillis is int &&
-             data.viewedAtMillis > 0 &&
-             data.likedAtMillis is int &&
-             data.likedAtMillis >= 0 &&
-             data.updatedAt is timestamp &&
-             data.updatedAt <= request.time;
-    }
-
-    function isValidCallSession(data) {
-      return data.callerUid is string &&
-             isValidId(data.callerUid) &&
-             data.callerName is string &&
-             data.callerName.size() >= 1 &&
-             data.callerName.size() <= 60 &&
-             data.callerHandle is string &&
-             isValidAnyHandle(data.callerHandle) &&
-             data.calleeUid is string &&
-             isValidId(data.calleeUid) &&
-             data.calleeUid != data.callerUid &&
-             data.calleeName is string &&
-             data.calleeName.size() >= 1 &&
-             data.calleeName.size() <= 60 &&
-             data.calleeHandle is string &&
-             (data.calleeHandle == '' || isValidAnyHandle(data.calleeHandle)) &&
-             data.participants is list &&
-             data.participants.size() == 2 &&
-             data.callerUid in data.participants &&
-             data.calleeUid in data.participants &&
-             data.callType is string &&
-             data.callType in ['AUDIO', 'VIDEO'] &&
-             data.status is string &&
-             data.status in ['RINGING', 'ACTIVE', 'ENDED', 'DECLINED'] &&
-             (!('answered' in data) || data.answered is bool) &&
-             (!('answeredAtMillis' in data) || (data.answeredAtMillis is int && data.answeredAtMillis >= 0)) &&
-             (!('endedAtMillis' in data) || (data.endedAtMillis is int && data.endedAtMillis >= 0)) &&
-             (!('talkDurationSec' in data) || (data.talkDurationSec is int && data.talkDurationSec >= 0)) &&
-             data.createdAt is timestamp &&
-             data.createdAt <= request.time &&
-             data.updatedAt is timestamp &&
-             data.updatedAt <= request.time;
-    }
-
-    function isValidCallSignal(data, callId) {
-      return data.callId is string &&
-             data.callId == callId &&
-             data.senderUid is string &&
-             data.senderUid == request.auth.uid &&
-             data.recipientUid is string &&
-             isValidId(data.recipientUid) &&
-             data.recipientUid != data.senderUid &&
-             data.participants is list &&
-             data.participants.size() == 2 &&
-             data.senderUid in data.participants &&
-             data.recipientUid in data.participants &&
-             data.signalType is string &&
-             data.signalType in ['OFFER', 'ANSWER', 'ICE'] &&
-             (!('sdp' in data) || data.sdp == null || (data.sdp is string && data.sdp.size() <= 40000)) &&
-             (!('iceCandidate' in data) || data.iceCandidate == null || (data.iceCandidate is string && data.iceCandidate.size() <= 4000)) &&
-             (!('iceSdpMid' in data) || data.iceSdpMid == null || (data.iceSdpMid is string && data.iceSdpMid.size() <= 64)) &&
-             (!('iceSdpMLineIndex' in data) || data.iceSdpMLineIndex == null || (data.iceSdpMLineIndex is int && data.iceSdpMLineIndex >= -1 && data.iceSdpMLineIndex <= 16)) &&
-             data.createdAt is timestamp &&
-             data.createdAt <= request.time;
-    }
-
-    function isValidCallVideoFrame(data, callId, frameOwnerUid) {
-      return data.callId is string &&
-             data.callId == callId &&
-             data.senderUid is string &&
-             data.senderUid == frameOwnerUid &&
-             data.senderUid == request.auth.uid &&
-             data.participants is list &&
-             data.participants.size() == 2 &&
-             data.senderUid in data.participants &&
-             data.frameBase64 is string &&
-             data.frameBase64.size() <= 90000 &&
-             data.resolution is string &&
-             data.resolution in ['LOW', 'MEDIUM', 'HIGH', 'AUTO'] &&
-             data.cameraEnabled is bool &&
-             data.seq is int &&
-             data.seq >= 0 &&
-             data.updatedAt is timestamp &&
-             data.updatedAt <= request.time;
-    }
-
-    function isValidChatKeyBackup(data) {
-      return data.publicKeyB64 is string &&
-             data.publicKeyB64.size() >= 16 &&
-             data.publicKeyB64.size() <= 1024 &&
-             data.encryptedPrivateKeyB64 is string &&
-             data.encryptedPrivateKeyB64.size() >= 16 &&
-             data.encryptedPrivateKeyB64.size() <= 2048 &&
-             data.saltB64 is string &&
-             data.saltB64.size() >= 8 &&
-             data.saltB64.size() <= 128 &&
-             data.createdAt is timestamp &&
-             data.createdAt <= request.time &&
-             data.updatedAt is timestamp &&
-             data.updatedAt <= request.time;
-    }
-
-    function isValidOptionalAutoDownloadTypeList(data, field) {
-      return !(field in data) ||
-             data[field] == null ||
-             (data[field] is list && data[field].size() <= 4 && data[field].hasOnly(['IMAGE', 'VIDEO', 'AUDIO', 'DOCUMENT']));
-    }
-
-    function isValidCallMediaSettings(data) {
-      return data.videoResolution in ['LOW', 'MEDIUM', 'HIGH', 'AUTO'] &&
-             data.noiseCancellationDefault is bool &&
-             data.startAudioOnSpeaker is bool &&
-             data.allowIncomingCalls is bool &&
-             data.vibrateOnIncomingCall is bool &&
-             data.silenceUnknownCallers is bool &&
-             data.mediaShareQuality in ['DATA_SAVER', 'STANDARD', 'HIGH'] &&
-             data.autoCompressVideos is bool &&
-             data.preserveOriginalFilenames is bool &&
-             data.callLowDataMode is bool &&
-             data.autoDownloadWifi in ['ALL', 'PHOTOS_ONLY', 'NEVER'] &&
-             data.autoDownloadMobile in ['ALL', 'PHOTOS_ONLY', 'NEVER'] &&
-             isValidOptionalAutoDownloadTypeList(data, 'wifiAutoDownloadTypes') &&
-             isValidOptionalAutoDownloadTypeList(data, 'mobileAutoDownloadTypes') &&
-             data.updatedAt is timestamp &&
-             data.updatedAt <= request.time;
-    }
-
-    function isValidAccountPreferences(data) {
-      return data.profileVisibility in ['EVERYONE', 'MUTUAL_FRIENDS', 'SELECTED_FRIENDS'] &&
-             isValidOptionalSelectedViewers(data) &&
-             data.readReceiptsEnabled is bool &&
-             data.vaultAutoLockTimeout in ['THIRTY_SEC', 'ONE_MIN', 'TWO_MIN', 'FIVE_MIN'] &&
-             data.updatedAt is timestamp &&
-             data.updatedAt <= request.time;
-    }
-
-    function isValidFcmToken(data) {
-      return data.token is string &&
-             data.token.size() >= 1 &&
-             data.token.size() <= 512 &&
-             data.platform is string &&
-             data.platform == 'ANDROID' &&
-             data.appVersionCode is int &&
-             data.appVersionCode >= 1 &&
-             data.updatedAt is timestamp &&
-             data.updatedAt <= request.time;
-    }
-
-    // --- PII-FREE EXACT-ID USER DIRECTORY (ATOMIC TRANSACTIONAL ALLOCATION; EXACT GET ONLY, NO LIST / SCRAPING) ---
-    match /user_directory/{handle} {
-      allow get: if isSignedIn() &&
-                    isValidAnyHandle(handle) &&
-                    (resource == null || canReadDirectoryProfile(existing()));
+    // --- ATOMIC 8-DIGIT PUBLIC USER ID INDEX ---
+    match /publicUserIds/{publicId} {
+      allow get: if request.auth != null && publicId.matches('^[0-9]{8}$');
       allow list: if false;
 
-      // Atomic 1-to-1 reservation paired with users/{uid} in the same Firestore transaction:
-      // - Strictly 8-digit numeric IDs ("00000000"-"99999999", leading zeros preserved).
-      // - Prevents duplicate IDs per UID, ID hijacking (create fails if doc exists), and alias collisions.
-      // - Also allows in-place directory repair for an existing valid 8-digit account without changing its ID,
-      //   or controlled one-time legacy handle (ID-XXXXXX / ID-XXXXXXXX) migration.
-      allow create: if isSignedIn() &&
-                       isValidNewHandle(handle) &&
-                       incoming().keys().hasAll(['uid', 'handle', 'displayName', 'createdAt', 'updatedAt']) &&
-                       incoming().keys().hasOnly([
-                         'uid', 'handle', 'displayName', 'chatPublicKey',
-                         'profileVisibility', 'selectedProfileViewerUids', 'createdAt', 'updatedAt'
-                       ]) &&
-                       isValidDirectoryEntry(incoming(), handle) &&
-                       !exists(/databases/$(database)/documents/account_id_aliases/$(handle)) &&
-                       existsAfter(/databases/$(database)/documents/users/$(request.auth.uid)) &&
-                       getAfter(/databases/$(database)/documents/users/$(request.auth.uid)).data.handle == handle &&
-                       (
-                         !exists(/databases/$(database)/documents/users/$(request.auth.uid)) ||
-                         get(/databases/$(database)/documents/users/$(request.auth.uid)).data.handle == handle ||
-                         isValidLegacyHandle(get(/databases/$(database)/documents/users/$(request.auth.uid)).data.handle)
-                       );
+      allow create: if request.auth != null &&
+        publicId.matches('^[0-9]{8}$') &&
+        request.resource.data.keys().hasOnly([
+          'uid', 'publicId', 'username', 'displayName', 'photoUrl', 'chatPublicKey', 'createdAt', 'updatedAt'
+        ]) &&
+        request.resource.data.uid == request.auth.uid &&
+        request.resource.data.publicId == publicId &&
+        request.resource.data.displayName is string &&
+        request.resource.data.displayName.size() >= 1 && request.resource.data.displayName.size() <= 60 &&
+        request.resource.data.createdAt <= request.time &&
+        request.resource.data.updatedAt <= request.time &&
+        getAfter(/databases/$(database)/documents/users/$(request.auth.uid)).data.publicId == publicId;
 
-      // Owner-only mutable field sync (displayName, chatPublicKey, profileVisibility, selectedProfileViewerUids, legacy avatarBase64 strip); identity fields immutable.
-      allow update: if isSignedIn() &&
-                       isValidAnyHandle(handle) &&
-                       existing().uid == request.auth.uid &&
-                       incoming().keys().hasAll(['uid', 'handle', 'displayName', 'createdAt', 'updatedAt']) &&
-                       incoming().keys().hasOnly([
-                         'uid', 'handle', 'displayName', 'chatPublicKey',
-                         'profileVisibility', 'selectedProfileViewerUids', 'createdAt', 'updatedAt'
-                       ]) &&
-                       isValidDirectoryEntry(incoming(), handle) &&
-                       incoming().uid == existing().uid &&
-                       incoming().handle == existing().handle &&
-                       incoming().createdAt == existing().createdAt &&
-                       incoming().diff(existing()).affectedKeys().hasOnly([
-                         'displayName', 'chatPublicKey', 'profileVisibility',
-                         'selectedProfileViewerUids', 'avatarBase64', 'updatedAt'
-                       ]);
+      allow update: if request.auth != null &&
+        resource.data.uid == request.auth.uid &&
+        request.resource.data.keys().hasOnly([
+          'uid', 'publicId', 'username', 'displayName', 'photoUrl', 'chatPublicKey', 'createdAt', 'updatedAt'
+        ]) &&
+        request.resource.data.uid == resource.data.uid &&
+        request.resource.data.publicId == resource.data.publicId &&
+        request.resource.data.get('createdAt', null) == resource.data.get('createdAt', null) &&
+        request.resource.data.updatedAt <= request.time &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'username', 'displayName', 'photoUrl', 'chatPublicKey', 'updatedAt'
+        ]);
 
-      // Permitted ONLY when atomically deleting users/{uid} (account deletion) or cleaning up a migrated legacy handle.
-      allow delete: if isSignedIn() &&
-                       isValidAnyHandle(handle) &&
-                       existing().uid == request.auth.uid &&
-                       (
-                         !existsAfter(/databases/$(database)/documents/users/$(request.auth.uid)) ||
-                         (
-                           isValidLegacyHandle(handle) &&
-                           existsAfter(/databases/$(database)/documents/users/$(request.auth.uid)) &&
-                           isValidNewHandle(getAfter(/databases/$(database)/documents/users/$(request.auth.uid)).data.handle)
-                         )
-                       );
+      allow delete: if request.auth != null && resource.data.uid == request.auth.uid;
     }
 
-    // --- GENERIC TEMPORARY ACCOUNT ID COMPATIBILITY ALIASES (EXACT GET ONLY; ATOMIC MIGRATION CREATE / DELETION CLEANUP) ---
-    match /account_id_aliases/{aliasId} {
-      allow get: if isSignedIn() && isValidAnyHandle(aliasId);
-      allow list: if false;
-
-      // Created ONLY atomically during a one-time legacy handle migration transaction by the account owner.
-      allow create: if isSignedIn() &&
-                       isValidLegacyHandle(aliasId) &&
-                       incoming().keys().hasAll(['aliasId', 'uid', 'currentHandle', 'expiresAtMillis', 'createdAt']) &&
-                       incoming().keys().hasOnly(['aliasId', 'uid', 'currentHandle', 'expiresAtMillis', 'createdAt']) &&
-                       isValidAliasEntry(incoming(), aliasId) &&
-                       exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
-                       get(/databases/$(database)/documents/users/$(request.auth.uid)).data.handle == aliasId &&
-                       existsAfter(/databases/$(database)/documents/users/$(request.auth.uid)) &&
-                       getAfter(/databases/$(database)/documents/users/$(request.auth.uid)).data.handle == incoming().currentHandle &&
-                       existsAfter(/databases/$(database)/documents/user_directory/$(incoming().currentHandle)) &&
-                       getAfter(/databases/$(database)/documents/user_directory/$(incoming().currentHandle)).data.uid == request.auth.uid;
-
-      allow update: if false;
-
-      allow delete: if isSignedIn() &&
-                       isValidAnyHandle(aliasId) &&
-                       existing().uid == request.auth.uid &&
-                       !existsAfter(/databases/$(database)/documents/users/$(request.auth.uid));
-    }
-
-    // --- REAL-TIME USER PRESENCE (SCOPED TO VIEWER UIDS; NO AVATARS ON SERVER) ---
+    // --- REAL-TIME USER PRESENCE (NO AVATARS ON SERVER) ---
     match /user_presence/{userId} {
-      allow get: if isSignedIn() &&
-                    isValidId(userId) &&
-                    (userId == request.auth.uid || request.auth.uid in existing().viewerUids);
+      allow read: if request.auth != null && (userId == request.auth.uid || request.auth.uid in resource.data.viewerUids);
+      allow delete: if request.auth != null && request.auth.uid == userId;
 
-      allow list: if isSignedIn() &&
-                     request.auth.uid in resource.data.viewerUids;
-
-      allow create: if isOwner(userId) &&
-                       isValidId(userId) &&
-                       incoming().keys().hasAll(['uid', 'online', 'showOnlineStatus', 'lastSeenMillis', 'viewerUids', 'updatedAt']) &&
-                       incoming().keys().hasOnly(['uid', 'online', 'showOnlineStatus', 'lastSeenMillis', 'displayName', 'handle', 'chatPublicKey', 'profileVisibility', 'viewerUids', 'updatedAt']) &&
-                       isValidUserPresence(incoming(), userId);
-
-      allow update: if isOwner(userId) &&
-                       isValidId(userId) &&
-                       incoming().keys().hasAll(['uid', 'online', 'showOnlineStatus', 'lastSeenMillis', 'viewerUids', 'updatedAt']) &&
-                       incoming().keys().hasOnly(['uid', 'online', 'showOnlineStatus', 'lastSeenMillis', 'displayName', 'handle', 'chatPublicKey', 'profileVisibility', 'viewerUids', 'updatedAt']) &&
-                       isValidUserPresence(incoming(), userId);
-
-      allow delete: if isOwner(userId) && isValidId(userId);
+      allow create, update: if request.auth != null && request.auth.uid == userId &&
+        request.resource.data.keys().hasOnly([
+          'uid', 'online', 'showOnlineStatus', 'lastSeenMillis',
+          'displayName', 'handle', 'chatPublicKey', 'profileVisibility',
+          'viewerUids', 'updatedAt'
+        ]) &&
+        request.resource.data.uid == userId &&
+        request.resource.data.online is bool &&
+        request.resource.data.showOnlineStatus is bool &&
+        request.resource.data.lastSeenMillis >= 0 &&
+        (request.resource.data.get('handle', '') in ['', null] || request.resource.data.handle.matches('^[0-9]{8}$')) &&
+        request.resource.data.viewerUids is list && userId in request.resource.data.viewerUids &&
+        request.resource.data.viewerUids.size() <= 100 &&
+        request.resource.data.updatedAt <= request.time;
     }
 
     // --- FRIEND REQUESTS ({fromUid}_{toUid}) ---
     match /friend_requests/{requestId} {
-      allow get: if isSignedIn() &&
-                    isValidId(requestId) &&
-                    (
-                      (resource == null && (requestId.matches('^' + request.auth.uid + '_.*$') || requestId.matches('^.*_' + request.auth.uid + '$'))) ||
-                      (resource != null && (existing().fromUid == request.auth.uid || existing().toUid == request.auth.uid))
-                    );
+      allow get: if request.auth != null && (
+        (resource == null && (requestId.matches('^' + request.auth.uid + '_.*$') || requestId.matches('^.*_' + request.auth.uid + '$'))) ||
+        (resource != null && (resource.data.fromUid == request.auth.uid || resource.data.toUid == request.auth.uid))
+      );
+      allow list, delete: if request.auth != null && (resource.data.fromUid == request.auth.uid || resource.data.toUid == request.auth.uid);
 
-      allow list: if isSignedIn() &&
-                     (resource.data.fromUid == request.auth.uid || resource.data.toUid == request.auth.uid);
+      allow create: if request.auth != null &&
+        request.resource.data.keys().hasOnly([
+          'fromUid', 'fromHandle', 'fromName', 'toUid', 'toHandle', 'toName',
+          'status', 'createdAt', 'updatedAt'
+        ]) &&
+        request.resource.data.fromUid == request.auth.uid &&
+        request.resource.data.toUid != request.auth.uid &&
+        requestId == request.auth.uid + '_' + request.resource.data.toUid &&
+        request.resource.data.fromHandle.matches('^[0-9]{8}$') &&
+        request.resource.data.toHandle.matches('^[0-9]{8}$') &&
+        request.resource.data.fromName.size() >= 1 && request.resource.data.toName.size() >= 1 &&
+        request.resource.data.status == 'PENDING' &&
+        request.resource.data.createdAt <= request.time &&
+        request.resource.data.updatedAt <= request.time &&
+        get(/databases/$(database)/documents/publicUserIds/$(request.resource.data.toHandle)).data.uid == request.resource.data.toUid &&
+        !exists(/databases/$(database)/documents/users/$(request.auth.uid)/blocked_users/$(request.resource.data.toUid)) &&
+        !exists(/databases/$(database)/documents/users/$(request.resource.data.toUid)/blocked_users/$(request.auth.uid));
 
-      allow create: if isSignedIn() &&
-                       isValidId(requestId) &&
-                       incoming().keys().hasAll([
-                         'fromUid', 'fromHandle', 'fromName',
-                         'toUid', 'toHandle', 'toName',
-                         'status', 'createdAt', 'updatedAt'
-                       ]) &&
-                       incoming().keys().hasOnly([
-                         'fromUid', 'fromHandle', 'fromName',
-                         'toUid', 'toHandle', 'toName',
-                         'status', 'createdAt', 'updatedAt'
-                       ]) &&
-                       isValidFriendRequest(incoming()) &&
-                       incoming().fromUid == request.auth.uid &&
-                       incoming().status == 'PENDING' &&
-                       requestId == incoming().fromUid + '_' + incoming().toUid &&
-                       exists(/databases/$(database)/documents/user_directory/$(incoming().toHandle)) &&
-                       get(/databases/$(database)/documents/user_directory/$(incoming().toHandle)).data.uid == incoming().toUid &&
-                       !exists(/databases/$(database)/documents/users/$(request.auth.uid)/blocked_users/$(incoming().toUid)) &&
-                       !exists(/databases/$(database)/documents/users/$(incoming().toUid)/blocked_users/$(request.auth.uid));
-
-      allow update: if isSignedIn() &&
-                       isValidId(requestId) &&
-                       isValidFriendRequest(incoming()) &&
-                       incoming().fromUid == existing().fromUid &&
-                       incoming().toUid == existing().toUid &&
-                       (
-                         (
-                           existing().toUid == request.auth.uid &&
-                           existing().status == 'PENDING' &&
-                           incoming().status in ['ACCEPTED', 'REJECTED'] &&
-                           incoming().createdAt == existing().createdAt &&
-                           incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
-                         ) ||
-                         (
-                           existing().fromUid == request.auth.uid &&
-                           existing().status != 'PENDING' &&
-                           incoming().keys().hasAll([
-                             'fromUid', 'fromHandle', 'fromName',
-                             'toUid', 'toHandle', 'toName',
-                             'status', 'createdAt', 'updatedAt'
-                           ]) &&
-                           incoming().keys().hasOnly([
-                             'fromUid', 'fromHandle', 'fromName',
-                             'toUid', 'toHandle', 'toName',
-                             'status', 'createdAt', 'updatedAt'
-                           ]) &&
-                           incoming().createdAt == existing().createdAt &&
-                           incoming().status == 'PENDING' &&
-                           incoming().diff(existing()).affectedKeys().hasOnly([
-                             'fromHandle', 'fromName', 'toHandle', 'toName', 'status', 'updatedAt'
-                           ]) &&
-                           exists(/databases/$(database)/documents/user_directory/$(incoming().toHandle)) &&
-                           get(/databases/$(database)/documents/user_directory/$(incoming().toHandle)).data.uid == existing().toUid &&
-                           !exists(/databases/$(database)/documents/users/$(request.auth.uid)/blocked_users/$(existing().toUid)) &&
-                           !exists(/databases/$(database)/documents/users/$(existing().toUid)/blocked_users/$(request.auth.uid))
-                         )
-                       );
-
-      allow delete: if isSignedIn() &&
-                       isValidId(requestId) &&
-                       (existing().fromUid == request.auth.uid || existing().toUid == request.auth.uid);
+      allow update: if request.auth != null &&
+        request.resource.data.fromUid == resource.data.fromUid &&
+        request.resource.data.toUid == resource.data.toUid &&
+        request.resource.data.createdAt == resource.data.createdAt &&
+        request.resource.data.updatedAt <= request.time && (
+          (
+            resource.data.toUid == request.auth.uid &&
+            resource.data.status == 'PENDING' &&
+            request.resource.data.status in ['ACCEPTED', 'REJECTED'] &&
+            request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'updatedAt'])
+          ) || (
+            resource.data.fromUid == request.auth.uid &&
+            resource.data.status != 'PENDING' &&
+            request.resource.data.status == 'PENDING' &&
+            request.resource.data.fromHandle.matches('^[0-9]{8}$') &&
+            request.resource.data.toHandle.matches('^[0-9]{8}$') &&
+            request.resource.data.diff(resource.data).affectedKeys().hasOnly(['fromHandle', 'fromName', 'toHandle', 'toName', 'status', 'updatedAt']) &&
+            get(/databases/$(database)/documents/publicUserIds/$(request.resource.data.toHandle)).data.uid == resource.data.toUid &&
+            !exists(/databases/$(database)/documents/users/$(request.auth.uid)/blocked_users/$(resource.data.toUid)) &&
+            !exists(/databases/$(database)/documents/users/$(resource.data.toUid)/blocked_users/$(request.auth.uid))
+          )
+        );
     }
 
-    // --- SHARED TASKS FEATURE REMOVED (NO NEW CREATES/UPDATES; LEGACY READ/DELETE ONLY) ---
+    // --- LEGACY SHARED ITEMS (READ/DELETE ONLY) ---
     match /shared_items/{shareId} {
-      allow get: if isSignedIn() &&
-                    isValidId(shareId) &&
-                    (existing().senderUid == request.auth.uid || existing().recipientUid == request.auth.uid);
-
-      allow list: if isSignedIn() &&
-                     (resource.data.senderUid == request.auth.uid || resource.data.recipientUid == request.auth.uid);
-
+      allow read, delete: if request.auth != null && (resource.data.senderUid == request.auth.uid || resource.data.recipientUid == request.auth.uid);
       allow create, update: if false;
-
-      allow delete: if isSignedIn() &&
-                       isValidId(shareId) &&
-                       (existing().senderUid == request.auth.uid || existing().recipientUid == request.auth.uid);
     }
 
     // --- END-TO-END ENCRYPTED CHAT THREADS, MESSAGES & MEDIA CHUNKS ---
     match /friend_chats/{chatId} {
-      allow get: if isSignedIn() &&
-                    isValidId(chatId) &&
-                    request.auth.uid in existing().participants;
-
-      allow list: if isSignedIn() &&
-                     request.auth.uid in resource.data.participants;
-
-      allow create, update: if isSignedIn() &&
-                               isValidId(chatId) &&
-                               incoming().keys().hasAll([
-                                 'chatId', 'participants', 'lastMessageSenderUid',
-                                 'lastMessageSenderName', 'lastMessageAtMillis',
-                                 'lastMessageType', 'updatedAt'
-                               ]) &&
-                               incoming().keys().hasOnly([
-                                 'chatId', 'participants', 'lastMessageSenderUid',
-                                 'lastMessageSenderName', 'lastMessageAtMillis',
-                                 'lastMessageType', 'uid0DeliveredAtMillis',
-                                 'uid1DeliveredAtMillis', 'uid0ReadAtMillis',
-                                 'uid1ReadAtMillis', 'updatedAt'
-                               ]) &&
-                               isValidChatThreadSummary(incoming(), chatId) &&
-                               request.auth.uid in incoming().participants &&
-                               !exists(/databases/$(database)/documents/users/$(incoming().participants[0])/blocked_users/$(incoming().participants[1])) &&
-                               !exists(/databases/$(database)/documents/users/$(incoming().participants[1])/blocked_users/$(incoming().participants[0]));
-
+      allow read: if request.auth != null && request.auth.uid in resource.data.participants;
       allow delete: if false;
 
+      allow create, update: if request.auth != null &&
+        request.resource.data.keys().hasOnly([
+          'chatId', 'participants', 'lastMessageSenderUid', 'lastMessageSenderName',
+          'lastMessageAtMillis', 'lastMessageType', 'uid0DeliveredAtMillis',
+          'uid1DeliveredAtMillis', 'uid0ReadAtMillis', 'uid1ReadAtMillis', 'updatedAt'
+        ]) &&
+        request.resource.data.chatId == chatId &&
+        request.resource.data.participants is list && request.resource.data.participants.size() == 2 &&
+        request.auth.uid in request.resource.data.participants &&
+        request.resource.data.lastMessageSenderUid in request.resource.data.participants &&
+        request.resource.data.lastMessageType in ['TEXT', 'IMAGE', 'VIDEO', 'AUDIO', 'DOCUMENT', 'DELETED'] &&
+        request.resource.data.updatedAt <= request.time &&
+        !exists(/databases/$(database)/documents/users/$(request.resource.data.participants[0])/blocked_users/$(request.resource.data.participants[1])) &&
+        !exists(/databases/$(database)/documents/users/$(request.resource.data.participants[1])/blocked_users/$(request.resource.data.participants[0]));
+
       match /messages/{messageId} {
-        allow get: if isSignedIn() &&
-                      isValidId(chatId) &&
-                      isValidId(messageId) &&
-                      (chatId.matches('^' + request.auth.uid + '_.*$') || chatId.matches('^.*_' + request.auth.uid + '$')) &&
-                      request.auth.uid in existing().participants;
+        allow read, delete: if request.auth != null && request.auth.uid in resource.data.participants;
 
-        allow list: if isSignedIn() &&
-                       isValidId(chatId) &&
-                       (chatId.matches('^' + request.auth.uid + '_.*$') || chatId.matches('^.*_' + request.auth.uid + '$')) &&
-                       request.auth.uid in resource.data.participants;
+        allow create: if request.auth != null &&
+          request.resource.data.keys().hasOnly([
+            'chatId', 'senderUid', 'senderName', 'recipientUid', 'participants',
+            'ciphertext', 'encryptionMode', 'messageType', 'attachmentName',
+            'attachmentMimeType', 'attachmentSizeBytes', 'attachmentDurationSec',
+            'attachmentChunkCount', 'inlineMediaCiphertext', 'deletedForEveryone',
+            'deletedByUid', 'deletedByName', 'deletedForUids', 'createdAt', 'updatedAt'
+          ]) &&
+          request.resource.data.chatId == chatId &&
+          request.resource.data.senderUid == request.auth.uid &&
+          request.resource.data.recipientUid != request.auth.uid &&
+          request.resource.data.participants is list && request.resource.data.participants.size() == 2 &&
+          request.auth.uid in request.resource.data.participants &&
+          request.resource.data.recipientUid in request.resource.data.participants &&
+          request.resource.data.ciphertext.size() >= 16 && request.resource.data.ciphertext.size() <= 750000 &&
+          request.resource.data.encryptionMode in ['ECDH_AES256_GCM', 'PASSPHRASE_AES256_GCM'] &&
+          (request.resource.data.get('attachmentSizeBytes', null) == null || (request.resource.data.attachmentSizeBytes >= 0 && request.resource.data.attachmentSizeBytes <= 52428800)) &&
+          (request.resource.data.get('attachmentChunkCount', null) == null || (request.resource.data.attachmentChunkCount >= 0 && request.resource.data.attachmentChunkCount <= 120)) &&
+          request.resource.data.createdAt <= request.time &&
+          !exists(/databases/$(database)/documents/users/$(request.auth.uid)/blocked_users/$(request.resource.data.recipientUid)) &&
+          !exists(/databases/$(database)/documents/users/$(request.resource.data.recipientUid)/blocked_users/$(request.auth.uid));
 
-        allow create: if isSignedIn() &&
-                         isValidId(chatId) &&
-                         isValidId(messageId) &&
-                         incoming().keys().hasAll([
-                           'chatId', 'senderUid', 'senderName', 'recipientUid',
-                           'participants', 'ciphertext', 'encryptionMode', 'createdAt'
-                         ]) &&
-                         incoming().keys().hasOnly([
-                           'chatId', 'senderUid', 'senderName', 'recipientUid',
-                           'participants', 'ciphertext', 'encryptionMode',
-                           'messageType', 'attachmentName', 'attachmentMimeType',
-                           'attachmentSizeBytes', 'attachmentDurationSec',
-                           'attachmentChunkCount', 'inlineMediaCiphertext',
-                           'deletedForEveryone', 'deletedByUid', 'deletedByName',
-                           'deletedForUids', 'createdAt', 'updatedAt'
-                         ]) &&
-                         isValidEncryptedMessageCreate(incoming(), chatId) &&
-                         !exists(/databases/$(database)/documents/users/$(request.auth.uid)/blocked_users/$(incoming().recipientUid)) &&
-                         !exists(/databases/$(database)/documents/users/$(incoming().recipientUid)/blocked_users/$(request.auth.uid));
-
-        // Supports:
-        // 1) Delete for Everyone (sender replaces body with deleted tombstone visible to both users)
-        // 2) Delete for Me (either participant appends their own UID to deletedForUids)
-        allow update: if isSignedIn() &&
-                         isValidId(chatId) &&
-                         isValidId(messageId) &&
-                         request.auth.uid in existing().participants &&
-                         incoming().chatId == existing().chatId &&
-                         incoming().senderUid == existing().senderUid &&
-                         incoming().senderName == existing().senderName &&
-                         incoming().recipientUid == existing().recipientUid &&
-                         incoming().participants == existing().participants &&
-                         incoming().createdAt == existing().createdAt &&
-                         isValidEncryptedMessageOptionalFields(incoming()) &&
-                         incoming().updatedAt is timestamp &&
-                         incoming().updatedAt <= request.time &&
-                         (
-                           (
-                             existing().senderUid == request.auth.uid &&
-                             incoming().deletedForEveryone == true &&
-                             incoming().deletedByUid == request.auth.uid &&
-                             incoming().deletedByName is string &&
-                             incoming().deletedByName.size() >= 1 &&
-                             incoming().deletedByName.size() <= 60 &&
-                             incoming().ciphertext == 'DELETED_FOR_EVERYONE' &&
-                             incoming().diff(existing()).affectedKeys().hasOnly([
-                               'ciphertext', 'messageType', 'attachmentName',
-                               'attachmentMimeType', 'attachmentSizeBytes',
-                               'attachmentDurationSec', 'attachmentChunkCount',
-                               'inlineMediaCiphertext', 'deletedForEveryone',
-                               'deletedByUid', 'deletedByName', 'updatedAt'
-                             ])
-                           ) ||
-                           (
-                             incoming().diff(existing()).affectedKeys().hasOnly(['deletedForUids', 'updatedAt']) &&
-                             incoming().deletedForUids is list &&
-                             incoming().deletedForUids.size() >= 1 &&
-                             incoming().deletedForUids.size() <= 2 &&
-                             request.auth.uid in incoming().deletedForUids
-                           )
-                         );
-
-        // Either participant can delete delivered text messages, downloaded media, or 5h-expired relays
-        allow delete: if isSignedIn() &&
-                         isValidId(chatId) &&
-                         isValidId(messageId) &&
-                         request.auth.uid in existing().participants;
+        allow update: if request.auth != null &&
+          request.auth.uid in resource.data.participants &&
+          request.resource.data.updatedAt <= request.time && (
+            (
+              resource.data.senderUid == request.auth.uid &&
+              request.resource.data.deletedForEveryone == true &&
+              request.resource.data.deletedByUid == request.auth.uid &&
+              request.resource.data.ciphertext == 'DELETED_FOR_EVERYONE' &&
+              request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+                'ciphertext', 'messageType', 'attachmentName', 'attachmentMimeType',
+                'attachmentSizeBytes', 'attachmentDurationSec', 'attachmentChunkCount',
+                'inlineMediaCiphertext', 'deletedForEveryone', 'deletedByUid', 'deletedByName', 'updatedAt'
+              ])
+            ) || (
+              request.resource.data.diff(resource.data).affectedKeys().hasOnly(['deletedForUids', 'updatedAt']) &&
+              request.resource.data.deletedForUids is list && request.auth.uid in request.resource.data.deletedForUids
+            )
+          );
 
         match /chunks/{chunkId} {
-          allow get: if isSignedIn() &&
-                        isValidId(chatId) &&
-                        isValidId(messageId) &&
-                        isValidId(chunkId) &&
-                        request.auth.uid in existing().participants;
-
-          allow list: if isSignedIn() &&
-                         isValidId(chatId) &&
-                         isValidId(messageId) &&
-                         request.auth.uid in resource.data.participants;
-
-          allow create: if isSignedIn() &&
-                           isValidId(chatId) &&
-                           isValidId(messageId) &&
-                           isValidId(chunkId) &&
-                           incoming().keys().hasAll(['chunkIndex', 'senderUid', 'participants', 'ciphertext', 'createdAt']) &&
-                           incoming().keys().hasOnly(['chunkIndex', 'senderUid', 'participants', 'ciphertext', 'createdAt']) &&
-                           isValidEncryptedMediaChunk(incoming());
-
+          allow read, delete: if request.auth != null && request.auth.uid in resource.data.participants;
           allow update: if false;
 
-          allow delete: if isSignedIn() &&
-                           isValidId(chatId) &&
-                           isValidId(messageId) &&
-                           isValidId(chunkId) &&
-                           request.auth.uid in existing().participants;
+          allow create: if request.auth != null &&
+            request.resource.data.keys().hasOnly(['chunkIndex', 'senderUid', 'participants', 'ciphertext', 'createdAt']) &&
+            request.resource.data.chunkIndex >= 0 && request.resource.data.chunkIndex <= 119 &&
+            request.resource.data.senderUid == request.auth.uid &&
+            request.resource.data.participants is list && request.auth.uid in request.resource.data.participants &&
+            request.resource.data.ciphertext.size() >= 16 && request.resource.data.ciphertext.size() <= 750000 &&
+            request.resource.data.createdAt <= request.time;
         }
       }
     }
 
-    // --- 24-HOUR FRIEND STATUS UPDATES (TEXT, PHOTO, VIDEO, AUDIO) ---
+    // --- 24-HOUR FRIEND STATUS UPDATES ---
     match /friend_statuses/{statusId} {
-      allow get: if isSignedIn() &&
-                    isValidId(statusId) &&
-                    request.auth.uid in existing().viewerUids;
+      allow read: if request.auth != null && request.auth.uid in resource.data.viewerUids;
+      allow delete: if request.auth != null && resource.data.authorUid == request.auth.uid;
 
-      allow list: if isSignedIn() &&
-                     request.auth.uid in resource.data.viewerUids;
+      allow create: if request.auth != null &&
+        request.resource.data.keys().hasOnly([
+          'authorUid', 'authorName', 'authorHandle', 'viewerUids',
+          'text', 'bgColorKey', 'moodEmoji', 'mediaType', 'mediaMimeType',
+          'mediaBase64', 'thumbnailBase64', 'mediaDurationSec', 'mediaSizeBytes',
+          'mediaChunkCount', 'expiresAtMillis', 'createdAt'
+        ]) &&
+        request.resource.data.authorUid == request.auth.uid &&
+        request.resource.data.authorHandle.matches('^[0-9]{8}$') &&
+        request.resource.data.viewerUids is list && request.auth.uid in request.resource.data.viewerUids &&
+        request.resource.data.viewerUids.size() <= 100 &&
+        request.resource.data.text.size() <= 5000 &&
+        request.resource.data.bgColorKey in ['TEAL', 'NAVY', 'EMERALD', 'CORAL', 'INDIGO', 'AMBER'] &&
+        request.resource.data.expiresAtMillis > 0 &&
+        request.resource.data.createdAt <= request.time;
 
-      allow create: if isSignedIn() &&
-                       isValidId(statusId) &&
-                       incoming().keys().hasAll([
-                         'authorUid', 'authorName', 'authorHandle', 'viewerUids',
-                         'text', 'bgColorKey', 'moodEmoji', 'expiresAtMillis', 'createdAt'
-                       ]) &&
-                       incoming().keys().hasOnly([
-                         'authorUid', 'authorName', 'authorHandle', 'viewerUids',
-                         'text', 'bgColorKey', 'moodEmoji', 'mediaType', 'mediaMimeType',
-                         'mediaBase64', 'thumbnailBase64', 'mediaDurationSec', 'mediaSizeBytes',
-                         'mediaChunkCount', 'expiresAtMillis', 'createdAt'
-                       ]) &&
-                       isValidFriendStatus(incoming()) &&
-                       incoming().authorUid == request.auth.uid;
-
-      allow update: if isSignedIn() &&
-                       isValidId(statusId) &&
-                       existing().authorUid == request.auth.uid &&
-                       incoming().diff(existing()).affectedKeys().hasOnly(['viewerUids']) &&
-                       incoming().viewerUids is list &&
-                       incoming().viewerUids.size() >= 1 &&
-                       incoming().viewerUids.size() <= 100 &&
-                       existing().authorUid in incoming().viewerUids;
-
-      allow delete: if isSignedIn() &&
-                       isValidId(statusId) &&
-                       existing().authorUid == request.auth.uid;
+      allow update: if request.auth != null &&
+        resource.data.authorUid == request.auth.uid &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['viewerUids']) &&
+        resource.data.authorUid in request.resource.data.viewerUids;
 
       match /chunks/{chunkId} {
-        allow get: if isSignedIn() &&
-                      isValidId(statusId) &&
-                      isValidId(chunkId) &&
-                      request.auth.uid in existing().viewerUids;
+        allow read: if request.auth != null && request.auth.uid in resource.data.viewerUids;
+        allow delete: if request.auth != null && resource.data.authorUid == request.auth.uid;
 
-        allow list: if isSignedIn() &&
-                       isValidId(statusId) &&
-                       request.auth.uid in resource.data.viewerUids;
+        allow create: if request.auth != null &&
+          request.resource.data.keys().hasOnly(['chunkIndex', 'authorUid', 'viewerUids', 'dataBase64', 'createdAt']) &&
+          request.resource.data.chunkIndex >= 0 && request.resource.data.chunkIndex <= 319 &&
+          request.resource.data.authorUid == request.auth.uid &&
+          request.auth.uid in request.resource.data.viewerUids &&
+          request.resource.data.dataBase64.size() <= 750000 &&
+          request.resource.data.createdAt <= request.time;
 
-        allow create: if isSignedIn() &&
-                         isValidId(statusId) &&
-                         isValidId(chunkId) &&
-                         incoming().keys().hasAll(['chunkIndex', 'authorUid', 'viewerUids', 'dataBase64', 'createdAt']) &&
-                         incoming().keys().hasOnly(['chunkIndex', 'authorUid', 'viewerUids', 'dataBase64', 'createdAt']) &&
-                         isValidStatusMediaChunk(incoming());
-
-        allow update: if isSignedIn() &&
-                         isValidId(statusId) &&
-                         isValidId(chunkId) &&
-                         existing().authorUid == request.auth.uid &&
-                         incoming().diff(existing()).affectedKeys().hasOnly(['viewerUids']) &&
-                         incoming().viewerUids is list &&
-                         incoming().viewerUids.size() >= 1 &&
-                         incoming().viewerUids.size() <= 100 &&
-                         existing().authorUid in incoming().viewerUids;
-
-        allow delete: if isSignedIn() &&
-                         isValidId(statusId) &&
-                         isValidId(chunkId) &&
-                         existing().authorUid == request.auth.uid;
+        allow update: if request.auth != null &&
+          resource.data.authorUid == request.auth.uid &&
+          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['viewerUids']) &&
+          resource.data.authorUid in request.resource.data.viewerUids;
       }
 
       match /interactions/{viewerUid} {
-        allow get: if isSignedIn() &&
-                      isValidId(statusId) &&
-                      isValidId(viewerUid) &&
-                      (
-                        viewerUid == request.auth.uid ||
-                        (resource != null && existing().authorUid == request.auth.uid)
-                      );
+        allow get, delete: if request.auth != null && (viewerUid == request.auth.uid || (resource != null && resource.data.authorUid == request.auth.uid));
+        allow list: if request.auth != null && (resource.data.authorUid == request.auth.uid || resource.data.viewerUid == request.auth.uid);
 
-        allow list: if isSignedIn() &&
-                       isValidId(statusId) &&
-                       (
-                         resource.data.authorUid == request.auth.uid ||
-                         resource.data.viewerUid == request.auth.uid
-                       );
-
-        allow create, update: if isSignedIn() &&
-                                 isValidId(statusId) &&
-                                 isValidId(viewerUid) &&
-                                 viewerUid == request.auth.uid &&
-                                 incoming().keys().hasAll([
-                                   'statusId', 'authorUid', 'viewerUid', 'viewerName',
-                                   'viewerHandle', 'liked', 'viewedAtMillis', 'likedAtMillis', 'updatedAt'
-                                 ]) &&
-                                 incoming().keys().hasOnly([
-                                   'statusId', 'authorUid', 'viewerUid', 'viewerName',
-                                   'viewerHandle', 'liked', 'viewedAtMillis', 'likedAtMillis', 'updatedAt'
-                                 ]) &&
-                                 isValidStatusInteraction(incoming(), statusId, viewerUid) &&
-                                 exists(/databases/$(database)/documents/friend_statuses/$(statusId)) &&
-                                 get(/databases/$(database)/documents/friend_statuses/$(statusId)).data.authorUid == incoming().authorUid &&
-                                 request.auth.uid in get(/databases/$(database)/documents/friend_statuses/$(statusId)).data.viewerUids;
-
-        allow delete: if isSignedIn() &&
-                         isValidId(statusId) &&
-                         isValidId(viewerUid) &&
-                         (
-                           viewerUid == request.auth.uid ||
-                           (resource != null && existing().authorUid == request.auth.uid)
-                         );
+        allow create, update: if request.auth != null && viewerUid == request.auth.uid &&
+          request.resource.data.keys().hasOnly([
+            'statusId', 'authorUid', 'viewerUid', 'viewerName',
+            'viewerHandle', 'liked', 'viewedAtMillis', 'likedAtMillis', 'updatedAt'
+          ]) &&
+          request.resource.data.statusId == statusId &&
+          request.resource.data.viewerUid == viewerUid &&
+          viewerUid != request.resource.data.authorUid &&
+          (request.resource.data.viewerHandle == '' || request.resource.data.viewerHandle.matches('^[0-9]{8}$')) &&
+          request.resource.data.liked is bool &&
+          request.resource.data.updatedAt <= request.time &&
+          get(/databases/$(database)/documents/friend_statuses/$(statusId)).data.authorUid == request.resource.data.authorUid &&
+          request.auth.uid in get(/databases/$(database)/documents/friend_statuses/$(statusId)).data.viewerUids;
       }
     }
 
     // --- AUDIO & VIDEO CALL SIGNALING + WEBRTC SDP/ICE ---
     match /friend_calls/{callId} {
-      allow get: if isSignedIn() &&
-                    isValidId(callId) &&
-                    request.auth.uid in existing().participants;
+      allow read, delete: if request.auth != null && request.auth.uid in resource.data.participants;
 
-      allow list: if isSignedIn() &&
-                     request.auth.uid in resource.data.participants;
+      allow create: if request.auth != null &&
+        request.resource.data.keys().hasOnly([
+          'callerUid', 'callerName', 'callerHandle', 'calleeUid', 'calleeName',
+          'calleeHandle', 'participants', 'callType', 'status', 'createdAt', 'updatedAt'
+        ]) &&
+        request.resource.data.callerUid == request.auth.uid &&
+        request.resource.data.calleeUid != request.auth.uid &&
+        request.resource.data.callerHandle.matches('^[0-9]{8}$') &&
+        (request.resource.data.calleeHandle == '' || request.resource.data.calleeHandle.matches('^[0-9]{8}$')) &&
+        request.resource.data.participants is list && request.resource.data.participants.size() == 2 &&
+        request.auth.uid in request.resource.data.participants &&
+        request.resource.data.calleeUid in request.resource.data.participants &&
+        request.resource.data.callType in ['AUDIO', 'VIDEO'] &&
+        request.resource.data.status == 'RINGING' &&
+        request.resource.data.createdAt <= request.time &&
+        request.resource.data.updatedAt <= request.time &&
+        !exists(/databases/$(database)/documents/users/$(request.auth.uid)/blocked_users/$(request.resource.data.calleeUid)) &&
+        !exists(/databases/$(database)/documents/users/$(request.resource.data.calleeUid)/blocked_users/$(request.auth.uid));
 
-      allow create: if isSignedIn() &&
-                       isValidId(callId) &&
-                       incoming().keys().hasAll([
-                         'callerUid', 'callerName', 'callerHandle',
-                         'calleeUid', 'calleeName', 'calleeHandle',
-                         'participants', 'callType', 'status', 'createdAt', 'updatedAt'
-                       ]) &&
-                       incoming().keys().hasOnly([
-                         'callerUid', 'callerName', 'callerHandle',
-                         'calleeUid', 'calleeName', 'calleeHandle',
-                         'participants', 'callType', 'status', 'createdAt', 'updatedAt'
-                       ]) &&
-                       isValidCallSession(incoming()) &&
-                       incoming().callerUid == request.auth.uid &&
-                       incoming().status == 'RINGING' &&
-                       !exists(/databases/$(database)/documents/users/$(request.auth.uid)/blocked_users/$(incoming().calleeUid)) &&
-                       !exists(/databases/$(database)/documents/users/$(incoming().calleeUid)/blocked_users/$(request.auth.uid));
-
-      allow update: if isSignedIn() &&
-                       isValidId(callId) &&
-                       request.auth.uid in existing().participants &&
-                       isValidCallSession(incoming()) &&
-                       incoming().callerUid == existing().callerUid &&
-                       incoming().calleeUid == existing().calleeUid &&
-                       incoming().callType == existing().callType &&
-                       incoming().createdAt == existing().createdAt &&
-                       incoming().diff(existing()).affectedKeys().hasOnly([
-                         'status', 'answered', 'answeredAtMillis', 'endedAtMillis', 'talkDurationSec', 'updatedAt'
-                       ]) &&
-                       (
-                         (
-                           existing().status == 'RINGING' &&
-                           incoming().status == 'ACTIVE' &&
-                           existing().calleeUid == request.auth.uid &&
-                           (!('answered' in incoming()) || incoming().answered == true)
-                         ) ||
-                         (
-                           existing().status == 'RINGING' &&
-                           incoming().status == 'DECLINED' &&
-                           existing().calleeUid == request.auth.uid &&
-                           (!('answered' in incoming()) || incoming().answered == false)
-                         ) ||
-                         (
-                           existing().status == 'RINGING' &&
-                           incoming().status == 'ENDED' &&
-                           existing().callerUid == request.auth.uid &&
-                           (!('answered' in incoming()) || incoming().answered == false)
-                         ) ||
-                         (
-                           existing().status == 'ACTIVE' &&
-                           incoming().status == 'ENDED'
-                         )
-                       );
-
-      allow delete: if isSignedIn() &&
-                       isValidId(callId) &&
-                       request.auth.uid in existing().participants;
+      allow update: if request.auth != null &&
+        request.auth.uid in resource.data.participants &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'status', 'answered', 'answeredAtMillis', 'endedAtMillis', 'talkDurationSec', 'updatedAt'
+        ]) &&
+        request.resource.data.get('talkDurationSec', 0) >= 0 &&
+        request.resource.data.updatedAt <= request.time && (
+          (resource.data.status == 'RINGING' && request.resource.data.status == 'ACTIVE' && resource.data.calleeUid == request.auth.uid && request.resource.data.get('answered', true) == true) ||
+          (resource.data.status == 'RINGING' && request.resource.data.status == 'DECLINED' && resource.data.calleeUid == request.auth.uid && request.resource.data.get('answered', false) == false) ||
+          (resource.data.status == 'RINGING' && request.resource.data.status == 'ENDED' && resource.data.callerUid == request.auth.uid && request.resource.data.get('answered', false) == false) ||
+          (resource.data.status == 'ACTIVE' && request.resource.data.status == 'ENDED')
+        );
 
       match /signals/{signalId} {
-        allow get: if isSignedIn() &&
-                      isValidId(callId) &&
-                      isValidId(signalId) &&
-                      request.auth.uid in existing().participants;
-
-        allow list: if isSignedIn() &&
-                       isValidId(callId) &&
-                       request.auth.uid in resource.data.participants;
-
-        allow create: if isSignedIn() &&
-                         isValidId(callId) &&
-                         isValidId(signalId) &&
-                         incoming().keys().hasAll([
-                           'callId', 'senderUid', 'recipientUid',
-                           'participants', 'signalType', 'createdAt'
-                         ]) &&
-                         incoming().keys().hasOnly([
-                           'callId', 'senderUid', 'recipientUid',
-                           'participants', 'signalType', 'sdp',
-                           'iceCandidate', 'iceSdpMid', 'iceSdpMLineIndex', 'createdAt'
-                         ]) &&
-                         isValidCallSignal(incoming(), callId) &&
-                         exists(/databases/$(database)/documents/friend_calls/$(callId)) &&
-                         request.auth.uid in get(/databases/$(database)/documents/friend_calls/$(callId)).data.participants;
-
+        allow read, delete: if request.auth != null && request.auth.uid in resource.data.participants;
         allow update: if false;
 
-        allow delete: if isSignedIn() &&
-                         isValidId(callId) &&
-                         isValidId(signalId) &&
-                         request.auth.uid in existing().participants;
+        allow create: if request.auth != null &&
+          request.resource.data.keys().hasOnly([
+            'callId', 'senderUid', 'recipientUid', 'participants', 'signalType',
+            'sdp', 'iceCandidate', 'iceSdpMid', 'iceSdpMLineIndex', 'createdAt'
+          ]) &&
+          request.resource.data.callId == callId &&
+          request.resource.data.senderUid == request.auth.uid &&
+          request.auth.uid in request.resource.data.participants &&
+          request.resource.data.signalType in ['OFFER', 'ANSWER', 'ICE'] &&
+          request.resource.data.createdAt <= request.time &&
+          request.auth.uid in get(/databases/$(database)/documents/friend_calls/$(callId)).data.participants;
       }
 
       match /video_frames/{frameOwnerUid} {
-        allow get: if isSignedIn() &&
-                      isValidId(callId) &&
-                      isValidId(frameOwnerUid) &&
-                      request.auth.uid in existing().participants;
+        allow read: if request.auth != null && request.auth.uid in resource.data.participants;
+        allow delete: if request.auth != null && (frameOwnerUid == request.auth.uid || request.auth.uid in resource.data.participants);
 
-        allow list: if isSignedIn() &&
-                       isValidId(callId) &&
-                       request.auth.uid in resource.data.participants;
-
-        allow create, update: if isSignedIn() &&
-                                 isValidId(callId) &&
-                                 isValidId(frameOwnerUid) &&
-                                 frameOwnerUid == request.auth.uid &&
-                                 incoming().keys().hasAll([
-                                   'callId', 'senderUid', 'participants', 'frameBase64',
-                                   'resolution', 'cameraEnabled', 'seq', 'updatedAt'
-                                 ]) &&
-                                 incoming().keys().hasOnly([
-                                   'callId', 'senderUid', 'participants', 'frameBase64',
-                                   'resolution', 'cameraEnabled', 'seq', 'updatedAt'
-                                 ]) &&
-                                 isValidCallVideoFrame(incoming(), callId, frameOwnerUid) &&
-                                 exists(/databases/$(database)/documents/friend_calls/$(callId)) &&
-                                 request.auth.uid in get(/databases/$(database)/documents/friend_calls/$(callId)).data.participants;
-
-        allow delete: if isSignedIn() &&
-                         isValidId(callId) &&
-                         isValidId(frameOwnerUid) &&
-                         (frameOwnerUid == request.auth.uid || request.auth.uid in existing().participants);
+        allow create, update: if request.auth != null && frameOwnerUid == request.auth.uid &&
+          request.resource.data.keys().hasOnly([
+            'callId', 'senderUid', 'participants', 'frameBase64',
+            'resolution', 'cameraEnabled', 'seq', 'updatedAt'
+          ]) &&
+          request.resource.data.callId == callId &&
+          request.resource.data.senderUid == frameOwnerUid &&
+          frameOwnerUid in request.resource.data.participants &&
+          request.resource.data.frameBase64.size() <= 90000 &&
+          request.resource.data.resolution in ['LOW', 'MEDIUM', 'HIGH', 'AUTO'] &&
+          request.resource.data.cameraEnabled is bool &&
+          request.resource.data.seq >= 0 &&
+          request.resource.data.updatedAt <= request.time &&
+          request.auth.uid in get(/databases/$(database)/documents/friend_calls/$(callId)).data.participants;
       }
     }
 
     // --- USER-SCOPED PROFILE & COLLECTIONS ---
     match /users/{userId} {
-      allow get: if isOwner(userId) && isValidId(userId);
+      allow get, delete: if request.auth != null && request.auth.uid == userId;
       allow list: if false;
 
-      // Atomic account registration paired with user_directory/{handle} in the same Firestore transaction.
-      allow create: if isOwner(userId) &&
-                       isValidId(userId) &&
-                       incoming().keys().hasAll(['userId', 'handle', 'displayName', 'createdAt', 'updatedAt']) &&
-                       incoming().keys().hasOnly([
-                         'userId', 'handle', 'displayName', 'chatPublicKey',
-                         'showOnlineStatus', 'deletionScheduledAtMillis', 'createdAt', 'updatedAt'
-                       ]) &&
-                       isValidUserProfile(incoming()) &&
-                       isValidNewHandle(incoming().handle) &&
-                       !exists(/databases/$(database)/documents/user_directory/$(incoming().handle)) &&
-                       !exists(/databases/$(database)/documents/account_id_aliases/$(incoming().handle)) &&
-                       existsAfter(/databases/$(database)/documents/user_directory/$(incoming().handle)) &&
-                       getAfter(/databases/$(database)/documents/user_directory/$(incoming().handle)).data.uid == request.auth.uid &&
-                       getAfter(/databases/$(database)/documents/user_directory/$(incoming().handle)).data.handle == incoming().handle;
+      allow create: if request.auth != null && request.auth.uid == userId &&
+        request.resource.data.keys().hasOnly([
+          'uid', 'publicId', 'username', 'displayName', 'email', 'photoUrl',
+          'publicIdVersion', 'chatPublicKey', 'showOnlineStatus',
+          'deletionScheduledAtMillis', 'createdAt', 'updatedAt'
+        ]) &&
+        request.resource.data.uid == userId &&
+        request.resource.data.publicId is string &&
+        request.resource.data.publicId.matches('^[0-9]{8}$') &&
+        request.resource.data.publicIdVersion == 2 &&
+        request.resource.data.displayName is string &&
+        request.resource.data.displayName.size() >= 1 && request.resource.data.displayName.size() <= 60 &&
+        request.resource.data.createdAt <= request.time &&
+        request.resource.data.updatedAt <= request.time &&
+        getAfter(/databases/$(database)/documents/publicUserIds/$(request.resource.data.publicId)).data.uid == userId;
 
-      // Normal updates keep valid 8-digit handles strictly immutable; one-time legacy handle migration is allowed
-      // ONLY atomically when existing().handle is a legacy ID-XXXXXX/ID-XXXXXXXX format and paired with user_directory.
-      allow update: if isOwner(userId) &&
-                       isValidId(userId) &&
-                       incoming().keys().hasAll(['userId', 'handle', 'displayName', 'createdAt', 'updatedAt']) &&
-                       incoming().keys().hasOnly([
-                         'userId', 'handle', 'displayName', 'chatPublicKey',
-                         'showOnlineStatus', 'deletionScheduledAtMillis', 'createdAt', 'updatedAt'
-                       ]) &&
-                       isValidUserProfile(incoming()) &&
-                       incoming().userId == existing().userId &&
-                       incoming().createdAt == existing().createdAt &&
-                       (
-                         (
-                           incoming().handle == existing().handle &&
-                           incoming().diff(existing()).affectedKeys().hasOnly([
-                             'displayName', 'chatPublicKey', 'avatarBase64',
-                             'showOnlineStatus', 'themeAccent',
-                             'deletionScheduledAtMillis', 'updatedAt'
-                           ])
-                         ) ||
-                         (
-                           isValidLegacyHandle(existing().handle) &&
-                           isValidNewHandle(incoming().handle) &&
-                           incoming().diff(existing()).affectedKeys().hasOnly([
-                             'handle', 'displayName', 'chatPublicKey', 'avatarBase64',
-                             'showOnlineStatus', 'themeAccent', 'updatedAt'
-                           ]) &&
-                           !exists(/databases/$(database)/documents/user_directory/$(incoming().handle)) &&
-                           !exists(/databases/$(database)/documents/account_id_aliases/$(incoming().handle)) &&
-                           existsAfter(/databases/$(database)/documents/user_directory/$(incoming().handle)) &&
-                           getAfter(/databases/$(database)/documents/user_directory/$(incoming().handle)).data.uid == request.auth.uid &&
-                           getAfter(/databases/$(database)/documents/user_directory/$(incoming().handle)).data.handle == incoming().handle &&
-                           !existsAfter(/databases/$(database)/documents/user_directory/$(existing().handle))
-                         )
-                       );
+      allow update: if request.auth != null && request.auth.uid == userId &&
+        request.resource.data.keys().hasOnly([
+          'uid', 'publicId', 'username', 'displayName', 'email', 'photoUrl',
+          'publicIdVersion', 'chatPublicKey', 'showOnlineStatus',
+          'deletionScheduledAtMillis', 'createdAt', 'updatedAt'
+        ]) &&
+        request.resource.data.uid == userId &&
+        request.resource.data.publicId is string &&
+        request.resource.data.publicId.matches('^[0-9]{8}$') &&
+        request.resource.data.publicIdVersion == 2 &&
+        request.resource.data.displayName is string &&
+        request.resource.data.displayName.size() >= 1 && request.resource.data.displayName.size() <= 60 &&
+        request.resource.data.updatedAt <= request.time && (
+          (
+            resource.data.get('publicIdVersion', 1) == 2 &&
+            resource.data.get('publicId', '') is string &&
+            resource.data.get('publicId', '').matches('^[0-9]{8}$') &&
+            request.resource.data.publicId == resource.data.publicId &&
+            request.resource.data.get('email', '') == resource.data.get('email', '') &&
+            request.resource.data.get('createdAt', null) == resource.data.get('createdAt', null) &&
+            request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+              'username', 'displayName', 'photoUrl', 'chatPublicKey',
+              'showOnlineStatus', 'deletionScheduledAtMillis', 'avatarBase64', 'themeAccent', 'updatedAt'
+            ])
+          ) || (
+            (resource.data.get('publicIdVersion', 1) < 2 || !(resource.data.get('publicId', '') is string && resource.data.get('publicId', '').matches('^[0-9]{8}$'))) &&
+            getAfter(/databases/$(database)/documents/publicUserIds/$(request.resource.data.publicId)).data.uid == userId
+          )
+        );
 
-      allow delete: if isOwner(userId) && isValidId(userId);
-
-      // Zero-knowledge cloud-synced vault wrapped key blobs (preserved across reinstalls)
       match /vault_config/{configId} {
-        allow get: if isOwner(userId) && configId == 'primary';
-        allow list: if isOwner(userId);
+        allow get, delete: if request.auth != null && request.auth.uid == userId && configId == 'primary';
+        allow list: if request.auth != null && request.auth.uid == userId;
 
-        allow create: if isOwner(userId) &&
-                         configId == 'primary' &&
-                         incoming().keys().hasAll([
-                           'pbkdf2Salt', 'wrappedMaster', 'recoverySalt',
-                           'recoveryWrappedMaster', 'createdAt', 'updatedAt'
-                         ]) &&
-                         incoming().keys().hasOnly([
-                           'pbkdf2Salt', 'wrappedMaster', 'recoverySalt',
-                           'recoveryWrappedMaster', 'createdAt', 'updatedAt'
-                         ]) &&
-                         isValidVaultCloudConfig(incoming());
-
-        allow update: if isOwner(userId) &&
-                         configId == 'primary' &&
-                         isValidVaultCloudConfig(incoming()) &&
-                         incoming().createdAt == existing().createdAt &&
-                         incoming().diff(existing()).affectedKeys().hasOnly([
-                           'pbkdf2Salt', 'wrappedMaster', 'recoverySalt',
-                           'recoveryWrappedMaster', 'updatedAt'
-                         ]);
-
-        allow delete: if isOwner(userId) && configId == 'primary';
+        allow create, update: if request.auth != null && request.auth.uid == userId && configId == 'primary' &&
+          request.resource.data.keys().hasOnly(['pbkdf2Salt', 'wrappedMaster', 'recoverySalt', 'recoveryWrappedMaster', 'createdAt', 'updatedAt']) &&
+          request.resource.data.pbkdf2Salt is string && request.resource.data.wrappedMaster is string &&
+          request.resource.data.recoverySalt is string && request.resource.data.recoveryWrappedMaster is string &&
+          request.resource.data.updatedAt <= request.time &&
+          (resource == null || request.resource.data.createdAt == resource.data.createdAt);
       }
 
-      // Persistent account-bound E2E chat identity key backup (prevents key rotation on app updates/reinstalls)
       match /chat_keys/{keyId} {
-        allow get: if isOwner(userId) && keyId == 'primary';
-        allow list: if isOwner(userId);
+        allow get, delete: if request.auth != null && request.auth.uid == userId && keyId == 'primary';
+        allow list: if request.auth != null && request.auth.uid == userId;
 
-        allow create: if isOwner(userId) &&
-                         keyId == 'primary' &&
-                         incoming().keys().hasAll([
-                           'publicKeyB64', 'encryptedPrivateKeyB64', 'saltB64',
-                           'createdAt', 'updatedAt'
-                         ]) &&
-                         incoming().keys().hasOnly([
-                           'publicKeyB64', 'encryptedPrivateKeyB64', 'saltB64',
-                           'createdAt', 'updatedAt'
-                         ]) &&
-                         isValidChatKeyBackup(incoming());
-
-        allow update: if isOwner(userId) &&
-                         keyId == 'primary' &&
-                         isValidChatKeyBackup(incoming()) &&
-                         incoming().createdAt == existing().createdAt &&
-                         incoming().diff(existing()).affectedKeys().hasOnly([
-                           'publicKeyB64', 'encryptedPrivateKeyB64', 'saltB64', 'updatedAt'
-                         ]);
-
-        allow delete: if isOwner(userId) && keyId == 'primary';
+        allow create, update: if request.auth != null && request.auth.uid == userId && keyId == 'primary' &&
+          request.resource.data.keys().hasOnly(['publicKeyB64', 'encryptedPrivateKeyB64', 'saltB64', 'createdAt', 'updatedAt']) &&
+          request.resource.data.publicKeyB64 is string && request.resource.data.encryptedPrivateKeyB64 is string &&
+          request.resource.data.saltB64 is string &&
+          request.resource.data.updatedAt <= request.time &&
+          (resource == null || request.resource.data.createdAt == resource.data.createdAt);
       }
 
-      // Per-user chat last-read timestamps
       match /chat_reads/{chatId} {
-        allow get: if isOwner(userId) && isValidId(chatId);
-        allow list: if isOwner(userId);
+        allow read, delete: if request.auth != null && request.auth.uid == userId;
 
-        allow create, update: if isOwner(userId) &&
-                                 isValidId(chatId) &&
-                                 incoming().keys().hasAll(['chatId', 'lastReadAtMillis', 'updatedAt']) &&
-                                 incoming().keys().hasOnly(['chatId', 'lastReadAtMillis', 'updatedAt']) &&
-                                 isValidChatReadMarker(incoming(), chatId);
-
-        allow delete: if isOwner(userId) && isValidId(chatId);
+        allow create, update: if request.auth != null && request.auth.uid == userId &&
+          request.resource.data.keys().hasOnly(['chatId', 'lastReadAtMillis', 'updatedAt']) &&
+          request.resource.data.chatId == chatId &&
+          request.resource.data.lastReadAtMillis >= 0 &&
+          request.resource.data.updatedAt <= request.time;
       }
 
-      // Server-persisted Call & Media preferences (owner-only CRUD; synced across devices, never stored on Google Drive)
       match /call_media_settings/{configId} {
-        allow get: if isOwner(userId) && configId == 'primary';
-        allow list: if isOwner(userId);
+        allow get, delete: if request.auth != null && request.auth.uid == userId && configId == 'primary';
+        allow list: if request.auth != null && request.auth.uid == userId;
 
-        allow create, update: if isOwner(userId) &&
-                                 configId == 'primary' &&
-                                 incoming().keys().hasAll([
-                                   'videoResolution', 'noiseCancellationDefault', 'startAudioOnSpeaker',
-                                   'allowIncomingCalls', 'vibrateOnIncomingCall', 'silenceUnknownCallers',
-                                   'mediaShareQuality', 'autoCompressVideos', 'preserveOriginalFilenames',
-                                   'callLowDataMode', 'autoDownloadWifi', 'autoDownloadMobile', 'updatedAt'
-                                 ]) &&
-                                 incoming().keys().hasOnly([
-                                   'videoResolution', 'noiseCancellationDefault', 'startAudioOnSpeaker',
-                                   'allowIncomingCalls', 'vibrateOnIncomingCall', 'silenceUnknownCallers',
-                                   'mediaShareQuality', 'autoCompressVideos', 'preserveOriginalFilenames',
-                                   'callLowDataMode', 'autoDownloadWifi', 'autoDownloadMobile',
-                                   'wifiAutoDownloadTypes', 'mobileAutoDownloadTypes', 'updatedAt'
-                                 ]) &&
-                                 isValidCallMediaSettings(incoming());
-
-        allow delete: if isOwner(userId) && configId == 'primary';
+        allow create, update: if request.auth != null && request.auth.uid == userId && configId == 'primary' &&
+          request.resource.data.keys().hasOnly([
+            'videoResolution', 'noiseCancellationDefault', 'startAudioOnSpeaker',
+            'allowIncomingCalls', 'vibrateOnIncomingCall', 'silenceUnknownCallers',
+            'mediaShareQuality', 'autoCompressVideos', 'preserveOriginalFilenames',
+            'callLowDataMode', 'autoDownloadWifi', 'autoDownloadMobile',
+            'wifiAutoDownloadTypes', 'mobileAutoDownloadTypes', 'updatedAt'
+          ]) &&
+          request.resource.data.videoResolution in ['LOW', 'MEDIUM', 'HIGH', 'AUTO'] &&
+          request.resource.data.noiseCancellationDefault is bool &&
+          request.resource.data.startAudioOnSpeaker is bool &&
+          request.resource.data.allowIncomingCalls is bool &&
+          request.resource.data.vibrateOnIncomingCall is bool &&
+          request.resource.data.silenceUnknownCallers is bool &&
+          request.resource.data.mediaShareQuality in ['DATA_SAVER', 'STANDARD', 'HIGH'] &&
+          request.resource.data.autoCompressVideos is bool &&
+          request.resource.data.preserveOriginalFilenames is bool &&
+          request.resource.data.callLowDataMode is bool &&
+          request.resource.data.autoDownloadWifi in ['ALL', 'PHOTOS_ONLY', 'NEVER'] &&
+          request.resource.data.autoDownloadMobile in ['ALL', 'PHOTOS_ONLY', 'NEVER'] &&
+          (request.resource.data.get('wifiAutoDownloadTypes', null) == null || request.resource.data.wifiAutoDownloadTypes.hasOnly(['IMAGE', 'VIDEO', 'AUDIO', 'DOCUMENT'])) &&
+          (request.resource.data.get('mobileAutoDownloadTypes', null) == null || request.resource.data.mobileAutoDownloadTypes.hasOnly(['IMAGE', 'VIDEO', 'AUDIO', 'DOCUMENT'])) &&
+          request.resource.data.updatedAt <= request.time;
       }
 
-      // Server-persisted Account Privacy & Security preferences (owner-only CRUD; synced across devices, never stored on Google Drive)
       match /account_preferences/{configId} {
-        allow get: if isOwner(userId) && configId == 'primary';
-        allow list: if isOwner(userId);
+        allow get, delete: if request.auth != null && request.auth.uid == userId && configId == 'primary';
+        allow list: if request.auth != null && request.auth.uid == userId;
 
-        allow create, update: if isOwner(userId) &&
-                                 configId == 'primary' &&
-                                 incoming().keys().hasAll([
-                                   'profileVisibility', 'readReceiptsEnabled', 'vaultAutoLockTimeout', 'updatedAt'
-                                 ]) &&
-                                 incoming().keys().hasOnly([
-                                   'profileVisibility', 'selectedProfileViewerUids',
-                                   'readReceiptsEnabled', 'vaultAutoLockTimeout', 'updatedAt'
-                                 ]) &&
-                                 isValidAccountPreferences(incoming());
-
-        allow delete: if isOwner(userId) && configId == 'primary';
+        allow create, update: if request.auth != null && request.auth.uid == userId && configId == 'primary' &&
+          request.resource.data.keys().hasOnly([
+            'profileVisibility', 'selectedProfileViewerUids',
+            'readReceiptsEnabled', 'vaultAutoLockTimeout', 'updatedAt'
+          ]) &&
+          request.resource.data.profileVisibility in ['EVERYONE', 'MUTUAL_FRIENDS', 'SELECTED_FRIENDS'] &&
+          request.resource.data.readReceiptsEnabled is bool &&
+          request.resource.data.vaultAutoLockTimeout in ['THIRTY_SEC', 'ONE_MIN', 'TWO_MIN', 'FIVE_MIN'] &&
+          request.resource.data.updatedAt <= request.time;
       }
 
-      // Owner-only FCM device registration tokens for background/closed-app push notifications
       match /fcm_tokens/{tokenId} {
-        allow get: if isOwner(userId) && isValidId(tokenId);
-        allow list: if isOwner(userId);
+        allow read, delete: if request.auth != null && request.auth.uid == userId;
 
-        allow create, update: if isOwner(userId) &&
-                                 isValidId(tokenId) &&
-                                 incoming().keys().hasAll(['token', 'platform', 'appVersionCode', 'updatedAt']) &&
-                                 incoming().keys().hasOnly(['token', 'platform', 'appVersionCode', 'updatedAt']) &&
-                                 isValidFcmToken(incoming());
-
-        allow delete: if isOwner(userId) && isValidId(tokenId);
+        allow create, update: if request.auth != null && request.auth.uid == userId &&
+          request.resource.data.keys().hasOnly(['token', 'platform', 'appVersionCode', 'updatedAt']) &&
+          request.resource.data.token.size() >= 1 && request.resource.data.token.size() <= 512 &&
+          request.resource.data.platform == 'ANDROID' &&
+          request.resource.data.appVersionCode is int && request.resource.data.appVersionCode >= 1 &&
+          request.resource.data.updatedAt <= request.time;
       }
 
-      // Server-persisted user contacts (owner-only CRUD; synced across devices, never stored on Google Drive)
       match /friends/{friendUid} {
-        allow get: if isOwner(userId) && isValidId(friendUid);
-        allow list: if isOwner(userId);
+        allow read, delete: if request.auth != null && request.auth.uid == userId;
 
-        allow create: if isOwner(userId) &&
-                         isValidId(friendUid) &&
-                         incoming().keys().hasAll(['friendUid', 'friendHandle', 'friendName', 'createdAt']) &&
-                         incoming().keys().hasOnly([
-                           'friendUid', 'friendHandle', 'friendName',
-                           'customNickname', 'createdAt', 'updatedAt'
-                         ]) &&
-                         isValidFriendRecord(incoming(), friendUid);
-
-        allow update: if isOwner(userId) &&
-                         isValidId(friendUid) &&
-                         incoming().keys().hasOnly([
-                           'friendUid', 'friendHandle', 'friendName',
-                           'customNickname', 'createdAt', 'updatedAt'
-                         ]) &&
-                         isValidFriendRecord(incoming(), friendUid) &&
-                         incoming().friendUid == existing().friendUid &&
-                         incoming().createdAt == existing().createdAt &&
-                         incoming().diff(existing()).affectedKeys().hasOnly([
-                           'friendHandle', 'friendName', 'customNickname', 'updatedAt'
-                         ]);
-
-        allow delete: if isOwner(userId) && isValidId(friendUid);
+        allow create, update: if request.auth != null && request.auth.uid == userId &&
+          request.resource.data.keys().hasOnly(['friendUid', 'friendHandle', 'friendName', 'customNickname', 'createdAt', 'updatedAt']) &&
+          request.resource.data.friendUid == friendUid && friendUid != request.auth.uid &&
+          (request.resource.data.friendHandle == '' || request.resource.data.friendHandle.matches('^[0-9]{8}$')) &&
+          request.resource.data.friendName.size() >= 1 &&
+          request.resource.data.createdAt <= request.time &&
+          (resource == null || request.resource.data.createdAt == resource.data.createdAt);
       }
 
-      // Owner-only blocked users subcollection (blocks chat requests until unblocked; no avatarBase64 stored on server)
       match /blocked_users/{blockedUid} {
-        allow get: if isOwner(userId) && isValidId(blockedUid);
-        allow list: if isOwner(userId);
+        allow read, delete: if request.auth != null && request.auth.uid == userId;
 
-        allow create, update: if isOwner(userId) &&
-                                 isValidId(blockedUid) &&
-                                 incoming().keys().hasAll([
-                                   'blockedUid', 'blockedHandle', 'blockedName',
-                                   'blockedAtMillis', 'createdAt'
-                                 ]) &&
-                                 incoming().keys().hasOnly([
-                                   'blockedUid', 'blockedHandle', 'blockedName',
-                                   'blockedAtMillis', 'createdAt'
-                                 ]) &&
-                                 isValidBlockedUser(incoming(), blockedUid);
-
-        allow delete: if isOwner(userId) && isValidId(blockedUid);
+        allow create, update: if request.auth != null && request.auth.uid == userId &&
+          request.resource.data.keys().hasOnly(['blockedUid', 'blockedHandle', 'blockedName', 'blockedAtMillis', 'createdAt']) &&
+          request.resource.data.blockedUid == blockedUid && blockedUid != request.auth.uid &&
+          (request.resource.data.blockedHandle == '' || request.resource.data.blockedHandle.matches('^[0-9]{8}$')) &&
+          request.resource.data.blockedAtMillis > 0 &&
+          request.resource.data.createdAt <= request.time;
       }
 
-      // Tasks are stored strictly locally & in user Google Drive (server writes blocked; owner read/delete permitted only for legacy purge)
-      match /tasks/{taskId} {
-        allow get: if isOwner(userId) && isValidId(taskId);
-        allow list: if isOwner(userId);
+      match /{legacyCol}/{docId} {
+        allow read, delete: if request.auth != null && request.auth.uid == userId && legacyCol in ['tasks', 'projects'];
         allow create, update: if false;
-        allow delete: if isOwner(userId) && isValidId(taskId);
       }
+    }
 
-      // Projects are stored strictly locally & in user Google Drive (server writes blocked; owner read/delete permitted only for legacy purge)
-      match /projects/{projectId} {
-        allow get: if isOwner(userId) && isValidId(projectId);
-        allow list: if isOwner(userId);
-        allow create, update: if false;
-        allow delete: if isOwner(userId) && isValidId(projectId);
+    match /friend_groups/{groupId} {
+      allow read: if request.auth != null && request.auth.uid in resource.data.memberUids;
+      allow create: if request.auth != null &&
+        request.resource.data.keys().hasOnly(['name', 'description', 'createdByUid', 'adminUids', 'memberUids', 'memberNames', 'avatarColorIndex', 'lastMessagePreview', 'lastMessageSenderUid', 'lastMessageSenderName', 'lastMessageAtMillis', 'lastMessageType', 'createdAt', 'updatedAt']) &&
+        request.resource.data.createdByUid == request.auth.uid &&
+        request.auth.uid in request.resource.data.adminUids &&
+        request.auth.uid in request.resource.data.memberUids &&
+        request.resource.data.name.size() >= 1 && request.resource.data.name.size() <= 64 &&
+        request.resource.data.memberUids.size() >= 1 && request.resource.data.memberUids.size() <= 50 &&
+        request.resource.data.createdAt <= request.time && request.resource.data.updatedAt <= request.time;
+      allow update: if request.auth != null && request.auth.uid in resource.data.memberUids &&
+        request.resource.data.keys().hasOnly(['name', 'description', 'createdByUid', 'adminUids', 'memberUids', 'memberNames', 'avatarColorIndex', 'lastMessagePreview', 'lastMessageSenderUid', 'lastMessageSenderName', 'lastMessageAtMillis', 'lastMessageType', 'createdAt', 'updatedAt']) &&
+        request.resource.data.createdByUid == resource.data.createdByUid &&
+        request.resource.data.createdAt == resource.data.createdAt &&
+        request.resource.data.name.size() >= 1 && request.resource.data.name.size() <= 64 &&
+        request.resource.data.memberUids.size() >= 1 && request.resource.data.memberUids.size() <= 50 &&
+        request.resource.data.updatedAt <= request.time &&
+        (request.auth.uid in resource.data.adminUids ||
+          (request.resource.data.adminUids == resource.data.adminUids && request.resource.data.memberUids.hasAll(resource.data.memberUids)) ||
+          (request.resource.data.adminUids == resource.data.adminUids && !(request.auth.uid in request.resource.data.memberUids) && resource.data.memberUids.hasAll(request.resource.data.memberUids) && request.resource.data.memberUids.size() == resource.data.memberUids.size() - 1));
+      allow delete: if request.auth != null && request.auth.uid in resource.data.adminUids;
+
+      match /messages/{messageId} {
+        allow read: if request.auth != null && request.auth.uid in get(/databases/$(database)/documents/friend_groups/$(groupId)).data.memberUids;
+        allow create: if request.auth != null &&
+          request.auth.uid in get(/databases/$(database)/documents/friend_groups/$(groupId)).data.memberUids &&
+          request.resource.data.keys().hasOnly(['groupId', 'senderUid', 'senderName', 'text', 'messageType', 'attachmentName', 'attachmentMimeType', 'attachmentSizeBytes', 'attachmentDurationSec', 'attachmentChunkCount', 'inlineMediaBase64', 'deletedForEveryone', 'createdAt', 'updatedAt']) &&
+          request.resource.data.groupId == groupId &&
+          request.resource.data.senderUid == request.auth.uid &&
+          request.resource.data.messageType in ['TEXT', 'IMAGE', 'VIDEO', 'AUDIO', 'DOCUMENT'] &&
+          request.resource.data.createdAt <= request.time;
+        allow update: if request.auth != null && resource.data.senderUid == request.auth.uid &&
+          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['text', 'deletedForEveryone', 'inlineMediaBase64', 'updatedAt']) &&
+          request.resource.data.deletedForEveryone == true && request.resource.data.updatedAt <= request.time;
+        allow delete: if request.auth != null && (resource.data.senderUid == request.auth.uid || request.auth.uid in get(/databases/$(database)/documents/friend_groups/$(groupId)).data.adminUids);
+
+        match /chunks/{chunkId} {
+          allow read: if request.auth != null && request.auth.uid in get(/databases/$(database)/documents/friend_groups/$(groupId)).data.memberUids;
+          allow create: if request.auth != null &&
+            request.auth.uid in get(/databases/$(database)/documents/friend_groups/$(groupId)).data.memberUids &&
+            request.resource.data.keys().hasOnly(['chunkIndex', 'senderUid', 'dataBase64', 'createdAt']) &&
+            request.resource.data.senderUid == request.auth.uid &&
+            request.resource.data.createdAt <= request.time;
+          allow update: if false;
+          allow delete: if request.auth != null && (resource.data.senderUid == request.auth.uid || request.auth.uid in get(/databases/$(database)/documents/friend_groups/$(groupId)).data.adminUids);
+        }
       }
     }
   }

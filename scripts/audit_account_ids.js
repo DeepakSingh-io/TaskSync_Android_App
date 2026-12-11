@@ -1,326 +1,280 @@
 #!/usr/bin/env node
 /**
- * MediaChat Read-Only Account Identity Audit Script
+ * TaskSync Public User ID Audit Script (STRICTLY READ-ONLY)
  *
- * Strictly READ-ONLY: performs zero writes/deletes against Firestore.
- * Inspects users, user_directory, account_id_aliases, user_presence,
- * friend_requests, users/{uid}/friends, and users/{uid}/blocked_users
- * in the named MediaChat Firestore database.
+ * Inspects Firebase Authentication accounts and Firestore collections:
+ *   - users/{uid}
+ *   - publicUserIds/{publicId}
+ *   - user_directory/{handle} (retired legacy collection)
+ *   - account_id_aliases/{aliasId} (retired legacy collection)
+ *   - user_presence/{uid}
+ *   - friend_requests/{requestId}
+ *   - users/{uid}/friends/{friendUid}
+ *   - users/{uid}/blocked_users/{blockedUid}
  *
  * Usage:
- *   GOOGLE_APPLICATION_CREDENTIALS=/path/to/service-account.json \
- *     node scripts/audit_account_ids.js [--json]
+ *   node scripts/audit_account_ids.js [--database <db-id>] [--skip-auth] [--report-out <path>]
  */
 
+const fs = require("node:fs");
 const {
-  DATABASE_ID,
-  isValidEightDigitId,
-  isValidLegacyHandle,
-  isAliasActive,
+  PUBLIC_ID_VERSION,
+  isValidPublicId,
+  initAdmin,
+  listAllAuthUsers,
+  parseCliArgs,
 } = require("./account_id_utils");
 
-async function runReadOnlyAudit(db, nowMs = Date.now()) {
-  const [usersSnap, dirSnap, aliasSnap, presenceSnap, requestsSnap] = await Promise.all([
-    db.collection("users").get(),
-    db.collection("user_directory").get(),
-    db.collection("account_id_aliases").get(),
-    db.collection("user_presence").get(),
-    db.collection("friend_requests").get(),
-  ]);
+async function runAudit({ db, authUsers = [] }) {
+  const [usersSnap, publicIdsSnap, legacyDirSnap, legacyAliasSnap, presenceSnap, requestsSnap] =
+    await Promise.all([
+      db.collection("users").get(),
+      db.collection("publicUserIds").get(),
+      db.collection("user_directory").get(),
+      db.collection("account_id_aliases").get(),
+      db.collection("user_presence").get(),
+      db.collection("friend_requests").get(),
+    ]);
 
+  const authByUid = new Map(authUsers.map((u) => [u.uid, u]));
   const usersByUid = new Map();
-  const handleToUids = new Map();
-  const numericAccounts = [];
-  const leadingZeroAccounts = [];
-  const legacyAccounts = [];
-  const invalidAccounts = [];
-  const zeroZeroAccounts = [];
+  const publicIdToUidsOnUsers = new Map();
+  const publicIndexById = new Map();
+  const publicIndexIdsByUid = new Map();
+
+  for (const doc of publicIdsSnap.docs) {
+    const data = doc.data() || {};
+    publicIndexById.set(doc.id, data);
+    if (typeof data.uid === "string" && data.uid) {
+      if (!publicIndexIdsByUid.has(data.uid)) publicIndexIdsByUid.set(data.uid, []);
+      publicIndexIdsByUid.get(data.uid).push(doc.id);
+    }
+  }
 
   for (const doc of usersSnap.docs) {
-    const uid = doc.id;
     const data = doc.data() || {};
-    const handle = typeof data.handle === "string" ? data.handle.trim().toUpperCase() : "";
-    const entry = {
-      uid,
-      handle,
-      displayName: data.displayName || "",
-      userIdFieldMatchesDocId: data.userId === uid,
-    };
-    usersByUid.set(uid, entry);
-
-    if (handle) {
-      if (!handleToUids.has(handle)) handleToUids.set(handle, []);
-      handleToUids.get(handle).push(uid);
-    }
-
-    if (isValidEightDigitId(handle)) {
-      numericAccounts.push(entry);
-      if (handle.startsWith("0")) leadingZeroAccounts.push(entry);
-      if (handle === "00000000") zeroZeroAccounts.push(entry);
-    } else if (isValidLegacyHandle(handle)) {
-      legacyAccounts.push(entry);
-    } else {
-      invalidAccounts.push(entry);
+    usersByUid.set(doc.id, data);
+    const currentId = data.publicId || data.handle || "";
+    if (currentId) {
+      if (!publicIdToUidsOnUsers.has(currentId)) publicIdToUidsOnUsers.set(currentId, []);
+      publicIdToUidsOnUsers.get(currentId).push(doc.id);
     }
   }
 
-  const duplicateAccountIds = [];
-  for (const [handle, uids] of handleToUids.entries()) {
+  const issues = {
+    authUsersWithoutProfile: [],
+    profilesWithoutAuthUser: [],
+    unmigratedPreV2Users: [],
+    missingOrInvalidPublicIds: [],
+    duplicatePublicIdsAcrossUsers: [],
+    usersWithMultiplePublicIndexEntries: [],
+    missingPublicUserIdIndex: [],
+    orphanedPublicUserIdEntries: [],
+    retiredLegacyDirectoryDocs: [],
+    retiredLegacyAliasDocs: [],
+    stalePresenceHandles: [],
+    staleFriendHandles: [],
+    staleBlockedHandles: [],
+    staleFriendRequestHandles: [],
+  };
+
+  for (const authUser of authUsers) {
+    if (!usersByUid.has(authUser.uid)) {
+      issues.authUsersWithoutProfile.push({
+        uid: authUser.uid,
+        displayName: authUser.displayName || "",
+      });
+    }
+  }
+
+  for (const [uid, data] of usersByUid.entries()) {
+    if (authUsers.length > 0 && !authByUid.has(uid)) {
+      issues.profilesWithoutAuthUser.push({
+        uid,
+        currentId: data.publicId || data.handle || null,
+      });
+    }
+
+    const version = Number(data.publicIdVersion || 0);
+    const currentPublicId = data.publicId || "";
+    const legacyHandle = data.handle || "";
+
+    if (version < PUBLIC_ID_VERSION) {
+      issues.unmigratedPreV2Users.push({
+        uid,
+        oldId: currentPublicId || legacyHandle || null,
+        publicIdVersion: version,
+      });
+    }
+
+    if (!isValidPublicId(currentPublicId)) {
+      issues.missingOrInvalidPublicIds.push({
+        uid,
+        publicId: currentPublicId || null,
+        legacyHandle: legacyHandle || null,
+      });
+    } else {
+      const idx = publicIndexById.get(currentPublicId);
+      if (!idx || idx.uid !== uid) {
+        issues.missingPublicUserIdIndex.push({
+          uid,
+          publicId: currentPublicId,
+          indexUid: idx ? idx.uid : null,
+        });
+      }
+    }
+  }
+
+  for (const [id, uids] of publicIdToUidsOnUsers.entries()) {
     if (uids.length > 1) {
-      duplicateAccountIds.push({ handle, uids });
+      issues.duplicatePublicIdsAcrossUsers.push({ publicId: id, uids });
     }
   }
 
-  const dirByHandle = new Map();
-  const dirHandlesByUid = new Map();
-  const orphanedDirectoryRecords = [];
-  const brokenAccountReferences = [];
-
-  for (const doc of dirSnap.docs) {
-    const docHandle = doc.id;
-    const data = doc.data() || {};
-    const uid = typeof data.uid === "string" ? data.uid : "";
-    const fieldHandle = typeof data.handle === "string" ? data.handle : "";
-    dirByHandle.set(docHandle, { docHandle, uid, fieldHandle, displayName: data.displayName || "" });
-
-    if (uid) {
-      if (!dirHandlesByUid.has(uid)) dirHandlesByUid.set(uid, []);
-      dirHandlesByUid.get(uid).push(docHandle);
+  for (const [uid, ids] of publicIndexIdsByUid.entries()) {
+    if (ids.length > 1) {
+      issues.usersWithMultiplePublicIndexEntries.push({ uid, publicIds: ids });
     }
+  }
 
-    if (fieldHandle !== docHandle) {
-      brokenAccountReferences.push({
-        type: "DIRECTORY_HANDLE_FIELD_MISMATCH",
-        path: `user_directory/${docHandle}`,
-        docHandle,
-        fieldHandle,
-        uid,
-      });
-    }
-
-    const user = usersByUid.get(uid);
-    if (!user) {
-      orphanedDirectoryRecords.push({
-        reason: "USER_DOC_MISSING",
-        dirHandle: docHandle,
-        uid,
-      });
-    } else if (user.handle !== docHandle) {
-      orphanedDirectoryRecords.push({
-        reason: "HANDLE_MISMATCH_WITH_USER_PROFILE",
-        dirHandle: docHandle,
-        uid,
-        userCurrentHandle: user.handle,
+  for (const [publicId, data] of publicIndexById.entries()) {
+    const owner = data.uid ? usersByUid.get(data.uid) : null;
+    if (!isValidPublicId(publicId) || !owner || owner.publicId !== publicId) {
+      issues.orphanedPublicUserIdEntries.push({
+        publicId,
+        mappedUid: data.uid || null,
+        ownerPublicId: owner ? owner.publicId || owner.handle || null : null,
       });
     }
   }
 
-  const multipleDirectoryRecordsPerUid = [];
-  for (const [uid, handles] of dirHandlesByUid.entries()) {
-    if (handles.length > 1) {
-      multipleDirectoryRecordsPerUid.push({
-        uid,
-        directoryHandles: handles,
-        userCurrentHandle: usersByUid.get(uid)?.handle || null,
-      });
-    }
+  for (const doc of legacyDirSnap.docs) {
+    issues.retiredLegacyDirectoryDocs.push({
+      handle: doc.id,
+      uid: doc.data()?.uid || null,
+    });
   }
 
-  const missingDirectoryRecords = [];
-  for (const [uid, user] of usersByUid.entries()) {
-    if (!user.userIdFieldMatchesDocId) {
-      brokenAccountReferences.push({
-        type: "USER_ID_FIELD_MISMATCH",
-        path: `users/${uid}`,
-        uid,
-      });
-    }
-    if (!user.handle) {
-      missingDirectoryRecords.push({ uid, handle: "", reason: "BLANK_HANDLE" });
-      continue;
-    }
-    const dir = dirByHandle.get(user.handle);
-    if (!dir) {
-      missingDirectoryRecords.push({ uid, handle: user.handle, reason: "DIRECTORY_DOC_NOT_FOUND" });
-    } else if (dir.uid !== uid) {
-      brokenAccountReferences.push({
-        type: "DIRECTORY_OWNERSHIP_CONFLICT",
-        path: `users/${uid}`,
-        uid,
-        handle: user.handle,
-        directoryOwnerUid: dir.uid,
-      });
-    }
-  }
-
-  const activeAliases = [];
-  const expiredAliases = [];
-  for (const doc of aliasSnap.docs) {
-    const data = doc.data() || {};
-    const targetUser = usersByUid.get(data.uid);
-    const targetDir = dirByHandle.get(data.currentHandle);
-    const aliasInfo = {
+  for (const doc of legacyAliasSnap.docs) {
+    issues.retiredLegacyAliasDocs.push({
       aliasId: doc.id,
-      uid: data.uid || "",
-      currentHandle: data.currentHandle || "",
-      expiresAtMillis: data.expiresAtMillis || 0,
-    };
-    if (isAliasActive(data, nowMs)) {
-      activeAliases.push(aliasInfo);
-    } else {
-      expiredAliases.push(aliasInfo);
-    }
-    if (!targetUser || !targetDir || targetDir.uid !== data.uid) {
-      brokenAccountReferences.push({
-        type: "BROKEN_ALIAS_TARGET",
-        path: `account_id_aliases/${doc.id}`,
-        ...aliasInfo,
-      });
-    }
+      uid: doc.data()?.uid || null,
+    });
   }
 
-  const stalePresenceRecords = [];
   for (const doc of presenceSnap.docs) {
-    const uid = doc.id;
     const data = doc.data() || {};
-    const user = usersByUid.get(uid);
-    const presenceHandle = typeof data.handle === "string" ? data.handle.trim().toUpperCase() : "";
-    if (user && presenceHandle && presenceHandle !== user.handle) {
-      stalePresenceRecords.push({
-        uid,
-        presenceHandle,
-        currentHandle: user.handle,
+    const owner = usersByUid.get(doc.id);
+    if (owner && isValidPublicId(owner.publicId) && data.handle && data.handle !== owner.publicId) {
+      issues.stalePresenceHandles.push({
+        uid: doc.id,
+        presenceHandle: data.handle,
+        expectedPublicId: owner.publicId,
       });
     }
   }
 
-  const staleFriendRequests = [];
   for (const doc of requestsSnap.docs) {
     const data = doc.data() || {};
-    const fromUser = usersByUid.get(data.fromUid);
-    const toUser = usersByUid.get(data.toUid);
-    const fromStale = Boolean(fromUser && data.fromHandle && data.fromHandle !== fromUser.handle);
-    const toStale = Boolean(toUser && data.toHandle && data.toHandle !== toUser.handle);
-    if (fromStale || toStale) {
-      staleFriendRequests.push({
+    const fromOwner = usersByUid.get(data.fromUid);
+    const toOwner = usersByUid.get(data.toUid);
+    const staleFrom =
+      fromOwner && isValidPublicId(fromOwner.publicId) && data.fromHandle !== fromOwner.publicId;
+    const staleTo =
+      toOwner && isValidPublicId(toOwner.publicId) && data.toHandle !== toOwner.publicId;
+    if (staleFrom || staleTo) {
+      issues.staleFriendRequestHandles.push({
         requestId: doc.id,
-        status: data.status || "",
-        fromUid: data.fromUid || "",
-        fromHandle: data.fromHandle || "",
-        fromCurrentHandle: fromUser?.handle || null,
-        toUid: data.toUid || "",
-        toHandle: data.toHandle || "",
-        toCurrentHandle: toUser?.handle || null,
+        fromUid: data.fromUid,
+        fromHandle: data.fromHandle || null,
+        expectedFromPublicId: fromOwner?.publicId || null,
+        toUid: data.toUid,
+        toHandle: data.toHandle || null,
+        expectedToPublicId: toOwner?.publicId || null,
       });
     }
   }
-
-  const staleFriendContacts = [];
-  const staleBlockedUsers = [];
 
   for (const uid of usersByUid.keys()) {
     const [friendsSnap, blockedSnap] = await Promise.all([
       db.collection("users").doc(uid).collection("friends").get(),
       db.collection("users").doc(uid).collection("blocked_users").get(),
     ]);
-
     for (const fDoc of friendsSnap.docs) {
       const fData = fDoc.data() || {};
-      const peerUid = fData.friendUid || fDoc.id;
-      const peerUser = usersByUid.get(peerUid);
-      if (peerUser && fData.friendHandle && fData.friendHandle !== peerUser.handle) {
-        staleFriendContacts.push({
+      const peer = usersByUid.get(fDoc.id);
+      if (peer && isValidPublicId(peer.publicId) && fData.friendHandle !== peer.publicId) {
+        issues.staleFriendHandles.push({
           ownerUid: uid,
-          friendUid: peerUid,
-          storedHandle: fData.friendHandle,
-          currentHandle: peerUser.handle,
+          friendUid: fDoc.id,
+          currentHandle: fData.friendHandle || null,
+          expectedPublicId: peer.publicId,
         });
       }
     }
-
     for (const bDoc of blockedSnap.docs) {
       const bData = bDoc.data() || {};
-      const blockedUid = bData.blockedUid || bDoc.id;
-      const blockedUser = usersByUid.get(blockedUid);
-      if (blockedUser && bData.blockedHandle && bData.blockedHandle !== blockedUser.handle) {
-        staleBlockedUsers.push({
+      const peer = usersByUid.get(bDoc.id);
+      if (peer && isValidPublicId(peer.publicId) && bData.blockedHandle !== peer.publicId) {
+        issues.staleBlockedHandles.push({
           ownerUid: uid,
-          blockedUid,
-          storedHandle: bData.blockedHandle,
-          currentHandle: blockedUser.handle,
+          blockedUid: bDoc.id,
+          currentHandle: bData.blockedHandle || null,
+          expectedPublicId: peer.publicId,
         });
       }
     }
   }
 
+  const totalCriticalIssues =
+    issues.authUsersWithoutProfile.length +
+    issues.unmigratedPreV2Users.length +
+    issues.missingOrInvalidPublicIds.length +
+    issues.duplicatePublicIdsAcrossUsers.length +
+    issues.usersWithMultiplePublicIndexEntries.length +
+    issues.missingPublicUserIdIndex.length +
+    issues.orphanedPublicUserIdEntries.length +
+    issues.retiredLegacyDirectoryDocs.length +
+    issues.retiredLegacyAliasDocs.length;
+
   return {
-    databaseId: DATABASE_ID,
-    auditedAt: new Date(nowMs).toISOString(),
-    summary: {
-      totalAccounts: usersByUid.size,
-      numericAccountIds: numericAccounts.length,
-      leadingZeroAccountIds: leadingZeroAccounts.length,
-      legacyAlphabeticAccountIds: legacyAccounts.length,
-      invalidAccountIds: invalidAccounts.length,
-      accountsUsing00000000: zeroZeroAccounts.length,
-      duplicateAccountIds: duplicateAccountIds.length,
-      multipleDirectoryRecordsPerUid: multipleDirectoryRecordsPerUid.length,
-      orphanedDirectoryRecords: orphanedDirectoryRecords.length,
-      missingDirectoryRecords: missingDirectoryRecords.length,
-      brokenAccountReferences: brokenAccountReferences.length,
-      activeAliases: activeAliases.length,
-      expiredAliases: expiredAliases.length,
-      stalePresenceRecords: stalePresenceRecords.length,
-      staleFriendRequests: staleFriendRequests.length,
-      staleFriendContacts: staleFriendContacts.length,
-      staleBlockedUsers: staleBlockedUsers.length,
+    auditedAt: new Date().toISOString(),
+    counts: {
+      firebaseAuthUsers: authUsers.length,
+      firestoreUserProfiles: usersSnap.size,
+      publicUserIdMappings: publicIdsSnap.size,
+      retiredLegacyDirectoryDocs: legacyDirSnap.size,
+      retiredLegacyAliasDocs: legacyAliasSnap.size,
+      presenceDocs: presenceSnap.size,
+      friendRequestDocs: requestsSnap.size,
     },
-    details: {
-      legacyAccounts,
-      invalidAccounts,
-      zeroZeroAccounts,
-      duplicateAccountIds,
-      multipleDirectoryRecordsPerUid,
-      orphanedDirectoryRecords,
-      missingDirectoryRecords,
-      brokenAccountReferences,
-      activeAliases,
-      expiredAliases,
-      stalePresenceRecords,
-      staleFriendRequests,
-      staleFriendContacts,
-      staleBlockedUsers,
-    },
+    healthy: totalCriticalIssues === 0,
+    totalCriticalIssues,
+    issues,
   };
 }
 
 async function main() {
-  const { initializeApp, applicationDefault } = require("firebase-admin/app");
-  const { getFirestore } = require("firebase-admin/firestore");
-  const jsonOutput = process.argv.includes("--json");
-  initializeApp({ credential: applicationDefault() });
-  const db = getFirestore(DATABASE_ID);
-  const report = await runReadOnlyAudit(db);
+  const flags = parseCliArgs(process.argv.slice(2));
+  const { auth, db } = initAdmin(flags.databaseId);
+  const authUsers = flags.skipAuth ? [] : await listAllAuthUsers(auth);
+  const report = await runAudit({ db, authUsers });
 
-  if (jsonOutput) {
-    console.log(JSON.stringify(report, null, 2));
-    return;
+  const json = JSON.stringify(report, null, 2);
+  if (flags.reportOut) {
+    fs.writeFileSync(flags.reportOut, json, "utf8");
+    console.log(`Audit report written to ${flags.reportOut}`);
+  } else {
+    console.log(json);
   }
-
-  console.log("=== MediaChat Read-Only Account Identity Audit ===");
-  console.log(`Database: ${report.databaseId}`);
-  console.log(`Audited At: ${report.auditedAt}`);
-  console.log("\n--- Summary ---");
-  console.table(report.summary);
-  console.log("\n--- Detailed Findings (JSON) ---");
-  console.log(JSON.stringify(report.details, null, 2));
+  process.exitCode = report.healthy ? 0 : 1;
 }
 
 if (require.main === module) {
   main().catch((err) => {
-    console.error("Audit failed:", err);
+    console.error("Audit failed:", err.message || err);
     process.exit(1);
   });
 }
 
-module.exports = { runReadOnlyAudit };
+module.exports = { runAudit };

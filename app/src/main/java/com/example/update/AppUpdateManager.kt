@@ -193,7 +193,7 @@ object AppUpdateManager {
         val allowBackground = BackgroundDataPolicy.isNonEssentialBackgroundDataAllowed(app, settings)
         schedulePeriodicAutoUpdateCheck(
             context = app,
-            enabled = settings.autoUpdateChecksEnabled && settings.allowBackgroundData,
+            enabled = settings.autoUpdateChecksEnabled,
             wifiOnly = settings.wifiOnlyUpdatesEnabled
         )
         if (!settings.autoUpdateChecksEnabled || !allowBackground) return
@@ -220,8 +220,7 @@ object AppUpdateManager {
     ) {
         val app = context.applicationContext
         val workManager = runCatching { WorkManager.getInstance(app) }.getOrNull() ?: return
-        val allowBgData = AppSettingsStore.ensureLoaded(app).allowBackgroundData
-        if (!enabled || !allowBgData) {
+        if (!enabled) {
             workManager.cancelUniqueWork(PERIODIC_CHECK_WORK_NAME)
             return
         }

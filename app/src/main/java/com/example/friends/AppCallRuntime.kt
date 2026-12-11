@@ -12,11 +12,13 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.retryWhen
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -98,23 +100,46 @@ object AppCallRuntime {
             currentUserId = userId,
             getPreferredVideoResolution = { preferredResolutionProvider() },
             observeSignals = { callId ->
-                repo.observeCallSignals(callId, userId).catch { emit(emptyList()) }
+                repo.observeCallSignals(callId, userId)
+                    .retryWhen { err, attempt ->
+                        val backoffMs = ((attempt.coerceAtMost(4) + 1) * 1_500L)
+                        Log.w(TAG, "Call signal stream interrupted for $callId (attempt ${attempt + 1}); retrying in ${backoffMs}ms", err)
+                        delay(backoffMs)
+                        true
+                    }
+                    .catch { err ->
+                        Log.e(TAG, "Call signal stream failed permanently for $callId", err)
+                        emit(emptyList())
+                    }
             },
             sendOffer = { callId, peerUid, sdp ->
                 processScope.launch {
-                    repo.sendCallSignal(callId, peerUid, signalType = "OFFER", sdp = sdp)
+                    sendSignalWithRetry(
+                        repo = repo,
+                        callId = callId,
+                        peerUid = peerUid,
+                        signalType = "OFFER",
+                        sdp = sdp
+                    )
                 }
             },
             sendAnswer = { callId, peerUid, sdp ->
                 processScope.launch {
-                    repo.sendCallSignal(callId, peerUid, signalType = "ANSWER", sdp = sdp)
+                    sendSignalWithRetry(
+                        repo = repo,
+                        callId = callId,
+                        peerUid = peerUid,
+                        signalType = "ANSWER",
+                        sdp = sdp
+                    )
                 }
             },
             sendIceCandidate = { callId, peerUid, candidate, sdpMid, sdpMLineIndex ->
                 processScope.launch {
-                    repo.sendCallSignal(
+                    sendSignalWithRetry(
+                        repo = repo,
                         callId = callId,
-                        recipientUid = peerUid,
+                        peerUid = peerUid,
                         signalType = "ICE",
                         iceCandidate = candidate,
                         iceSdpMid = sdpMid,
@@ -154,22 +179,31 @@ object AppCallRuntime {
         liveSyncJob?.cancel()
         liveSyncJob = processScope.launch {
             combine(_calls, dismissedCallIds) { list, dismissed ->
-                val cutoffMillis = System.currentTimeMillis() - 90L * 1000L
+                val nowMs = System.currentTimeMillis()
+                val ringingCutoffMillis = nowMs - 90L * 1000L
+                val activeZombieCutoffMillis = nowMs - 4L * 60L * 60L * 1000L
                 val notifPrefs = NotificationSettingsStore.load(appCtx)
                 val commPrefs = CallSettingsStore.loadCommunicationPreferences(appCtx)
                 list.firstOrNull { session ->
                     val isIncoming = session.calleeUid == userId
                     val isBlocked = isIncoming && PushRoutingStateStore.isUserBlocked(appCtx, userId, session.callerUid)
                     val incomingAllowed = !isIncoming || (notifPrefs.incomingCallAlerts && commPrefs.allowIncomingCalls)
-                    val isFreshRinging = session.statusEnum == CallStatus.ACTIVE ||
-                        session.createdAt == null ||
-                        session.createdAtMillis >= cutoffMillis
+                    val isFreshCall = when (session.statusEnum) {
+                        CallStatus.RINGING -> session.createdAt == null || session.createdAtMillis >= ringingCutoffMillis
+                        CallStatus.ACTIVE -> {
+                            val refMs = session.updatedAt?.toDate()?.time
+                                ?: session.answeredAtMillis.takeIf { it > 0L }
+                                ?: session.createdAtMillis
+                            refMs >= activeZombieCutoffMillis || _liveCallState.value.callId == session.id
+                        }
+                        else -> false
+                    }
                     session.isLive &&
                         session.id !in dismissed &&
                         !isBlocked &&
                         incomingAllowed &&
                         !PushRoutingStateStore.isCallTerminated(appCtx, session.id) &&
-                        isFreshRinging
+                        isFreshCall
                 }
             }.collect { liveCall ->
                 if (liveCall != null) {
@@ -292,6 +326,7 @@ object AppCallRuntime {
             SocialNotificationHelper.cancelCallNotification(ctx, callId)
         }
         controller?.tearDownImmediately()
+        val uidSnapshot = boundUserId
         processScope.launch {
             withContext(NonCancellable) {
                 repository?.updateCallStatus(
@@ -299,6 +334,9 @@ object AppCallRuntime {
                     newStatus = CallStatus.DECLINED,
                     endedAtMillis = endedAt
                 )
+                if (!uidSnapshot.isNullOrBlank()) {
+                    repository?.cleanupCallSignals(callId, uidSnapshot)
+                }
             }
         }
     }
@@ -328,6 +366,7 @@ object AppCallRuntime {
             SocialNotificationHelper.cancelCallNotification(ctx, callId)
         }
         controller?.tearDownImmediately()
+        val uidSnapshot = boundUserId
         processScope.launch {
             withContext(NonCancellable) {
                 repository?.updateCallStatus(
@@ -336,11 +375,55 @@ object AppCallRuntime {
                     endedAtMillis = endedAt,
                     talkDurationSec = computedTalkSec
                 )
+                if (!uidSnapshot.isNullOrBlank()) {
+                    repository?.cleanupCallSignals(callId, uidSnapshot)
+                }
+            }
+        }
+    }
+
+    private suspend fun sendSignalWithRetry(
+        repo: FriendRepository,
+        callId: String,
+        peerUid: String,
+        signalType: String,
+        sdp: String? = null,
+        iceCandidate: String? = null,
+        iceSdpMid: String? = null,
+        iceSdpMLineIndex: Int? = null
+    ) {
+        val maxAttempts = if (signalType == "OFFER" || signalType == "ANSWER") 3 else 2
+        var attempt = 0
+        while (attempt < maxAttempts) {
+            attempt++
+            val result = repo.sendCallSignal(
+                callId = callId,
+                recipientUid = peerUid,
+                signalType = signalType,
+                sdp = sdp,
+                iceCandidate = iceCandidate,
+                iceSdpMid = iceSdpMid,
+                iceSdpMLineIndex = iceSdpMLineIndex
+            )
+            if (result.isSuccess) {
+                if (signalType == "OFFER" || signalType == "ANSWER") {
+                    Log.i(TAG, "Delivered $signalType signal for call=$callId (attempt=$attempt)")
+                }
+                return
+            }
+            Log.w(
+                TAG,
+                "Failed sending $signalType signal for call=$callId (attempt $attempt/$maxAttempts): ${result.exceptionOrNull()?.message}"
+            )
+            if (attempt < maxAttempts) {
+                delay(400L * attempt)
             }
         }
     }
 
     fun onPermissionsUpdated() = controller?.onPermissionsUpdated()
+    fun onAppForegrounded() = controller?.onAppForegrounded()
+    fun onCameraPermissionDenied() = controller?.onCameraPermissionDenied()
     fun minimize() = controller?.minimize()
     fun expand() = controller?.expand()
     fun toggleMute() = controller?.toggleMute()

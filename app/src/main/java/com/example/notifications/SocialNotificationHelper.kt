@@ -162,7 +162,6 @@ object SocialNotificationHelper {
         if (!hasNotificationPermission(context)) return null
         ensureChannels(context)
 
-        val silencedUnknown = isUnknownCaller && commPrefs.silenceUnknownCallers
         val baseReqCode = callNotificationId(callId) * 4
 
         val openCallIntent = Intent(context, MainActivity::class.java).apply {
@@ -209,11 +208,10 @@ object SocialNotificationHelper {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
-        val typeLabel = when {
-            silencedUnknown && callType == CallType.VIDEO -> "Silenced unknown video call"
-            silencedUnknown -> "Silenced unknown voice call"
-            callType == CallType.VIDEO -> "Incoming video call"
-            else -> "Incoming voice call"
+        val typeLabel = if (callType == CallType.VIDEO) {
+            "Incoming video call"
+        } else {
+            "Incoming voice call"
         }
 
         val callerPerson = Person.Builder()
@@ -227,7 +225,7 @@ object SocialNotificationHelper {
             answerPendingIntent
         ).setIsVideo(callType == CallType.VIDEO)
 
-        val silentAlert = silencedUnknown || (!prefs.soundEnabled && !commPrefs.vibrateOnIncomingCall)
+        val silentAlert = !prefs.soundEnabled && !commPrefs.vibrateOnIncomingCall
         val builder = NotificationCompat.Builder(context, CHANNEL_CALLS)
             .setSmallIcon(R.mipmap.ic_launcher)
             .setContentTitle(callerName.ifBlank { "MediaChat Caller" })
@@ -242,10 +240,8 @@ object SocialNotificationHelper {
             .setTimeoutAfter(INCOMING_CALL_TIMEOUT_MS)
             .setContentIntent(openPendingIntent)
 
-        if (!silencedUnknown) {
-            builder.setFullScreenIntent(openPendingIntent, true)
-        }
-        if (silencedUnknown || !commPrefs.vibrateOnIncomingCall) {
+        builder.setFullScreenIntent(openPendingIntent, true)
+        if (!commPrefs.vibrateOnIncomingCall) {
             builder.setVibrate(longArrayOf(0L))
         }
         return builder.build()

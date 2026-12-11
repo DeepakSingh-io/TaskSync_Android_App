@@ -94,7 +94,7 @@ import com.example.media.MediaFileKind
 import com.example.media.MediaFormatClassifier
 import com.example.media.MediaRepository
 import com.example.settings.LocalAppSettings
-import com.example.settings.MediaResolutionPolicy
+import com.example.settings.MediaDisplayBounds
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -118,7 +118,7 @@ internal fun ChatNativePhotoViewer(
 ) {
     val context = LocalContext.current
     val appSettings = LocalAppSettings.current
-    val maxPreviewPx = MediaResolutionPolicy.imagePreviewMaxPx(appSettings.mediaDisplayResolution)
+    val maxPreviewPx = MediaDisplayBounds.imagePreviewMaxPx(appSettings.dataSaverEnabled)
     val photoRequest = remember(file.absolutePath, maxPreviewPx) {
         ImageRequest.Builder(context)
             .data(file)
@@ -267,8 +267,8 @@ internal fun ChatNativeVideoViewer(
         ExoPlayer.Builder(context).build()
     }
 
-    LaunchedEffect(exoPlayer, appSettings.mediaDisplayResolution) {
-        val bounds = MediaResolutionPolicy.maxVideoPlaybackDimensions(appSettings.mediaDisplayResolution)
+    LaunchedEffect(exoPlayer, appSettings.dataSaverEnabled) {
+        val bounds = MediaDisplayBounds.maxVideoPlaybackDimensions(appSettings.dataSaverEnabled)
         val paramsBuilder = exoPlayer.trackSelectionParameters.buildUpon()
         if (bounds != null) {
             paramsBuilder.setMaxVideoSize(bounds.second, bounds.first)
@@ -730,7 +730,7 @@ internal fun ChatNativeDocumentViewer(
 
 /**
  * Full-screen image viewer used for decrypted Vault images with pinch/double-tap zoom,
- * MediaDisplayResolution sizing, TalkBack labels, and optional share action.
+ * Data Saver sizing, TalkBack labels, and optional share action.
  */
 @Composable
 fun InAppImageViewerScreen(
@@ -741,7 +741,7 @@ fun InAppImageViewerScreen(
 ) {
     val context = LocalContext.current
     val appSettings = LocalAppSettings.current
-    val maxPreviewPx = MediaResolutionPolicy.imagePreviewMaxPx(appSettings.mediaDisplayResolution)
+    val maxPreviewPx = MediaDisplayBounds.imagePreviewMaxPx(appSettings.dataSaverEnabled)
     val imageModel = remember(item.uri, maxPreviewPx) {
         ImageRequest.Builder(context)
             .data(item.uri)

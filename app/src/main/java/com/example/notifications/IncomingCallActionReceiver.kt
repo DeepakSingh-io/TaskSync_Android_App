@@ -69,24 +69,33 @@ class IncomingCallActionReceiver : BroadcastReceiver() {
             ACTION_ANSWER_CALL -> {
                 IncomingCallRingingService.stopRinging(appCtx, callId)
                 SocialNotificationHelper.cancelCallNotification(appCtx, callId)
+                val callerUid = intent.getStringExtra(SocialNotificationHelper.EXTRA_CALLER_UID).orEmpty()
+                val callerName = intent.getStringExtra(SocialNotificationHelper.EXTRA_CALLER_NAME).orEmpty()
+                val callTypeRaw = intent.getStringExtra(SocialNotificationHelper.EXTRA_CALL_TYPE).orEmpty()
                 val openIntent = Intent(appCtx, MainActivity::class.java).apply {
                     flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
                     putExtra(SocialNotificationHelper.EXTRA_OPEN_CALL_ID, callId)
                     putExtra(SocialNotificationHelper.EXTRA_AUTO_ANSWER_CALL, true)
-                    putExtra(
-                        SocialNotificationHelper.EXTRA_CALLER_UID,
-                        intent.getStringExtra(SocialNotificationHelper.EXTRA_CALLER_UID).orEmpty()
-                    )
-                    putExtra(
-                        SocialNotificationHelper.EXTRA_CALLER_NAME,
-                        intent.getStringExtra(SocialNotificationHelper.EXTRA_CALLER_NAME).orEmpty()
-                    )
-                    putExtra(
-                        SocialNotificationHelper.EXTRA_CALL_TYPE,
-                        intent.getStringExtra(SocialNotificationHelper.EXTRA_CALL_TYPE).orEmpty()
+                    putExtra(SocialNotificationHelper.EXTRA_CALLER_UID, callerUid)
+                    putExtra(SocialNotificationHelper.EXTRA_CALLER_NAME, callerName)
+                    putExtra(SocialNotificationHelper.EXTRA_CALL_TYPE, callTypeRaw)
+                }
+                val started = runCatching { appCtx.startActivity(openIntent) }
+                    .onFailure { err ->
+                        Log.w(TAG, "Background activity launch blocked for ACTION_ANSWER_CALL ($callId): ${err.message}")
+                    }
+                    .isSuccess
+                if (!started) {
+                    val parsedType = runCatching { com.example.friends.CallType.valueOf(callTypeRaw) }
+                        .getOrDefault(com.example.friends.CallType.AUDIO)
+                    SocialNotificationHelper.showIncomingCallNotification(
+                        context = appCtx,
+                        callId = callId,
+                        callerName = callerName,
+                        callType = parsedType,
+                        callerUid = callerUid
                     )
                 }
-                runCatching { appCtx.startActivity(openIntent) }
             }
             ACTION_CANCEL_CALL -> {
                 PushRoutingStateStore.markCallTerminated(appCtx, callId)

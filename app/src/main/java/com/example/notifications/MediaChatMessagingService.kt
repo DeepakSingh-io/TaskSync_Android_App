@@ -190,20 +190,15 @@ class MediaChatMessagingService : FirebaseMessagingService() {
                 return "IGNORED_DUPLICATE_CALL"
             }
 
-            val isUnknownCaller = !PushRoutingStateStore.isKnownFriend(context, activeUid, callerUid)
             IncomingCallRingingService.startRinging(
                 context = context,
                 callId = callId,
                 callerUid = callerUid,
                 callerName = callerName,
                 callType = callType,
-                isUnknownCaller = isUnknownCaller
+                isUnknownCaller = false
             )
-            return if (isUnknownCaller && commPrefs.silenceUnknownCallers) {
-                "NOTIFIED_CALL_SILENCED_UNKNOWN"
-            } else {
-                "NOTIFIED_CALL"
-            }
+            return "NOTIFIED_CALL"
         }
 
         private fun handleCallLifecyclePush(

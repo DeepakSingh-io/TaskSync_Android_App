@@ -1,254 +1,168 @@
 const crypto = require("node:crypto");
 
-const DATABASE_ID = "ai-studio-android-synctask-d72423cc-e20f-4536-89fb-af27524de81b";
-const EIGHT_DIGIT_ID_REGEX = /^[0-9]{8}$/;
-const LEGACY_HANDLE_REGEX = /^(ID-[0-9]{8}|ID-[A-Z0-9]{6})$/;
-const MAX_COLLISION_RETRIES = 25;
-const DEFAULT_ALIAS_TTL_MS = 90 * 24 * 60 * 60 * 1000;
+const DEFAULT_DATABASE_ID =
+  process.env.FIRESTORE_DATABASE_ID ||
+  "ai-studio-android-synctask-d72423cc-e20f-4536-89fb-af27524de81b";
 
-function isValidEightDigitId(value) {
-  return typeof value === "string" && EIGHT_DIGIT_ID_REGEX.test(value);
+const PUBLIC_ID_VERSION = 2;
+const PUBLIC_ID_REGEX = /^[0-9]{8}$/;
+
+function isValidPublicId(value) {
+  return typeof value === "string" && PUBLIC_ID_REGEX.test(value);
 }
 
-function isValidLegacyHandle(value) {
-  return typeof value === "string" && LEGACY_HANDLE_REGEX.test(value);
-}
-
-function generateSecureEightDigitId(randomIntFn = crypto.randomInt) {
-  const n = randomIntFn(0, 100_000_000);
-  if (!Number.isInteger(n) || n < 0 || n >= 100_000_000) {
-    throw new Error(`Invalid random account ID value: ${n}`);
+function generateSecurePublicId(randomIntFn = crypto.randomInt) {
+  const value = randomIntFn(0, 100_000_000);
+  if (!Number.isInteger(value) || value < 0 || value >= 100_000_000) {
+    throw new Error("Secure random generator returned an out-of-range value.");
   }
-  return String(n).padStart(8, "0");
+  return String(value).padStart(8, "0");
 }
 
-function isAliasActive(aliasData, nowMs = Date.now()) {
-  if (!aliasData || typeof aliasData !== "object") return false;
-  const expiresAtMillis = aliasData.expiresAtMillis;
-  if (typeof expiresAtMillis !== "number" || expiresAtMillis <= 0) return true;
-  return expiresAtMillis > nowMs;
-}
-
-function sanitizeDisplayName(value, fallback = "MediaChat User") {
+function sanitizeDisplayName(value, fallback = "TaskSync User") {
   if (typeof value !== "string") return fallback;
-  const trimmed = value.trim().slice(0, 60);
-  return trimmed.length > 0 ? trimmed : fallback;
+  const cleaned = value.trim().replace(/\s+/g, " ");
+  return cleaned ? cleaned.slice(0, 60) : fallback;
 }
 
-function sanitizeChatPublicKey(value) {
-  if (typeof value !== "string") return null;
-  const trimmed = value.trim().slice(0, 512);
-  return trimmed.length > 0 ? trimmed : null;
-}
-
-async function allocateAccountIdForUid({
-  db,
-  FieldValue,
-  uid,
-  displayNameHint = null,
-  chatPublicKey = null,
-  maxRetries = MAX_COLLISION_RETRIES,
-  randomIntFn = crypto.randomInt,
-  nowMs = () => Date.now(),
-  aliasTtlMs = DEFAULT_ALIAS_TTL_MS,
-}) {
-  if (typeof uid !== "string" || uid.trim().length === 0) {
-    throw new Error("A valid Firebase Auth UID is required.");
-  }
-  const cleanUid = uid.trim();
-  const userRef = db.collection("users").doc(cleanUid);
-
-  for (let attempt = 1; attempt <= maxRetries; attempt++) {
-    const candidateId = generateSecureEightDigitId(randomIntFn);
-    const outcome = await db.runTransaction(async (tx) => {
-      const userSnap = await tx.get(userRef);
-      const nowTimestamp = FieldValue.serverTimestamp();
-
-      if (userSnap.exists) {
-        const userData = userSnap.data() || {};
-        const currentHandle = typeof userData.handle === "string" ? userData.handle.trim() : "";
-        const resolvedName = sanitizeDisplayName(userData.displayName || displayNameHint);
-        const resolvedKey = sanitizeChatPublicKey(chatPublicKey) || sanitizeChatPublicKey(userData.chatPublicKey);
-
-        if (isValidEightDigitId(currentHandle)) {
-          const existingDirRef = db.collection("user_directory").doc(currentHandle);
-          const existingDirSnap = await tx.get(existingDirRef);
-          if (existingDirSnap.exists && existingDirSnap.data()?.uid === cleanUid) {
-            return { status: "EXISTING", uid: cleanUid, handle: currentHandle, displayName: resolvedName };
-          }
-          if (!existingDirSnap.exists) {
-            const dirPayload = {
-              uid: cleanUid,
-              handle: currentHandle,
-              displayName: resolvedName,
-              createdAt: userData.createdAt || nowTimestamp,
-              updatedAt: nowTimestamp,
-            };
-            if (resolvedKey) dirPayload.chatPublicKey = resolvedKey;
-            tx.set(existingDirRef, dirPayload);
-            return { status: "REPAIRED", uid: cleanUid, handle: currentHandle, displayName: resolvedName };
-          }
-        }
-
-        const candDirRef = db.collection("user_directory").doc(candidateId);
-        const candAliasRef = db.collection("account_id_aliases").doc(candidateId);
-        const [candDirSnap, candAliasSnap] = await Promise.all([tx.get(candDirRef), tx.get(candAliasRef)]);
-        if (candDirSnap.exists || candAliasSnap.exists) {
-          return { status: "COLLISION" };
-        }
-
-        if (currentHandle && currentHandle !== candidateId) {
-          const oldDirRef = db.collection("user_directory").doc(currentHandle);
-          const oldDirSnap = await tx.get(oldDirRef);
-          if (oldDirSnap.exists && oldDirSnap.data()?.uid === cleanUid) {
-            tx.delete(oldDirRef);
-          }
-          tx.set(db.collection("account_id_aliases").doc(currentHandle), {
-            aliasId: currentHandle,
-            uid: cleanUid,
-            currentHandle: candidateId,
-            expiresAtMillis: nowMs() + aliasTtlMs,
-            createdAt: nowTimestamp,
-          });
-        }
-
-        const dirPayload = {
-          uid: cleanUid,
-          handle: candidateId,
-          displayName: resolvedName,
-          createdAt: userData.createdAt || nowTimestamp,
-          updatedAt: nowTimestamp,
-        };
-        if (resolvedKey) dirPayload.chatPublicKey = resolvedKey;
-        tx.set(candDirRef, dirPayload);
-        tx.update(userRef, {
-          handle: candidateId,
-          displayName: resolvedName,
-          updatedAt: nowTimestamp,
-          ...(resolvedKey ? { chatPublicKey: resolvedKey } : {}),
-        });
-        return { status: "MIGRATED", uid: cleanUid, handle: candidateId, migratedFromHandle: currentHandle };
-      }
-
-      const candDirRef = db.collection("user_directory").doc(candidateId);
-      const candAliasRef = db.collection("account_id_aliases").doc(candidateId);
-      const [candDirSnap, candAliasSnap] = await Promise.all([tx.get(candDirRef), tx.get(candAliasRef)]);
-      if (candDirSnap.exists || candAliasSnap.exists) {
-        return { status: "COLLISION" };
-      }
-
-      const resolvedName = sanitizeDisplayName(displayNameHint);
-      const resolvedKey = sanitizeChatPublicKey(chatPublicKey);
-      const userPayload = {
-        userId: cleanUid,
-        handle: candidateId,
-        displayName: resolvedName,
-        showOnlineStatus: true,
-        createdAt: nowTimestamp,
-        updatedAt: nowTimestamp,
-      };
-      const dirPayload = {
-        uid: cleanUid,
-        handle: candidateId,
-        displayName: resolvedName,
-        createdAt: nowTimestamp,
-        updatedAt: nowTimestamp,
-      };
-      if (resolvedKey) {
-        userPayload.chatPublicKey = resolvedKey;
-        dirPayload.chatPublicKey = resolvedKey;
-      }
-      tx.set(candDirRef, dirPayload);
-      tx.set(userRef, userPayload);
-      return { status: "ALLOCATED", uid: cleanUid, handle: candidateId, displayName: resolvedName };
-    });
-
-    if (outcome.status !== "COLLISION") {
-      return outcome;
+function deriveUsername(preferredUsername, displayName, email) {
+  const candidates = [
+    preferredUsername,
+    typeof email === "string" && email.includes("@") ? email.split("@")[0] : "",
+    displayName,
+  ];
+  for (const candidate of candidates) {
+    if (typeof candidate !== "string") continue;
+    const normalized = candidate
+      .trim()
+      .toLowerCase()
+      .replace(/[^a-z0-9._-]+/g, "_")
+      .replace(/^_+|_+$/g, "")
+      .slice(0, 40);
+    if (normalized.length >= 2) {
+      return normalized;
     }
   }
-  throw new Error(`Unable to allocate a unique 8-digit account ID after ${maxRetries} attempts.`);
+  return "tasksync_user";
 }
 
-async function migrateAccountToFreshId({
-  db,
-  FieldValue,
-  uid,
-  additionalLegacyAliases = [],
-  maxRetries = MAX_COLLISION_RETRIES,
-  randomIntFn = crypto.randomInt,
-  nowMs = () => Date.now(),
-  aliasTtlMs = DEFAULT_ALIAS_TTL_MS,
-}) {
-  const cleanUid = String(uid || "").trim();
-  if (!cleanUid) throw new Error("A valid UID is required.");
-  const userRef = db.collection("users").doc(cleanUid);
-
-  for (let attempt = 1; attempt <= maxRetries; attempt++) {
-    const candidateId = generateSecureEightDigitId(randomIntFn);
-    const outcome = await db.runTransaction(async (tx) => {
-      const userSnap = await tx.get(userRef);
-      if (!userSnap.exists) throw new Error(`Account users/${cleanUid} not found.`);
-      const userData = userSnap.data() || {};
-      const oldHandle = typeof userData.handle === "string" ? userData.handle.trim() : "";
-      if (candidateId === oldHandle) return { status: "COLLISION" };
-
-      const candDirRef = db.collection("user_directory").doc(candidateId);
-      const candAliasRef = db.collection("account_id_aliases").doc(candidateId);
-      const [candDirSnap, candAliasSnap] = await Promise.all([tx.get(candDirRef), tx.get(candAliasRef)]);
-      if (candDirSnap.exists || candAliasSnap.exists) return { status: "COLLISION" };
-
-      const nowTimestamp = FieldValue.serverTimestamp();
-      const aliasesToWrite = Array.from(
-        new Set([oldHandle, ...additionalLegacyAliases.map((a) => String(a || "").trim().toUpperCase())])
-      ).filter((a) => a && a !== candidateId);
-
-      if (oldHandle) {
-        const oldDirRef = db.collection("user_directory").doc(oldHandle);
-        const oldDirSnap = await tx.get(oldDirRef);
-        if (oldDirSnap.exists && oldDirSnap.data()?.uid === cleanUid) {
-          tx.delete(oldDirRef);
-        }
-      }
-
-      const resolvedName = sanitizeDisplayName(userData.displayName);
-      const resolvedKey = sanitizeChatPublicKey(userData.chatPublicKey);
-      const dirPayload = {
-        uid: cleanUid,
-        handle: candidateId,
-        displayName: resolvedName,
-        createdAt: userData.createdAt || nowTimestamp,
-        updatedAt: nowTimestamp,
-      };
-      if (resolvedKey) dirPayload.chatPublicKey = resolvedKey;
-      tx.set(candDirRef, dirPayload);
-      tx.update(userRef, { handle: candidateId, updatedAt: nowTimestamp });
-
-      for (const aliasId of aliasesToWrite) {
-        tx.set(db.collection("account_id_aliases").doc(aliasId), {
-          aliasId,
-          uid: cleanUid,
-          currentHandle: candidateId,
-          expiresAtMillis: nowMs() + aliasTtlMs,
-          createdAt: nowTimestamp,
-        });
-      }
-
-      return { status: "MIGRATED", uid: cleanUid, previousHandle: oldHandle, newHandle: candidateId, aliasesCreated: aliasesToWrite };
-    });
-
-    if (outcome.status !== "COLLISION") return outcome;
+function serializeValue(val) {
+  if (val === null || val === undefined) return val;
+  if (typeof val.toDate === "function") {
+    return { __type: "Timestamp", iso: val.toDate().toISOString() };
   }
-  throw new Error(`Unable to migrate account ${cleanUid} after ${maxRetries} attempts.`);
+  if (val instanceof Date) {
+    return { __type: "Date", iso: val.toISOString() };
+  }
+  if (Array.isArray(val)) {
+    return val.map(serializeValue);
+  }
+  if (typeof val === "object") {
+    const out = {};
+    for (const [k, v] of Object.entries(val)) {
+      out[k] = serializeValue(v);
+    }
+    return out;
+  }
+  return val;
+}
+
+function deserializeValue(val) {
+  if (val === null || val === undefined) return val;
+  if (Array.isArray(val)) {
+    return val.map(deserializeValue);
+  }
+  if (typeof val === "object") {
+    if ((val.__type === "Timestamp" || val.__type === "Date") && typeof val.iso === "string") {
+      return new Date(val.iso);
+    }
+    const out = {};
+    for (const [k, v] of Object.entries(val)) {
+      out[k] = deserializeValue(v);
+    }
+    return out;
+  }
+  return val;
+}
+
+function initAdmin(databaseId = DEFAULT_DATABASE_ID) {
+  const admin = require("firebase-admin");
+  const { getFirestore } = require("firebase-admin/firestore");
+  if (!admin.apps.length) {
+    admin.initializeApp({
+      credential: admin.credential.applicationDefault(),
+      projectId: process.env.GCLOUD_PROJECT || process.env.FIREBASE_PROJECT_ID || undefined,
+    });
+  }
+  return {
+    admin,
+    auth: admin.auth(),
+    db: getFirestore(admin.app(), databaseId),
+    FieldValue: admin.firestore.FieldValue,
+  };
+}
+
+async function listAllAuthUsers(auth) {
+  if (!auth || typeof auth.listUsers !== "function") {
+    return [];
+  }
+  const users = [];
+  let nextPageToken = undefined;
+  do {
+    const page = await auth.listUsers(1000, nextPageToken);
+    for (const u of page.users || []) {
+      users.push({
+        uid: u.uid,
+        email: u.email || "",
+        displayName: u.displayName || "",
+        photoURL: u.photoURL || "",
+        disabled: Boolean(u.disabled),
+        creationTime: u.metadata?.creationTime || null,
+      });
+    }
+    nextPageToken = page.pageToken;
+  } while (nextPageToken);
+  return users;
+}
+
+function parseCliArgs(argv) {
+  const flags = {
+    apply: false,
+    confirmMigration: false,
+    confirmRollback: false,
+    forceRotate: false,
+    skipAuth: false,
+    databaseId: DEFAULT_DATABASE_ID,
+    backupOut: "",
+    reportOut: "",
+    backupIn: "",
+  };
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i];
+    if (arg === "--apply") flags.apply = true;
+    else if (arg === "--confirm-migration") flags.confirmMigration = true;
+    else if (arg === "--confirm-rollback") flags.confirmRollback = true;
+    else if (arg === "--force-rotate") flags.forceRotate = true;
+    else if (arg === "--skip-auth") flags.skipAuth = true;
+    else if (arg === "--database" && argv[i + 1]) flags.databaseId = argv[++i];
+    else if (arg === "--backup-out" && argv[i + 1]) flags.backupOut = argv[++i];
+    else if (arg === "--report-out" && argv[i + 1]) flags.reportOut = argv[++i];
+    else if (arg === "--backup" && argv[i + 1]) flags.backupIn = argv[++i];
+  }
+  return flags;
 }
 
 module.exports = {
-  DATABASE_ID,
-  DEFAULT_ALIAS_TTL_MS,
-  isValidEightDigitId,
-  isValidLegacyHandle,
-  isAliasActive,
-  generateSecureEightDigitId,
-  allocateAccountIdForUid,
-  migrateAccountToFreshId,
+  DEFAULT_DATABASE_ID,
+  PUBLIC_ID_VERSION,
+  PUBLIC_ID_REGEX,
+  isValidPublicId,
+  generateSecurePublicId,
+  sanitizeDisplayName,
+  deriveUsername,
+  serializeValue,
+  deserializeValue,
+  initAdmin,
+  listAllAuthUsers,
+  parseCliArgs,
 };

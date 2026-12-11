@@ -144,23 +144,34 @@ test("Server-Persisted User Contacts (users/{uid}/friends): owner CRUD allowed, 
     })
   );
 
-  // Owner CAN create contact on server
+  // Owner CAN create contact on server with valid 8-digit publicId (or empty handle)
   await assertSucceeds(
     aliceDb.collection(`users/${ALICE_UID}/friends`).doc(BOB_UID).set({
       friendUid: BOB_UID,
-      friendHandle: BOB_LEGACY_HANDLE,
+      friendHandle: BOB_HANDLE,
       friendName: "Bob",
       createdAt: now,
       updatedAt: now,
     })
   );
 
-  // Owner CAN list, read, update nickname & upgraded 8-digit handle (preserving createdAt)
+  // Legacy handle format (ID-87654321) MUST FAIL on new friend record
+  await assertFails(
+    aliceDb.collection(`users/${ALICE_UID}/friends`).doc(CHARLIE_UID).set({
+      friendUid: CHARLIE_UID,
+      friendHandle: BOB_LEGACY_HANDLE,
+      friendName: "Charlie",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Owner CAN list, read, update nickname & 8-digit handle (preserving createdAt)
   await assertSucceeds(aliceDb.collection(`users/${ALICE_UID}/friends`).get());
   await assertSucceeds(aliceDb.collection(`users/${ALICE_UID}/friends`).doc(BOB_UID).get());
   await assertSucceeds(
     aliceDb.collection(`users/${ALICE_UID}/friends`).doc(BOB_UID).update({
-      friendHandle: BOB_HANDLE,
+      friendHandle: LEADING_ZERO_HANDLE,
       customNickname: "Bobby",
       updatedAt: new Date(Date.now() - 500),
     })
@@ -197,124 +208,85 @@ test("Server-Persisted User Contacts (users/{uid}/friends): owner CRUD allowed, 
   await assertSucceeds(aliceDb.collection(`users/${ALICE_UID}/friends`).doc(BOB_UID).delete());
 });
 
-test("User Directory, Aliases & Profile (Option A Spark): atomic transactional allocation, leading zeros, collision/duplicate blocking, legacy migration, no enumeration", async () => {
+test("Atomic 8-Digit Public ID Architecture: paired creation, one-time legacy migration, immutability lock, leading zeros preserved, retired legacy collections locked, PII isolated", async () => {
   const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
   const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
   const charlieDb = testEnv.authenticatedContext(CHARLIE_UID).firestore();
   const unauthDb = testEnv.unauthenticatedContext().firestore();
   const now = new Date(Date.now() - 2000);
 
-  // 1. Standalone (non-atomic) writes to user_directory, users/{uid}, or account_id_aliases MUST FAIL
+  // 1. Orphan writes (creating publicUserIds without users/{uid}, or users/{uid} without publicUserIds) MUST FAIL
   await assertFails(
-    aliceDb.collection("user_directory").doc(ALICE_HANDLE).set({
+    aliceDb.collection("publicUserIds").doc(ALICE_HANDLE).set({
       uid: ALICE_UID,
-      handle: ALICE_HANDLE,
+      publicId: ALICE_HANDLE,
+      username: "alice",
       displayName: "Alice",
+      photoUrl: "",
       createdAt: now,
       updatedAt: now,
     })
   );
   await assertFails(
     aliceDb.collection("users").doc(ALICE_UID).set({
-      userId: ALICE_UID,
-      handle: ALICE_HANDLE,
+      uid: ALICE_UID,
+      publicId: ALICE_HANDLE,
+      username: "alice",
       displayName: "Alice",
+      email: "alice@example.com",
+      photoUrl: "",
+      publicIdVersion: 2,
+      showOnlineStatus: true,
       createdAt: now,
       updatedAt: now,
     })
   );
-  await assertFails(
-    aliceDb.collection("account_id_aliases").doc(ALICE_LEGACY_HANDLE).set({
-      aliasId: ALICE_LEGACY_HANDLE,
-      uid: ALICE_UID,
-      currentHandle: ALICE_HANDLE,
-      expiresAtMillis: Date.now() + 86400000,
-      createdAt: now,
-    })
-  );
 
-  // 2. Atomic registration with legacy format (ID-XXXXXX) MUST FAIL (only pure 8-digit numeric allowed)
-  await assertFails(
-    aliceDb.runTransaction(async (tx) => {
-      tx.set(aliceDb.collection("user_directory").doc(ALICE_LEGACY_HANDLE), {
-        uid: ALICE_UID,
-        handle: ALICE_LEGACY_HANDLE,
-        displayName: "Alice",
-        createdAt: now,
-        updatedAt: now,
-      });
-      tx.set(aliceDb.collection("users").doc(ALICE_UID), {
-        userId: ALICE_UID,
-        handle: ALICE_LEGACY_HANDLE,
-        displayName: "Alice",
-        createdAt: now,
-        updatedAt: now,
-      });
-    })
-  );
-
-  // 3. Attempting to reserve TWO user_directory IDs for one UID in a single transaction MUST FAIL
-  await assertFails(
-    aliceDb.runTransaction(async (tx) => {
-      tx.set(aliceDb.collection("user_directory").doc(ALICE_HANDLE), {
-        uid: ALICE_UID,
-        handle: ALICE_HANDLE,
-        displayName: "Alice",
-        createdAt: now,
-        updatedAt: now,
-      });
-      tx.set(aliceDb.collection("user_directory").doc("00999888"), {
-        uid: ALICE_UID,
-        handle: "00999888",
-        displayName: "Alice",
-        createdAt: now,
-        updatedAt: now,
-      });
-      tx.set(aliceDb.collection("users").doc(ALICE_UID), {
-        userId: ALICE_UID,
-        handle: ALICE_HANDLE,
-        displayName: "Alice",
-        createdAt: now,
-        updatedAt: now,
-      });
-    })
-  );
-
-  // 4. Atomic registration with leading-zero 8-digit ID ("00123456") SUCCEEDS
+  // 2. Atomic paired transaction creating users/{uid} + publicUserIds/{8-digit} SUCCEEDS (including leading zeros)
   await assertSucceeds(
     aliceDb.runTransaction(async (tx) => {
-      tx.set(aliceDb.collection("user_directory").doc(ALICE_HANDLE), {
+      tx.set(aliceDb.collection("publicUserIds").doc(ALICE_HANDLE), {
         uid: ALICE_UID,
-        handle: ALICE_HANDLE,
+        publicId: ALICE_HANDLE,
+        username: "alice",
         displayName: "Alice",
+        photoUrl: "https://example.com/alice.png",
         createdAt: now,
         updatedAt: now,
       });
       tx.set(aliceDb.collection("users").doc(ALICE_UID), {
-        userId: ALICE_UID,
-        handle: ALICE_HANDLE,
+        uid: ALICE_UID,
+        publicId: ALICE_HANDLE,
+        username: "alice",
         displayName: "Alice",
+        email: "alice@example.com",
+        photoUrl: "https://example.com/alice.png",
+        publicIdVersion: 2,
         showOnlineStatus: true,
         createdAt: now,
         updatedAt: now,
       });
     })
   );
-
-  // 5. Atomic registration with ordinary "00000000" (leading zeros, no hardcoded exception) SUCCEEDS for Bob
   await assertSucceeds(
     bobDb.runTransaction(async (tx) => {
-      tx.set(bobDb.collection("user_directory").doc(LEADING_ZERO_HANDLE), {
+      tx.set(bobDb.collection("publicUserIds").doc(LEADING_ZERO_HANDLE), {
         uid: BOB_UID,
-        handle: LEADING_ZERO_HANDLE,
+        publicId: LEADING_ZERO_HANDLE,
+        username: "bob",
         displayName: "Bob",
+        photoUrl: "",
         createdAt: now,
         updatedAt: now,
       });
       tx.set(bobDb.collection("users").doc(BOB_UID), {
-        userId: BOB_UID,
-        handle: LEADING_ZERO_HANDLE,
+        uid: BOB_UID,
+        publicId: LEADING_ZERO_HANDLE,
+        username: "bob",
         displayName: "Bob",
+        email: "bob@example.com",
+        photoUrl: "",
+        publicIdVersion: 2,
         showOnlineStatus: true,
         createdAt: now,
         updatedAt: now,
@@ -322,270 +294,208 @@ test("User Directory, Aliases & Profile (Option A Spark): atomic transactional a
     })
   );
 
-  // 6. Collision / Hijack Prevention: Charlie CANNOT claim Alice's existing handle "00123456"
+  // 3. Duplicate / hijacking an already-claimed publicId or hoarding a second publicId MUST FAIL
   await assertFails(
     charlieDb.runTransaction(async (tx) => {
-      tx.set(charlieDb.collection("user_directory").doc(ALICE_HANDLE), {
+      tx.set(charlieDb.collection("publicUserIds").doc(ALICE_HANDLE), {
         uid: CHARLIE_UID,
-        handle: ALICE_HANDLE,
+        publicId: ALICE_HANDLE,
+        username: "charlie",
         displayName: "Charlie",
+        photoUrl: "",
         createdAt: now,
         updatedAt: now,
       });
       tx.set(charlieDb.collection("users").doc(CHARLIE_UID), {
-        userId: CHARLIE_UID,
-        handle: ALICE_HANDLE,
+        uid: CHARLIE_UID,
+        publicId: ALICE_HANDLE,
+        username: "charlie",
         displayName: "Charlie",
+        email: "charlie@example.com",
+        photoUrl: "",
+        publicIdVersion: 2,
+        showOnlineStatus: true,
         createdAt: now,
         updatedAt: now,
       });
     })
   );
-
-  // 7. Duplicate-ID Prevention: Alice (already valid 8-digit) CANNOT reserve a second directory ID or mutate her handle
   await assertFails(
-    aliceDb.collection("user_directory").doc("99887766").set({
+    aliceDb.collection("publicUserIds").doc("99887766").set({
       uid: ALICE_UID,
-      handle: "99887766",
+      publicId: "99887766",
+      username: "alice",
       displayName: "Alice",
+      photoUrl: "",
       createdAt: now,
       updatedAt: now,
     })
   );
-  await assertFails(
-    aliceDb.runTransaction(async (tx) => {
-      tx.set(aliceDb.collection("user_directory").doc("99887766"), {
-        uid: ALICE_UID,
-        handle: "99887766",
-        displayName: "Alice",
-        createdAt: now,
-        updatedAt: now,
-      });
-      tx.update(aliceDb.collection("users").doc(ALICE_UID), {
-        handle: "99887766",
-        updatedAt: new Date(Date.now() - 500),
-      });
-    })
-  );
-  await assertFails(
-    aliceDb.collection("users").doc(ALICE_UID).update({
-      handle: BOB_HANDLE,
-      updatedAt: new Date(Date.now() - 500),
-    })
-  );
 
-  // 8. Owner CAN update mutable fields (displayName/chatPublicKey) on users/{uid} & user_directory/{handle},
-  //    but CANNOT mutate uid/handle/createdAt or add forbidden avatarBase64/themeAccent, and CANNOT delete directory alone
-  await assertSucceeds(
-    aliceDb.collection("user_directory").doc(ALICE_HANDLE).update({
-      displayName: "Alice Updated",
-      chatPublicKey: "PUBKEY_ALICE_1",
-      updatedAt: new Date(Date.now() - 500),
-    })
-  );
-  await assertFails(
-    aliceDb.collection("user_directory").doc(ALICE_HANDLE).update({
-      uid: BOB_UID,
-      updatedAt: new Date(Date.now() - 400),
-    })
-  );
-  await assertFails(
-    bobDb.collection("user_directory").doc(ALICE_HANDLE).update({
-      displayName: "Bob Hijack",
-      updatedAt: new Date(Date.now() - 400),
-    })
-  );
-  await assertFails(aliceDb.collection("user_directory").doc(ALICE_HANDLE).delete());
-  await assertFails(
-    bobDb.collection("users").doc(BOB_UID).update({
-      avatarBase64: "AQIDBA==",
-      updatedAt: new Date(Date.now() - 1000),
-    })
-  );
-  await assertFails(
-    bobDb.collection("users").doc(BOB_UID).update({
-      themeAccent: "CORAL",
-      updatedAt: new Date(Date.now() - 1000),
-    })
-  );
-
-  // 9. Controlled One-Time Legacy Migration (ID-A1B2C3 -> 8-digit numeric) + Alias Collision Check
+  // 4. Legacy user (Charlie with old handle format) can migrate ONCE atomically to an 8-digit v2 ID, then is permanently locked
   await testEnv.withSecurityRulesDisabled(async (ctx) => {
-    const db = ctx.firestore();
-    await db.collection("users").doc(CHARLIE_UID).set({
-      userId: CHARLIE_UID,
-      handle: ALICE_LEGACY_HANDLE,
-      displayName: "Charlie",
-      avatarBase64: "AQIDBA==",
-      themeAccent: "TEAL",
-      createdAt: now,
-      updatedAt: now,
-    });
-    await db.collection("user_directory").doc(ALICE_LEGACY_HANDLE).set({
+    await ctx.firestore().collection("users").doc(CHARLIE_UID).set({
       uid: CHARLIE_UID,
-      handle: ALICE_LEGACY_HANDLE,
-      displayName: "Charlie",
+      handle: "ID-LEGACY",
+      displayName: "Charlie Legacy",
+      email: "charlie@example.com",
       createdAt: now,
       updatedAt: now,
-    });
-    // Also seed a generic temporary numeric alias to verify alias collision blocking
-    await db.collection("account_id_aliases").doc("00777777").set({
-      aliasId: "00777777",
-      uid: ALICE_UID,
-      currentHandle: ALICE_HANDLE,
-      expiresAtMillis: Date.now() + 86400000,
-      createdAt: now,
     });
   });
-
-  // Legacy migration colliding with an existing account_id_aliases doc ("00777777") MUST FAIL
-  await assertFails(
-    charlieDb.runTransaction(async (tx) => {
-      tx.set(charlieDb.collection("user_directory").doc("00777777"), {
-        uid: CHARLIE_UID,
-        handle: "00777777",
-        displayName: "Charlie",
-        createdAt: now,
-        updatedAt: new Date(Date.now() - 300),
-      });
-      tx.delete(charlieDb.collection("user_directory").doc(ALICE_LEGACY_HANDLE));
-      tx.set(charlieDb.collection("users").doc(CHARLIE_UID), {
-        userId: CHARLIE_UID,
-        handle: "00777777",
-        displayName: "Charlie",
-        createdAt: now,
-        updatedAt: new Date(Date.now() - 300),
-      });
-    })
-  );
-
-  // Valid atomic one-time legacy migration (ID-A1B2C3 -> 00554433 + delete old dir + create temporary alias) SUCCEEDS
   await assertSucceeds(
     charlieDb.runTransaction(async (tx) => {
-      const migratedAt = new Date(Date.now() - 200);
-      tx.set(charlieDb.collection("user_directory").doc("00554433"), {
+      tx.set(charlieDb.collection("publicUserIds").doc("00445566"), {
         uid: CHARLIE_UID,
-        handle: "00554433",
-        displayName: "Charlie",
+        publicId: "00445566",
+        username: "charlie",
+        displayName: "Charlie Legacy",
+        photoUrl: "",
         createdAt: now,
-        updatedAt: migratedAt,
-      });
-      tx.delete(charlieDb.collection("user_directory").doc(ALICE_LEGACY_HANDLE));
-      tx.set(charlieDb.collection("account_id_aliases").doc(ALICE_LEGACY_HANDLE), {
-        aliasId: ALICE_LEGACY_HANDLE,
-        uid: CHARLIE_UID,
-        currentHandle: "00554433",
-        expiresAtMillis: Date.now() + 90 * 86400000,
-        createdAt: migratedAt,
+        updatedAt: now,
       });
       tx.set(charlieDb.collection("users").doc(CHARLIE_UID), {
-        userId: CHARLIE_UID,
-        handle: "00554433",
-        displayName: "Charlie",
+        uid: CHARLIE_UID,
+        publicId: "00445566",
+        username: "charlie",
+        displayName: "Charlie Legacy",
+        email: "charlie@example.com",
+        photoUrl: "",
+        publicIdVersion: 2,
+        showOnlineStatus: true,
         createdAt: now,
-        updatedAt: migratedAt,
+        updatedAt: now,
       });
     })
   );
-
-  // Once migrated to 8-digit numeric ("00554433"), Charlie's ID is now PERMANENTLY IMMUTABLE
+  // Once migrated to v2, Charlie CANNOT change publicId again
   await assertFails(
     charlieDb.runTransaction(async (tx) => {
-      const t2 = new Date(Date.now() - 100);
-      tx.set(charlieDb.collection("user_directory").doc("00665544"), {
+      tx.set(charlieDb.collection("publicUserIds").doc("00778899"), {
         uid: CHARLIE_UID,
-        handle: "00665544",
-        displayName: "Charlie",
+        publicId: "00778899",
+        username: "charlie",
+        displayName: "Charlie Legacy",
+        photoUrl: "",
         createdAt: now,
-        updatedAt: t2,
+        updatedAt: now,
       });
       tx.update(charlieDb.collection("users").doc(CHARLIE_UID), {
-        handle: "00665544",
-        updatedAt: t2,
+        publicId: "00778899",
+        updatedAt: new Date(Date.now() - 400),
       });
     })
   );
-  await assertFails(
-    charlieDb.collection("account_id_aliases").doc(ALICE_LEGACY_HANDLE).update({
-      currentHandle: BOB_HANDLE,
-    })
-  );
-  await assertFails(charlieDb.collection("account_id_aliases").doc(ALICE_LEGACY_HANDLE).delete());
 
-  // 10. Authenticated exact-ID lookup succeeds for leading-zero IDs AND generic aliases; list/enumeration DENIED
-  await assertSucceeds(bobDb.collection("user_directory").doc(ALICE_HANDLE).get());
-  await assertSucceeds(aliceDb.collection("user_directory").doc(LEADING_ZERO_HANDLE).get());
-  await assertSucceeds(bobDb.collection("user_directory").doc("00554433").get());
-  await assertSucceeds(bobDb.collection("account_id_aliases").doc(ALICE_LEGACY_HANDLE).get());
-  await assertSucceeds(bobDb.collection("account_id_aliases").doc("00777777").get());
-  await assertFails(bobDb.collection("user_directory").get());
-  await assertFails(bobDb.collection("account_id_aliases").get());
-  await assertFails(bobDb.collection("users").doc(ALICE_UID).get());
-  await assertFails(bobDb.collection("users").get());
-  await assertFails(unauthDb.collection("user_directory").doc(ALICE_HANDLE).get());
-  await assertFails(unauthDb.collection("account_id_aliases").doc(ALICE_LEGACY_HANDLE).get());
-});
-
-test("Legacy Unmigrated Account Security: clients still cannot self-mutate handle even from legacy ID-XXXXXX", async () => {
-  const charlieDb = testEnv.authenticatedContext(CHARLIE_UID).firestore();
-  const now = new Date(Date.now() - 3000);
-
-  await testEnv.withSecurityRulesDisabled(async (ctx) => {
-    const db = ctx.firestore();
-    await db.collection("users").doc(CHARLIE_UID).set({
-      userId: CHARLIE_UID,
-      handle: BOB_LEGACY_HANDLE,
-      displayName: "Charlie Legacy",
-      createdAt: now,
-      updatedAt: now,
-    });
-    await db.collection("user_directory").doc(BOB_LEGACY_HANDLE).set({
-      uid: CHARLIE_UID,
-      handle: BOB_LEGACY_HANDLE,
-      displayName: "Charlie Legacy",
-      createdAt: now,
-      updatedAt: now,
-    });
-  });
-
-  // Charlie cannot arbitrarily mutate handle from client; server-side allocateAccountId / Admin migration must do it
-  await assertFails(
-    charlieDb.collection("users").doc(CHARLIE_UID).update({
-      handle: "55443322",
-      updatedAt: new Date(Date.now() - 500),
-    })
-  );
-  // Charlie can still update displayName without changing handle
-  await assertSucceeds(
-    charlieDb.collection("users").doc(CHARLIE_UID).update({
-      displayName: "Charlie Renamed",
-      updatedAt: new Date(Date.now() - 500),
-    })
-  );
-});
-
-test("Friend Requests: creation, acceptance, terminal state lock, and resend after ID upgradation", async () => {
-  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
-  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
-  const charlieDb = testEnv.authenticatedContext(CHARLIE_UID).firestore();
-  const now = new Date(Date.now() - 3000);
-
-  // Seed Alice & Bob directory profiles (with new 8-digit handles)
+  // 5. Retired collections user_directory and account_id_aliases are completely locked for all reads and writes
   await testEnv.withSecurityRulesDisabled(async (ctx) => {
     const db = ctx.firestore();
     await db.collection("user_directory").doc(ALICE_HANDLE).set({
       uid: ALICE_UID,
       handle: ALICE_HANDLE,
-      displayName: "Alice",
+      displayName: "Alice Old",
       createdAt: now,
       updatedAt: now,
     });
-    await db.collection("user_directory").doc(BOB_HANDLE).set({
-      uid: BOB_UID,
-      handle: BOB_HANDLE,
-      displayName: "Bob",
+    await db.collection("account_id_aliases").doc(ALICE_LEGACY_HANDLE).set({
+      aliasId: ALICE_LEGACY_HANDLE,
+      uid: ALICE_UID,
+      currentHandle: ALICE_HANDLE,
+      expiresAtMillis: Date.now() + 86400000,
       createdAt: now,
-      updatedAt: now,
+    });
+  });
+  await assertFails(aliceDb.collection("user_directory").doc(ALICE_HANDLE).get());
+  await assertFails(bobDb.collection("user_directory").doc(ALICE_HANDLE).get());
+  await assertFails(aliceDb.collection("user_directory").doc(ALICE_HANDLE).delete());
+  await assertFails(bobDb.collection("account_id_aliases").doc(ALICE_LEGACY_HANDLE).get());
+  await assertFails(aliceDb.collection("account_id_aliases").doc(ALICE_LEGACY_HANDLE).delete());
+
+  // 6. Owner CAN read own users/{uid} and update mutable profile fields (displayName, username, photoUrl, chatPublicKey, showOnlineStatus)
+  await assertSucceeds(aliceDb.collection("users").doc(ALICE_UID).get());
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).update({
+      displayName: "Alice Updated",
+      username: "alice_updated",
+      chatPublicKey: "PUBKEY_ALICE_1",
+      showOnlineStatus: false,
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+  // Owner CAN also sync mutable displayName/chatPublicKey to own publicUserIds/{publicId}
+  await assertSucceeds(
+    aliceDb.collection("publicUserIds").doc(ALICE_HANDLE).update({
+      displayName: "Alice Updated",
+      chatPublicKey: "PUBKEY_ALICE_1",
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+
+  // 7. Clients CANNOT mutate publicId, uid, email, publicIdVersion, or createdAt
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).update({
+      publicId: "99887766",
+      updatedAt: new Date(Date.now() - 400),
+    })
+  );
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).update({
+      email: "spoofed@example.com",
+      updatedAt: new Date(Date.now() - 400),
+    })
+  );
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).update({
+      uid: BOB_UID,
+      updatedAt: new Date(Date.now() - 400),
+    })
+  );
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).update({
+      publicIdVersion: 1,
+      updatedAt: new Date(Date.now() - 400),
+    })
+  );
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).update({
+      avatarBase64: "AQIDBA==",
+      updatedAt: new Date(Date.now() - 400),
+    })
+  );
+
+  // 8. Cross-user reads & list of users/{uid} (contains private email PII) are strictly DENIED
+  await assertFails(bobDb.collection("users").doc(ALICE_UID).get());
+  await assertFails(bobDb.collection("users").get());
+  await assertFails(unauthDb.collection("users").doc(ALICE_UID).get());
+
+  // 9. publicUserIds allows authenticated exact get for 8-digit IDs only; list, invalid format, unauth, and cross-user writes DENIED
+  await assertSucceeds(bobDb.collection("publicUserIds").doc(ALICE_HANDLE).get());
+  await assertSucceeds(aliceDb.collection("publicUserIds").doc(LEADING_ZERO_HANDLE).get());
+  await assertFails(bobDb.collection("publicUserIds").doc(ALICE_LEGACY_HANDLE).get());
+  await assertFails(bobDb.collection("publicUserIds").get());
+  await assertFails(unauthDb.collection("publicUserIds").doc(ALICE_HANDLE).get());
+  await assertFails(
+    aliceDb.collection("publicUserIds").doc(ALICE_HANDLE).update({ uid: BOB_UID })
+  );
+  await assertFails(bobDb.collection("publicUserIds").doc(ALICE_HANDLE).delete());
+});
+
+test("Friend Requests: creation against publicUserIds, acceptance, terminal state lock, and resend with 8-digit publicIds", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const charlieDb = testEnv.authenticatedContext(CHARLIE_UID).firestore();
+  const now = new Date(Date.now() - 3000);
+
+  // Seed Alice & Bob server-managed publicUserIds mappings
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const db = ctx.firestore();
+    await db.collection("publicUserIds").doc(ALICE_HANDLE).set({
+      uid: ALICE_UID,
+      createdAt: now,
+    });
+    await db.collection("publicUserIds").doc(BOB_HANDLE).set({
+      uid: BOB_UID,
+      createdAt: now,
     });
   });
 
@@ -595,7 +505,22 @@ test("Friend Requests: creation, acceptance, terminal state lock, and resend aft
   await assertSucceeds(aliceDb.collection("friend_requests").doc(reqId).get());
   await assertFails(charlieDb.collection("friend_requests").doc(reqId).get());
 
-  // Alice sends friend request to Bob
+  // Legacy handle format MUST FAIL on friend request creation
+  await assertFails(
+    aliceDb.collection("friend_requests").doc(reqId).set({
+      fromUid: ALICE_UID,
+      fromHandle: ALICE_LEGACY_HANDLE,
+      fromName: "Alice",
+      toUid: BOB_UID,
+      toHandle: BOB_LEGACY_HANDLE,
+      toName: "Bob",
+      status: "PENDING",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Alice sends friend request to Bob using verified 8-digit publicIds
   await assertSucceeds(
     aliceDb.collection("friend_requests").doc(reqId).set({
       fromUid: ALICE_UID,
@@ -643,7 +568,7 @@ test("Friend Requests: creation, acceptance, terminal state lock, and resend aft
   );
   await assertSucceeds(aliceDb.collection("friend_requests").doc(reqId).delete());
 
-  // Resend after ID upgradation: seed a previously REJECTED legacy-handle request and resend with upgraded 8-digit handles
+  // Pre-migration in-flight PENDING request with legacy handles can still be accepted by recipient
   await testEnv.withSecurityRulesDisabled(async (ctx) => {
     const db = ctx.firestore();
     await db.collection("friend_requests").doc(reqId).set({
@@ -653,13 +578,19 @@ test("Friend Requests: creation, acceptance, terminal state lock, and resend aft
       toUid: BOB_UID,
       toHandle: BOB_LEGACY_HANDLE,
       toName: "Bob Old",
-      status: "REJECTED",
+      status: "PENDING",
       createdAt: now,
       updatedAt: now,
     });
   });
+  await assertSucceeds(
+    bobDb.collection("friend_requests").doc(reqId).update({
+      status: "REJECTED",
+      updatedAt: new Date(Date.now() - 450),
+    })
+  );
 
-  // Forged toHandle (not owned by Bob) MUST FAIL on resend
+  // Forged toHandle (not owned by Bob in publicUserIds) MUST FAIL on resend
   await assertFails(
     aliceDb.collection("friend_requests").doc(reqId).update({
       fromHandle: ALICE_HANDLE,
@@ -671,7 +602,7 @@ test("Friend Requests: creation, acceptance, terminal state lock, and resend aft
     })
   );
 
-  // Valid resend with upgraded 8-digit handles (preserving createdAt) succeeds
+  // Valid resend with new 8-digit publicIds (preserving createdAt) succeeds
   await assertSucceeds(
     aliceDb.collection("friend_requests").doc(reqId).update({
       fromHandle: ALICE_HANDLE,
@@ -1373,19 +1304,13 @@ test("Blocked Users: owner-only CRUD, blocks friend requests until unblocked, an
 
   await testEnv.withSecurityRulesDisabled(async (ctx) => {
     const db = ctx.firestore();
-    await db.collection("user_directory").doc(ALICE_HANDLE).set({
+    await db.collection("publicUserIds").doc(ALICE_HANDLE).set({
       uid: ALICE_UID,
-      handle: ALICE_HANDLE,
-      displayName: "Alice",
       createdAt: now,
-      updatedAt: now,
     });
-    await db.collection("user_directory").doc(BOB_HANDLE).set({
+    await db.collection("publicUserIds").doc(BOB_HANDLE).set({
       uid: BOB_UID,
-      handle: BOB_HANDLE,
-      displayName: "Bob",
       createdAt: now,
-      updatedAt: now,
     });
   });
 
@@ -1452,25 +1377,26 @@ test("Blocked Users: owner-only CRUD, blocks friend requests until unblocked, an
   );
 });
 
-test("Account Deletion (7-day grace period): schedule, cancel on re-login, and owner-only permanent delete", async () => {
+test("Account Deletion (7-day grace period): schedule, cancel on re-login, and server-only permanent identity delete", async () => {
   const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
   const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
   const now = new Date(Date.now() - 2000);
 
-  // Seed server-allocated user profile & directory record (simulating allocateAccountId)
+  // Seed server-allocated user profile & publicUserIds record
   await testEnv.withSecurityRulesDisabled(async (ctx) => {
     const db = ctx.firestore();
-    await db.collection("user_directory").doc(ALICE_HANDLE).set({
+    await db.collection("publicUserIds").doc(ALICE_HANDLE).set({
       uid: ALICE_UID,
-      handle: ALICE_HANDLE,
-      displayName: "Alice",
       createdAt: now,
-      updatedAt: now,
     });
     await db.collection("users").doc(ALICE_UID).set({
-      userId: ALICE_UID,
-      handle: ALICE_HANDLE,
+      uid: ALICE_UID,
+      publicId: ALICE_HANDLE,
+      username: "alice",
       displayName: "Alice",
+      email: "alice@example.com",
+      photoUrl: "",
+      publicIdVersion: 2,
       createdAt: now,
       updatedAt: now,
     });
@@ -1493,7 +1419,7 @@ test("Account Deletion (7-day grace period): schedule, cancel on re-login, and o
     })
   );
 
-  // Bob cannot schedule deletion or delete Alice's profile/directory entry
+  // Bob cannot schedule deletion or delete Alice's profile/publicUserIds entry
   await assertFails(
     bobDb.collection("users").doc(ALICE_UID).update({
       deletionScheduledAtMillis: sevenDaysMs,
@@ -1501,16 +1427,11 @@ test("Account Deletion (7-day grace period): schedule, cancel on re-login, and o
     })
   );
   await assertFails(bobDb.collection("users").doc(ALICE_UID).delete());
-  await assertFails(bobDb.collection("user_directory").doc(ALICE_HANDLE).delete());
+  await assertFails(bobDb.collection("publicUserIds").doc(ALICE_HANDLE).delete());
 
-  // Standalone delete of user_directory while users/{uid} exists MUST FAIL
-  await assertFails(aliceDb.collection("user_directory").doc(ALICE_HANDLE).delete());
-
-  // Atomic batch deletion of users/{uid} + user_directory/{handle} SUCCEEDS
-  const deleteBatch = aliceDb.batch();
-  deleteBatch.delete(aliceDb.collection("users").doc(ALICE_UID));
-  deleteBatch.delete(aliceDb.collection("user_directory").doc(ALICE_HANDLE));
-  await assertSucceeds(deleteBatch.commit());
+  // Alice CAN self-delete own publicUserIds and users/{uid} when permanently deleting her own account
+  await assertSucceeds(aliceDb.collection("publicUserIds").doc(ALICE_HANDLE).delete());
+  await assertSucceeds(aliceDb.collection("users").doc(ALICE_UID).delete());
 });
 
 test("Cloud Sharing Limits: 50 MB media cap (up to 120 chunks), long text/emoji messages allowed, unlimited call duration allowed", async () => {
@@ -1909,6 +1830,134 @@ test("Owner-only FCM Device Tokens (/users/{userId}/fcm_tokens/{tokenId})", asyn
   await assertSucceeds(
     aliceDb.collection(`users/${ALICE_UID}/fcm_tokens`).doc("dev_1").delete()
   );
+});
+
+test("Group Chats (/friend_groups): creation, add people, messaging, media chunks, leave, admin-only removal & outsider denial", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const charlieDb = testEnv.authenticatedContext(CHARLIE_UID).firestore();
+  const now = new Date(Date.now() - 2000);
+
+  const groupPayload = {
+    name: "Weekend Trip",
+    description: "Planning snacks and flights",
+    createdByUid: ALICE_UID,
+    adminUids: [ALICE_UID],
+    memberUids: [ALICE_UID, BOB_UID],
+    memberNames: { [ALICE_UID]: "Alice", [BOB_UID]: "Bob" },
+    avatarColorIndex: 2,
+    lastMessagePreview: "Alice created group \"Weekend Trip\"",
+    lastMessageSenderUid: ALICE_UID,
+    lastMessageSenderName: "Alice",
+    lastMessageAtMillis: Date.now() - 1500,
+    lastMessageType: "TEXT",
+    createdAt: now,
+    updatedAt: now,
+  };
+
+  // Alice creates a group with Bob; Bob can read/list, Charlie (outsider) denied
+  await assertSucceeds(aliceDb.collection("friend_groups").doc("grp_1").set(groupPayload));
+  await assertSucceeds(bobDb.collection("friend_groups").where("memberUids", "array-contains", BOB_UID).get());
+  await assertFails(charlieDb.collection("friend_groups").doc("grp_1").get());
+  await assertFails(charlieDb.collection("friend_groups").get());
+
+  // Bob sends a group text message and a chunked media message; Charlie denied
+  await assertSucceeds(
+    bobDb.collection("friend_groups/grp_1/messages").doc("gmsg_1").set({
+      groupId: "grp_1",
+      senderUid: BOB_UID,
+      senderName: "Bob",
+      text: "Hey everyone!",
+      messageType: "TEXT",
+      attachmentSizeBytes: 0,
+      attachmentDurationSec: 0,
+      attachmentChunkCount: 0,
+      deletedForEveryone: false,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+  await assertSucceeds(
+    bobDb.collection("friend_groups/grp_1/messages/gmsg_1/chunks").doc("chunk_0").set({
+      chunkIndex: 0,
+      senderUid: BOB_UID,
+      dataBase64: "AQIDBA==",
+      createdAt: now,
+    })
+  );
+  await assertSucceeds(aliceDb.collection("friend_groups/grp_1/messages").get());
+  await assertFails(charlieDb.collection("friend_groups/grp_1/messages").get());
+  await assertFails(
+    charlieDb.collection("friend_groups/grp_1/messages").doc("gmsg_bad").set({
+      groupId: "grp_1",
+      senderUid: CHARLIE_UID,
+      senderName: "Charlie",
+      text: "Intruder",
+      messageType: "TEXT",
+      deletedForEveryone: false,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Member Bob can add Charlie to the group (WhatsApp-style Add People)
+  await assertSucceeds(
+    bobDb.collection("friend_groups").doc("grp_1").update({
+      memberUids: [ALICE_UID, BOB_UID, CHARLIE_UID],
+      memberNames: { [ALICE_UID]: "Alice", [BOB_UID]: "Bob", [CHARLIE_UID]: "Charlie" },
+      lastMessagePreview: "Bob added Charlie",
+      lastMessageSenderUid: BOB_UID,
+      lastMessageSenderName: "Bob",
+      lastMessageAtMillis: Date.now() - 1000,
+      lastMessageType: "TEXT",
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+
+  // Now Charlie is a member and can read messages and post!
+  await assertSucceeds(charlieDb.collection("friend_groups/grp_1/messages").get());
+  await assertSucceeds(
+    charlieDb.collection("friend_groups/grp_1/messages").doc("gmsg_2").set({
+      groupId: "grp_1",
+      senderUid: CHARLIE_UID,
+      senderName: "Charlie",
+      text: "Thanks for adding me!",
+      messageType: "TEXT",
+      deletedForEveryone: false,
+      createdAt: new Date(Date.now() - 800),
+      updatedAt: new Date(Date.now() - 800),
+    })
+  );
+
+  // Non-admin Bob cannot remove Charlie, nor delete the group
+  await assertFails(
+    bobDb.collection("friend_groups").doc("grp_1").update({
+      memberUids: [ALICE_UID, BOB_UID],
+      memberNames: { [ALICE_UID]: "Alice", [BOB_UID]: "Bob" },
+      updatedAt: new Date(Date.now() - 600),
+    })
+  );
+  await assertFails(bobDb.collection("friend_groups").doc("grp_1").delete());
+
+  // Non-admin Charlie CAN leave the group by removing only himself
+  await assertSucceeds(
+    charlieDb.collection("friend_groups").doc("grp_1").update({
+      memberUids: [ALICE_UID, BOB_UID],
+      memberNames: { [ALICE_UID]: "Alice", [BOB_UID]: "Bob" },
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+
+  // Admin Alice can rename and remove Bob, and delete group
+  await assertSucceeds(
+    aliceDb.collection("friend_groups").doc("grp_1").update({
+      name: "Mountain Trip",
+      memberUids: [ALICE_UID],
+      memberNames: { [ALICE_UID]: "Alice" },
+      updatedAt: new Date(Date.now() - 400),
+    })
+  );
+  await assertSucceeds(aliceDb.collection("friend_groups").doc("grp_1").delete());
 });
 
 

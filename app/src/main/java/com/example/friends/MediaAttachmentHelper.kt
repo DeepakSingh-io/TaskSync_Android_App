@@ -388,11 +388,12 @@ object MediaAttachmentHelper {
         id: String,
         originalName: String,
         mimeType: String
-    ): File {
-        val dir = File(context.filesDir, "chat_media_saved").apply { mkdirs() }
-        val safeName = sanitizeFileName(originalName, mimeType)
-        return File(dir, "${id.take(24)}_$safeName")
-    }
+    ): File = com.example.storage.AppLocalStorageManager.createPersistentMediaFileTarget(
+        context = context,
+        id = id,
+        originalName = originalName,
+        mimeType = mimeType
+    )
 
     fun writeTempMediaFile(
         context: Context,

@@ -124,18 +124,6 @@ class ChatCryptoManager(
         }.getOrDefault(false)
     }
 
-    fun getCustomPassphrase(chatId: String): String {
-        return prefs.getString("pass_$chatId", "") ?: ""
-    }
-
-    fun setCustomPassphrase(chatId: String, passphrase: String) {
-        val clean = passphrase.trim()
-        if (clean.isEmpty()) {
-            prefs.edit().remove("pass_$chatId").apply()
-        } else {
-            prefs.edit().putString("pass_$chatId", clean).apply()
-        }
-    }
 
     fun getCachedPeerPublicKey(peerUid: String): String? {
         if (peerUid.isBlank()) return null
@@ -159,8 +147,7 @@ class ChatCryptoManager(
         peerPublicKeyB64: String?,
         plaintext: String
     ): Result<Pair<String, String>> = runCatching {
-        val customPass = getCustomPassphrase(chatId)
-        val (aesKey, mode) = deriveChatAesKey(chatId, peerPublicKeyB64, customPass)
+        val (aesKey, mode) = deriveChatAesKey(chatId, peerPublicKeyB64)
         val iv = ByteArray(GCM_IV_LENGTH).also { secureRandom.nextBytes(it) }
         val cipher = Cipher.getInstance(AES_GCM)
         cipher.init(Cipher.ENCRYPT_MODE, aesKey, GCMParameterSpec(GCM_TAG_BITS, iv))
@@ -171,7 +158,7 @@ class ChatCryptoManager(
     }
 
     /**
-     * Decrypts a Base64 AES-256-GCM message using either ECDH P-256 or custom shared passphrase.
+     * Decrypts a Base64 AES-256-GCM message using automatic ECDH P-256 keys.
      */
     fun decryptMessage(
         chatId: String,
@@ -179,18 +166,8 @@ class ChatCryptoManager(
         ciphertextB64: String,
         encryptionMode: String
     ): String {
-        val customPass = getCustomPassphrase(chatId)
         return runCatching {
-            val aesKey = when (encryptionMode) {
-                MODE_PASSPHRASE -> {
-                    require(customPass.isNotEmpty()) { "Passphrase required" }
-                    derivePassphraseKey(chatId, customPass)
-                }
-                else -> {
-                    val (key, _) = deriveChatAesKey(chatId, peerPublicKeyB64, customPass)
-                    key
-                }
-            }
+            val (aesKey, _) = deriveChatAesKey(chatId, peerPublicKeyB64)
             val raw = Base64.decode(ciphertextB64, Base64.NO_WRAP)
             require(raw.size > GCM_IV_LENGTH + 16) { "Payload too short" }
             val iv = raw.copyOfRange(0, GCM_IV_LENGTH)
@@ -200,11 +177,7 @@ class ChatCryptoManager(
             cipher.updateAAD(chatId.toByteArray(Charsets.UTF_8))
             String(cipher.doFinal(body), Charsets.UTF_8)
         }.getOrElse {
-            if (encryptionMode == MODE_PASSPHRASE) {
-                "🔒 Encrypted with custom passphrase — tap key icon to unlock"
-            } else {
-                "🔒 Encrypted message (keys syncing or older key)"
-            }
+            "🔒 Encrypted message (keys syncing or older key)"
         }
     }
 
@@ -216,8 +189,7 @@ class ChatCryptoManager(
         peerPublicKeyB64: String?,
         plainBytes: ByteArray
     ): Result<Pair<String, String>> = runCatching {
-        val customPass = getCustomPassphrase(chatId)
-        val (aesKey, mode) = deriveChatAesKey(chatId, peerPublicKeyB64, customPass)
+        val (aesKey, mode) = deriveChatAesKey(chatId, peerPublicKeyB64)
         val iv = ByteArray(GCM_IV_LENGTH).also { secureRandom.nextBytes(it) }
         val cipher = Cipher.getInstance(AES_GCM)
         cipher.init(Cipher.ENCRYPT_MODE, aesKey, GCMParameterSpec(GCM_TAG_BITS, iv))
@@ -235,17 +207,7 @@ class ChatCryptoManager(
         ciphertextB64: String,
         encryptionMode: String
     ): Result<ByteArray> = runCatching {
-        val customPass = getCustomPassphrase(chatId)
-        val aesKey = when (encryptionMode) {
-            MODE_PASSPHRASE -> {
-                require(customPass.isNotEmpty()) { "Passphrase required to decrypt attachment." }
-                derivePassphraseKey(chatId, customPass)
-            }
-            else -> {
-                val (key, _) = deriveChatAesKey(chatId, peerPublicKeyB64, customPass)
-                key
-            }
-        }
+        val (aesKey, _) = deriveChatAesKey(chatId, peerPublicKeyB64)
         val raw = Base64.decode(ciphertextB64, Base64.NO_WRAP)
         require(raw.size > GCM_IV_LENGTH + 16) { "Encrypted media payload too short." }
         val iv = raw.copyOfRange(0, GCM_IV_LENGTH)
@@ -258,14 +220,10 @@ class ChatCryptoManager(
 
     private fun deriveChatAesKey(
         chatId: String,
-        peerPublicKeyB64: String?,
-        customPassphrase: String
+        peerPublicKeyB64: String?
     ): Pair<SecretKey, String> {
-        if (customPassphrase.isNotEmpty()) {
-            return derivePassphraseKey(chatId, customPassphrase) to MODE_PASSPHRASE
-        }
         require(!peerPublicKeyB64.isNullOrBlank()) {
-            "Peer's encryption key is not published yet. Ask them to open Chats once, or set a Custom Passphrase."
+            "Peer's encryption key is not published yet. Ask them to open Chats once."
         }
         val myPrivateKey = getOrCreateKeyPair().private
         val peerPublicBytes = Base64.decode(peerPublicKeyB64, Base64.NO_WRAP)
@@ -285,19 +243,6 @@ class ChatCryptoManager(
         sharedSecret.fill(0)
 
         return SecretKeySpec(keyBytes, "AES") to MODE_ECDH
-    }
-
-    private fun derivePassphraseKey(chatId: String, passphrase: String): SecretKey {
-        val salt = MessageDigest.getInstance("SHA-256")
-            .digest("TaskSync-PassChat-$chatId".toByteArray(Charsets.UTF_8))
-            .copyOf(16)
-        val spec = PBEKeySpec(passphrase.toCharArray(), salt, 60_000, 256)
-        return try {
-            val factory = SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256")
-            SecretKeySpec(factory.generateSecret(spec).encoded, "AES")
-        } finally {
-            spec.clearPassword()
-        }
     }
 
     private fun deriveAccountWrapKey(salt: ByteArray): SecretKey {

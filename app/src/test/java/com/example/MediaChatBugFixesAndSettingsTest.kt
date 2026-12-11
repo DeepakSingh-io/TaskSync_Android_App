@@ -21,8 +21,6 @@ import com.example.notifications.NotificationSettingsStore
 import com.example.notifications.PushRoutingStateStore
 import com.example.notifications.SocialNotificationHelper
 import com.example.settings.AppSettingsStore
-import com.example.settings.MediaDisplayResolution
-import com.example.settings.ProfileVisibility
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -217,14 +215,14 @@ class MediaChatBugFixesAndSettingsTest {
     }
 
     @Test
-    fun incomingCallPush_deduplicates_handlesSilenceUnknown_staleMissed_andCancellation() {
+    fun incomingCallPush_deduplicates_handlesIncomingAlerts_staleMissed_andCancellation() {
         val now = 1_700_000_100_000L
         PushRoutingStateStore.setActiveSignedInUid(context, "user_me")
         PushRoutingStateStore.updateFriendUids(context, "user_me", setOf("friend_caller"))
         NotificationSettingsStore.save(context, NotificationPreferences(incomingCallAlerts = true))
         CallSettingsStore.saveCommunicationPreferences(
             context,
-            CommunicationPreferences(allowIncomingCalls = true, silenceUnknownCallers = true)
+            CommunicationPreferences(allowIncomingCalls = true)
         )
 
         // 1. Fresh incoming call from known friend
@@ -261,22 +259,22 @@ class MediaChatBugFixesAndSettingsTest {
         )
         assertEquals("IGNORED_DUPLICATE_CALL", dupCall)
 
-        // 3. Unknown caller is silenced when silenceUnknownCallers is enabled
-        val unknownCall = MediaChatMessagingService.handleIncomingFcmData(
+        // 3. Another caller also rings normally now that Silence Unknown Callers has been removed
+        val secondCall = MediaChatMessagingService.handleIncomingFcmData(
             context = context,
             data = mapOf(
                 "type" to MediaChatMessagingService.TYPE_INCOMING_CALL,
                 "calleeUid" to "user_me",
-                "callId" to "call_unknown_102",
+                "callId" to "call_caller_102",
                 "callerUid" to "stranger_99",
-                "callerName" to "Unknown",
+                "callerName" to "Alex",
                 "callType" to "AUDIO",
                 "createdAtMillis" to (now - 1_000L).toString()
             ),
             nowMillis = now,
             signedInUidOverride = "user_me"
         )
-        assertEquals("NOTIFIED_CALL_SILENCED_UNKNOWN", unknownCall)
+        assertEquals("NOTIFIED_CALL", secondCall)
 
         // 4. Stale call (> 50s old) posts Missed Call instead of ringing
         notificationManager.cancelAll()
@@ -349,41 +347,39 @@ class MediaChatBugFixesAndSettingsTest {
 
     @Test
     fun notificationAndCallAndAppSettings_persistReorganizedFieldsCleanly() {
-        val prefsBoth = NotificationPreferences(chatMessageAlerts = true, incomingCallAlerts = true)
-        assertEquals(2, prefsBoth.activeCategoryCount)
+        val defaultNotif = NotificationPreferences()
+        assertTrue(defaultNotif.incomingCallAlerts)
+        assertEquals(2, defaultNotif.activeCategoryCount)
         val prefsOne = NotificationPreferences(chatMessageAlerts = true, incomingCallAlerts = false)
         assertEquals(1, prefsOne.activeCategoryCount)
+
+        val defaultComm = CallSettingsStore.loadCommunicationPreferences(context)
+        assertTrue(defaultComm.startAudioOnSpeaker)
+        assertTrue(defaultComm.startVideoWithCameraEnabled)
+        assertTrue(defaultComm.allowIncomingCalls)
 
         CallSettingsStore.saveCommunicationPreferences(
             context,
             CommunicationPreferences(
-                startAudioOnSpeaker = true,
+                startAudioOnSpeaker = false,
                 startVideoWithCameraEnabled = false,
                 vibrateOnIncomingCall = false,
-                silenceUnknownCallers = false,
-                mediaShareQuality = MediaShareQuality.HIGH,
-                preserveOriginalFilenames = false
+                allowIncomingCalls = true
             )
         )
         val reloadedComm = CallSettingsStore.loadCommunicationPreferences(context)
-        assertTrue(reloadedComm.startAudioOnSpeaker)
+        assertFalse(reloadedComm.startAudioOnSpeaker)
         assertFalse(reloadedComm.startVideoWithCameraEnabled)
         assertFalse(reloadedComm.vibrateOnIncomingCall)
-        assertFalse(reloadedComm.silenceUnknownCallers)
-        assertEquals(MediaShareQuality.HIGH, reloadedComm.mediaShareQuality)
-        assertFalse(reloadedComm.preserveOriginalFilenames)
+        assertTrue(reloadedComm.allowIncomingCalls)
 
         val updatedApp = AppSettingsStore.update(context) {
             it.copy(
-                mediaDisplayResolution = MediaDisplayResolution.HIGH,
-                profileVisibility = ProfileVisibility.SELECTED_FRIENDS,
-                selectedProfileViewerUids = setOf("uid_1", "uid_2"),
+                dataSaverEnabled = true,
                 readReceiptsEnabled = false
             )
         }
-        assertEquals(MediaDisplayResolution.HIGH, updatedApp.mediaDisplayResolution)
-        assertEquals(ProfileVisibility.SELECTED_FRIENDS, updatedApp.profileVisibility)
-        assertEquals(setOf("uid_1", "uid_2"), updatedApp.selectedProfileViewerUids)
+        assertTrue(updatedApp.dataSaverEnabled)
         assertFalse(updatedApp.readReceiptsEnabled)
 
         val storage = AppSettingsStore.computeStorageBreakdown(context, "user_me")

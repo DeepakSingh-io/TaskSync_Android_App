@@ -110,7 +110,7 @@ import com.example.friends.StatusInteraction
 import com.example.friends.StatusMediaType
 import com.example.friends.UserPresence
 import com.example.settings.LocalAppSettings
-import com.example.settings.MediaResolutionPolicy
+import com.example.settings.MediaDisplayBounds
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -475,7 +475,7 @@ fun FullScreenStatusViewer(
                             }
                             loadedMediaFile != null -> {
                                 val statusSettings = LocalAppSettings.current
-                                val maxPx = MediaResolutionPolicy.imagePreviewMaxPx(statusSettings.mediaDisplayResolution)
+                                val maxPx = MediaDisplayBounds.imagePreviewMaxPx(statusSettings.dataSaverEnabled)
                                 val imageReq = remember(loadedMediaFile!!.absolutePath, maxPx) {
                                     ImageRequest.Builder(context)
                                         .data(loadedMediaFile)

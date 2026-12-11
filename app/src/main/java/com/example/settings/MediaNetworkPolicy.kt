@@ -5,12 +5,10 @@ import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.os.Build
 import com.example.friends.ChatMessageType
-import com.example.friends.UserDirectoryEntry
-import com.example.friends.UserPresence
 
 /**
- * Network transport classification used for Wi-Fi vs. Mobile Data auto-download
- * and background-data enforcement.
+ * Network transport classification used for Data Saver auto-download enforcement
+ * and Android background-data restriction checks.
  */
 enum class ActiveNetworkKind {
     OFFLINE,
@@ -27,114 +25,8 @@ data class DeviceNetworkState(
 )
 
 /**
- * Evaluates and enforces Profile Visibility (`EVERYONE`, `MUTUAL_FRIENDS`, `SELECTED_FRIENDS`)
- * consistently across the Firestore data-access layer (`user_directory`, `user_presence`,
- * `account_preferences`) and local view models.
- */
-object ProfileVisibilityPolicy {
-
-    const val MAX_SELECTED_VIEWERS = 100
-
-    fun normalizeSelectedViewers(
-        ownerUid: String,
-        selectedViewerUids: Collection<String>
-    ): List<String> {
-        return selectedViewerUids
-            .asSequence()
-            .map { it.trim() }
-            .filter { it.isNotBlank() && it != ownerUid }
-            .distinct()
-            .take(MAX_SELECTED_VIEWERS)
-            .toList()
-    }
-
-    /**
-     * Computes the exact `viewerUids` written to `user_presence/{ownerUid}` so Firestore rules
-     * enforce who can read live online status, last-seen, and profile updates server-side.
-     */
-    fun computePresenceViewerUids(
-        ownerUid: String,
-        visibility: ProfileVisibility,
-        friendUids: Collection<String>,
-        selectedViewerUids: Collection<String>
-    ): List<String> {
-        if (ownerUid.isBlank()) return emptyList()
-        val distinctFriends = friendUids
-            .asSequence()
-            .map { it.trim() }
-            .filter { it.isNotBlank() && it != ownerUid }
-            .distinct()
-            .toList()
-
-        val permittedPeers = when (visibility) {
-            ProfileVisibility.EVERYONE,
-            ProfileVisibility.MUTUAL_FRIENDS -> distinctFriends
-            ProfileVisibility.SELECTED_FRIENDS -> {
-                val allowedSet = normalizeSelectedViewers(ownerUid, selectedViewerUids).toSet()
-                distinctFriends.filter { it in allowedSet }
-            }
-        }
-        return (listOf(ownerUid) + permittedPeers).distinct().take(MAX_SELECTED_VIEWERS)
-    }
-
-    /**
-     * Data-access layer defense-in-depth gate verifying whether [viewerUid] is permitted to view
-     * [targetUid]'s profile details under [visibility] and [selectedViewerUids].
-     */
-    fun canViewProfile(
-        viewerUid: String,
-        targetUid: String,
-        visibility: ProfileVisibility,
-        isMutualFriend: Boolean,
-        selectedViewerUids: Collection<String>
-    ): Boolean {
-        if (viewerUid.isBlank() || targetUid.isBlank()) return false
-        if (viewerUid == targetUid) return true
-        return when (visibility) {
-            ProfileVisibility.EVERYONE -> true
-            ProfileVisibility.MUTUAL_FRIENDS -> isMutualFriend
-            ProfileVisibility.SELECTED_FRIENDS -> viewerUid in selectedViewerUids
-        }
-    }
-
-    fun canViewDirectoryEntry(
-        viewerUid: String,
-        entry: UserDirectoryEntry,
-        isMutualFriend: Boolean
-    ): Boolean {
-        return canViewProfile(
-            viewerUid = viewerUid,
-            targetUid = entry.uid,
-            visibility = ProfileVisibility.fromRaw(entry.profileVisibility),
-            isMutualFriend = isMutualFriend,
-            selectedViewerUids = entry.selectedProfileViewerUids
-        )
-    }
-
-    fun canViewPresence(
-        viewerUid: String,
-        presence: UserPresence,
-        isMutualFriend: Boolean
-    ): Boolean {
-        if (viewerUid.isBlank() || presence.uid.isBlank()) return false
-        if (viewerUid == presence.uid) return true
-        if (presence.viewerUids.isNotEmpty() && viewerUid !in presence.viewerUids) {
-            return false
-        }
-        return canViewProfile(
-            viewerUid = viewerUid,
-            targetUid = presence.uid,
-            visibility = ProfileVisibility.fromRaw(presence.profileVisibility),
-            isMutualFriend = isMutualFriend,
-            selectedViewerUids = presence.viewerUids
-        )
-    }
-}
-
-/**
- * Governs non-essential background network usage (`allowBackgroundData`) while respecting
- * Android's system Data Saver restriction and never breaking essential authentication,
- * security checks, or incoming call delivery.
+ * Respects Android's system connectivity and OS Data Saver restrictions for non-essential
+ * background work while keeping foreground sessions, Firebase Auth, and incoming call signaling intact.
  */
 object BackgroundDataPolicy {
 
@@ -182,11 +74,8 @@ object BackgroundDataPolicy {
 
     /**
      * Returns true when non-essential background work (periodic update checks, periodic chat
-     * summary polling, background presence heartbeats) is permitted.
-     *
-     * Essential foreground sessions, Firebase Auth token refreshes, security verification,
-     * and OS-delivered high-priority incoming call signaling remain exempt so calls and
-     * authentication are never broken.
+     * summary polling, background presence heartbeats) is permitted by Android connectivity
+     * and OS Data Saver status.
      */
     fun isNonEssentialBackgroundDataAllowed(
         context: Context,
@@ -202,9 +91,11 @@ object BackgroundDataPolicy {
         settings: AppSettings,
         networkState: DeviceNetworkState
     ): Boolean {
-        if (!settings.allowBackgroundData) return false
         if (networkState.networkKind == ActiveNetworkKind.OFFLINE) return false
         if (networkState.isAndroidBackgroundDataRestricted) return false
+        if (settings.dataSaverEnabled && networkState.networkKind == ActiveNetworkKind.MOBILE_OR_METERED) {
+            return false
+        }
         return true
     }
 
@@ -214,10 +105,12 @@ object BackgroundDataPolicy {
 }
 
 /**
- * Evaluates independent Wi-Fi and Mobile Data auto-download preferences per media type
- * (`IMAGE`, `VIDEO`, `AUDIO`, `DOCUMENT`), respecting Android connectivity and Data Saver.
+ * Evaluates automatic media downloads using the active Data Saver setting and Android network state.
  *
- * Manual user-initiated downloads ALWAYS bypass this policy.
+ * - On unmetered Wi-Fi: allows automatic media download.
+ * - On mobile / metered data: blocks automatic downloads when Data Saver or Android OS Data Saver
+ *   is enabled; otherwise auto-downloads images only.
+ * - Manual user-initiated downloads ALWAYS bypass this policy.
  */
 object MediaAutoDownloadPolicy {
 
@@ -241,12 +134,12 @@ object MediaAutoDownloadPolicy {
         if (messageType == ChatMessageType.TEXT) return false
         return when (networkState.networkKind) {
             ActiveNetworkKind.OFFLINE -> false
-            ActiveNetworkKind.WIFI_OR_UNMETERED -> settings.wifiAutoDownload.allows(messageType)
+            ActiveNetworkKind.WIFI_OR_UNMETERED -> true
             ActiveNetworkKind.MOBILE_OR_METERED -> {
                 if (settings.dataSaverEnabled || networkState.isAndroidBackgroundDataRestricted) {
                     false
                 } else {
-                    settings.mobileAutoDownload.allows(messageType)
+                    messageType == ChatMessageType.IMAGE
                 }
             }
         }
@@ -254,22 +147,14 @@ object MediaAutoDownloadPolicy {
 }
 
 /**
- * Applies user-selected [MediaDisplayResolution] (`Low`, `Medium`, `High`) to image previews,
- * video thumbnails, and adaptive video playback track bounds without modifying original files.
+ * Applies Data Saver bounds to media previews and adaptive video playback without modifying
+ * original uploaded files.
  */
-object MediaResolutionPolicy {
+object MediaDisplayBounds {
+    fun imagePreviewMaxPx(dataSaverEnabled: Boolean): Int = if (dataSaverEnabled) 640 else 1080
 
-    fun imagePreviewMaxPx(resolution: MediaDisplayResolution): Int = resolution.maxPreviewPx
+    fun videoThumbnailMaxPx(dataSaverEnabled: Boolean): Int = if (dataSaverEnabled) 360 else 720
 
-    fun videoThumbnailMaxPx(resolution: MediaDisplayResolution): Int = when (resolution) {
-        MediaDisplayResolution.DATA_SAVER -> 360
-        MediaDisplayResolution.STANDARD -> 720
-        MediaDisplayResolution.HIGH -> 1280
-    }
-
-    fun maxVideoPlaybackDimensions(resolution: MediaDisplayResolution): Pair<Int, Int>? = when (resolution) {
-        MediaDisplayResolution.DATA_SAVER -> 480 to 854
-        MediaDisplayResolution.STANDARD -> 1080 to 1920
-        MediaDisplayResolution.HIGH -> null // Unrestricted original quality
-    }
+    fun maxVideoPlaybackDimensions(dataSaverEnabled: Boolean): Pair<Int, Int>? =
+        if (dataSaverEnabled) 480 to 854 else null
 }

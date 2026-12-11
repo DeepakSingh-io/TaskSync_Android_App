@@ -5,6 +5,7 @@ import com.example.data.TaskPriority
 import com.example.ui.theme.AppThemeAccent
 import com.google.firebase.Timestamp
 import com.google.firebase.firestore.DocumentId
+import com.google.firebase.firestore.Exclude
 import com.google.firebase.firestore.IgnoreExtraProperties
 import com.google.firebase.firestore.ServerTimestamp
 
@@ -12,9 +13,13 @@ import com.google.firebase.firestore.ServerTimestamp
 @IgnoreExtraProperties
 data class UserProfile(
     @DocumentId val id: String = "",
-    val userId: String = "",
-    val handle: String = "",
+    val uid: String = "",
+    val publicId: String = "",
+    val username: String = "",
     val displayName: String = "",
+    val email: String = "",
+    val photoUrl: String = "",
+    val publicIdVersion: Int = 2,
     val chatPublicKey: String? = null,
     val avatarBase64: String? = null,
     val showOnlineStatus: Boolean = true,
@@ -23,6 +28,15 @@ data class UserProfile(
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 ) {
+    @get:Exclude
+    val userId: String
+        get() = uid.ifBlank { id }
+
+    @get:Exclude
+    val handle: String
+        get() = publicId
+
+    @get:Exclude
     val themeAccentEnum: AppThemeAccent
         get() = AppThemeAccent.fromKey(themeAccent)
 }
@@ -32,15 +46,19 @@ data class UserProfile(
 data class UserDirectoryEntry(
     @DocumentId val id: String = "",
     val uid: String = "",
-    val handle: String = "",
+    val publicId: String = "",
+    val username: String = "",
     val displayName: String = "",
+    val photoUrl: String = "",
     val chatPublicKey: String? = null,
     val avatarBase64: String? = null,
-    val profileVisibility: String = "EVERYONE",
-    val selectedProfileViewerUids: List<String> = emptyList(),
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
-)
+) {
+    @get:Exclude
+    val handle: String
+        get() = publicId
+}
 
 @Keep
 @IgnoreExtraProperties
@@ -576,7 +594,7 @@ data class CallVideoFrame(
 data class CallMediaSettingsRecord(
     val videoResolution: String = CallVideoResolution.MEDIUM.name,
     val noiseCancellationDefault: Boolean = true,
-    val startAudioOnSpeaker: Boolean = false,
+    val startAudioOnSpeaker: Boolean = true,
     val allowIncomingCalls: Boolean = true,
     val vibrateOnIncomingCall: Boolean = true,
     val silenceUnknownCallers: Boolean = false,
@@ -599,6 +617,69 @@ data class AccountPreferencesRecord(
     val readReceiptsEnabled: Boolean = true,
     val vaultAutoLockTimeout: String = "ONE_MIN",
     @ServerTimestamp val updatedAt: Timestamp? = null
+)
+
+@Keep
+@IgnoreExtraProperties
+data class FriendGroup(
+    @DocumentId val id: String = "",
+    val name: String = "",
+    val description: String = "",
+    val createdByUid: String = "",
+    val adminUids: List<String> = emptyList(),
+    val memberUids: List<String> = emptyList(),
+    val memberNames: Map<String, String> = emptyMap(),
+    val avatarColorIndex: Int = 0,
+    val lastMessagePreview: String = "",
+    val lastMessageSenderUid: String = "",
+    val lastMessageSenderName: String = "",
+    val lastMessageAtMillis: Long = 0L,
+    val lastMessageType: String = ChatMessageType.TEXT.name,
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+) {
+    fun isAdmin(uid: String): Boolean = uid in adminUids || uid == createdByUid
+
+    fun memberDisplayName(uid: String): String =
+        memberNames[uid]?.trim()?.takeIf { it.isNotEmpty() } ?: "Member"
+}
+
+@Keep
+@IgnoreExtraProperties
+data class GroupChatMessage(
+    @DocumentId val id: String = "",
+    val groupId: String = "",
+    val senderUid: String = "",
+    val senderName: String = "",
+    val text: String = "",
+    val messageType: String = ChatMessageType.TEXT.name,
+    val attachmentName: String? = null,
+    val attachmentMimeType: String? = null,
+    val attachmentSizeBytes: Long = 0L,
+    val attachmentDurationSec: Int = 0,
+    val attachmentChunkCount: Int = 0,
+    val inlineMediaBase64: String? = null,
+    val deletedForEveryone: Boolean = false,
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+) {
+    @get:Exclude
+    val messageTypeEnum: ChatMessageType
+        get() = ChatMessageType.fromRaw(messageType)
+
+    @get:Exclude
+    val timestampMillis: Long
+        get() = (createdAt?.seconds ?: (System.currentTimeMillis() / 1000L)) * 1000L
+}
+
+@Keep
+@IgnoreExtraProperties
+data class GroupMediaChunk(
+    @DocumentId val id: String = "",
+    val chunkIndex: Int = 0,
+    val senderUid: String = "",
+    val dataBase64: String = "",
+    @ServerTimestamp val createdAt: Timestamp? = null
 )
 
 

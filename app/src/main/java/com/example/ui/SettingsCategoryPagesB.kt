@@ -1,14 +1,10 @@
 package com.example.ui
 
 import android.Manifest
-import android.app.Activity
 import android.content.pm.PackageManager
-import android.graphics.BitmapFactory
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
@@ -16,7 +12,6 @@ import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -36,115 +31,76 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
-import androidx.compose.material.icons.automirrored.filled.OpenInNew
-import androidx.compose.material.icons.filled.AccessibilityNew
-import androidx.compose.material.icons.filled.AddPhotoAlternate
 import androidx.compose.material.icons.filled.Animation
-import androidx.compose.material.icons.filled.Apps
-import androidx.compose.material.icons.filled.AudioFile
 import androidx.compose.material.icons.filled.Block
-import androidx.compose.material.icons.filled.Call
-import androidx.compose.material.icons.filled.CellTower
 import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Compress
 import androidx.compose.material.icons.filled.Contrast
 import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.DataSaverOn
-import androidx.compose.material.icons.filled.Description
-import androidx.compose.material.icons.filled.Devices
 import androidx.compose.material.icons.filled.DoneAll
 import androidx.compose.material.icons.filled.EnhancedEncryption
 import androidx.compose.material.icons.filled.FontDownload
-import androidx.compose.material.icons.filled.FormatSize
-import androidx.compose.material.icons.filled.Group
-import androidx.compose.material.icons.filled.HighQuality
-import androidx.compose.material.icons.filled.History
-import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.LightMode
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Palette
-import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.Policy
 import androidx.compose.material.icons.filled.RadioButtonChecked
-import androidx.compose.material.icons.filled.RecordVoiceOver
-import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.RestartAlt
-import androidx.compose.material.icons.filled.Restore
 import androidx.compose.material.icons.filled.Schedule
-import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.SettingsBrightness
-import androidx.compose.material.icons.filled.Sync
-import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.UploadFile
-import androidx.compose.material.icons.filled.VerifiedUser
 import androidx.compose.material.icons.filled.Videocam
-import androidx.compose.material.icons.filled.Visibility
-import androidx.compose.material.icons.filled.Wifi
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Checkbox
-import androidx.compose.material3.CheckboxDefaults
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.semantics.role
-import androidx.compose.ui.semantics.selected as semanticsSelected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.setProgress
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -153,34 +109,21 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import java.io.File
-import com.example.R
-import com.example.friends.CallSession
 import com.example.friends.CallVideoResolution
-import com.example.friends.CommunicationPreferences
-import com.example.friends.FriendRecord
-import com.example.friends.MediaAttachmentHelper
-import com.example.friends.MediaShareQuality
-import com.example.notifications.NotificationSettingsStore
 import com.example.settings.AppLockTimeout
 import com.example.settings.AppSettings
 import com.example.settings.AppSettingsStore
-import com.example.settings.AutoDownloadMediaConfig
-import com.example.settings.BackgroundDataPolicy
 import com.example.settings.ChatBackgroundPattern
 import com.example.settings.ChatBubbleStyle
 import com.example.settings.ChatWallpaperStyle
-import com.example.settings.MediaDisplayResolution
-import com.example.settings.ProfileVisibility
 import com.example.settings.VaultAutoLockTimeout
 import com.example.ui.theme.AppThemeAccent
 import com.example.ui.theme.AppThemeMode
-import com.example.ui.theme.BrandHeroNavy
-import com.example.ui.theme.BrandHeroNavyDeep
-import com.google.firebase.Firebase
-import com.google.firebase.auth.auth
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
+import kotlin.math.PI
+import kotlin.math.cos
 import kotlin.math.roundToInt
+import kotlin.math.sin
+import kotlin.math.sqrt
 
 /**
  * Shared reusable chat canvas background modifier applying both the selected
@@ -199,7 +142,8 @@ internal fun Modifier.applyChatCanvasAppearance(
         Color(if (isDark) wallpaper.darkHex else wallpaper.lightHex)
     }
     val accentColor = Color(if (isDark) wallpaper.darkAccentHex else wallpaper.lightAccentHex)
-    val patternTint = if (isDark) Color.White.copy(alpha = 0.06f) else Color.Black.copy(alpha = 0.055f)
+    val patternTint = if (isDark) Color.White.copy(alpha = 0.085f) else Color.Black.copy(alpha = 0.07f)
+    val subtleTint = if (isDark) Color.White.copy(alpha = 0.055f) else Color.Black.copy(alpha = 0.045f)
 
     return this.drawBehind {
         when (pattern) {
@@ -215,10 +159,91 @@ internal fun Modifier.applyChatCanvasAppearance(
                     )
                 )
             }
+            ChatBackgroundPattern.MESH_GLOW -> {
+                drawRect(color = baseColor)
+                val maxDim = maxOf(size.width, size.height).coerceAtLeast(1f)
+                drawRect(
+                    brush = Brush.radialGradient(
+                        colors = listOf(accentColor.copy(alpha = if (isDark) 0.72f else 0.85f), Color.Transparent),
+                        center = Offset(size.width * 0.18f, size.height * 0.22f),
+                        radius = maxDim * 0.65f
+                    )
+                )
+                drawRect(
+                    brush = Brush.radialGradient(
+                        colors = listOf(accentColor.copy(alpha = if (isDark) 0.58f else 0.72f), Color.Transparent),
+                        center = Offset(size.width * 0.86f, size.height * 0.78f),
+                        radius = maxDim * 0.62f
+                    )
+                )
+            }
+            ChatBackgroundPattern.DOODLE_ICONS -> {
+                drawRect(
+                    brush = Brush.verticalGradient(
+                        colors = listOf(baseColor, accentColor.copy(alpha = 0.35f), baseColor)
+                    )
+                )
+                val cell = 54.dp.toPx()
+                val stroke = Stroke(width = 1.35.dp.toPx(), cap = StrokeCap.Round)
+                var row = 0
+                var y = cell * 0.45f
+                while (y < size.height + cell) {
+                    var col = 0
+                    var x = if (row % 2 == 0) cell * 0.45f else cell * 0.95f
+                    while (x < size.width + cell) {
+                        val motif = (row * 3 + col) % 4
+                        val r = 8.5.dp.toPx()
+                        when (motif) {
+                            0 -> {
+                                // Speech bubble doodle
+                                drawRoundRect(
+                                    color = patternTint,
+                                    topLeft = Offset(x - r, y - r * 0.75f),
+                                    size = Size(r * 2f, r * 1.45f),
+                                    cornerRadius = CornerRadius(r * 0.55f, r * 0.55f),
+                                    style = stroke
+                                )
+                            }
+                            1 -> {
+                                // Four-point sparkle doodle
+                                val path = Path().apply {
+                                    moveTo(x, y - r)
+                                    quadraticTo(x, y, x + r, y)
+                                    quadraticTo(x, y, x, y + r)
+                                    quadraticTo(x, y, x - r, y)
+                                    quadraticTo(x, y, x, y - r)
+                                    close()
+                                }
+                                drawPath(path = path, color = patternTint, style = stroke)
+                            }
+                            2 -> {
+                                // Concentric ring doodle
+                                drawCircle(color = patternTint, radius = r * 0.72f, center = Offset(x, y), style = stroke)
+                                drawCircle(color = subtleTint, radius = r * 0.24f, center = Offset(x, y))
+                            }
+                            else -> {
+                                // Mini diamond doodle
+                                val path = Path().apply {
+                                    moveTo(x, y - r * 0.85f)
+                                    lineTo(x + r * 0.75f, y)
+                                    lineTo(x, y + r * 0.85f)
+                                    lineTo(x - r * 0.75f, y)
+                                    close()
+                                }
+                                drawPath(path = path, color = patternTint, style = stroke)
+                            }
+                        }
+                        x += cell
+                        col++
+                    }
+                    y += cell * 0.86f
+                    row++
+                }
+            }
             ChatBackgroundPattern.SUBTLE_DOTS -> {
                 drawRect(color = baseColor)
                 val step = 18.dp.toPx()
-                val radius = 1.6.dp.toPx()
+                val radius = 1.65.dp.toPx()
                 var y = step / 2f
                 while (y < size.height) {
                     var x = step / 2f
@@ -232,7 +257,7 @@ internal fun Modifier.applyChatCanvasAppearance(
             ChatBackgroundPattern.DIAGONAL_LINES -> {
                 drawRect(color = baseColor)
                 val spacing = 22.dp.toPx()
-                val stroke = 1.2.dp.toPx()
+                val stroke = 1.15.dp.toPx()
                 var startX = -size.height
                 while (startX < size.width + size.height) {
                     drawLine(
@@ -241,7 +266,75 @@ internal fun Modifier.applyChatCanvasAppearance(
                         end = Offset(startX + size.height, size.height),
                         strokeWidth = stroke
                     )
+                    drawLine(
+                        color = subtleTint,
+                        start = Offset(startX + size.height, 0f),
+                        end = Offset(startX, size.height),
+                        strokeWidth = stroke * 0.85f
+                    )
                     startX += spacing
+                }
+            }
+            ChatBackgroundPattern.HEX_GRID -> {
+                drawRect(color = baseColor)
+                val r = 18.dp.toPx()
+                val hexW = sqrt(3f) * r
+                val hexH = 1.5f * r
+                val stroke = Stroke(width = 1.1.dp.toPx())
+                var row = 0
+                var cy = r
+                while (cy < size.height + r) {
+                    var cx = if (row % 2 == 0) hexW * 0.5f else hexW
+                    while (cx < size.width + hexW) {
+                        val path = Path()
+                        for (i in 0 until 6) {
+                            val angle = (PI / 3.0 * i - PI / 6.0).toFloat()
+                            val px = cx + r * cos(angle)
+                            val py = cy + r * sin(angle)
+                            if (i == 0) path.moveTo(px, py) else path.lineTo(px, py)
+                        }
+                        path.close()
+                        drawPath(path = path, color = patternTint, style = stroke)
+                        cx += hexW
+                    }
+                    cy += hexH
+                    row++
+                }
+            }
+            ChatBackgroundPattern.TOPO_WAVES -> {
+                drawRect(
+                    brush = Brush.verticalGradient(
+                        colors = listOf(baseColor, accentColor.copy(alpha = 0.28f), baseColor)
+                    )
+                )
+                val waveGap = 24.dp.toPx()
+                val amp = 7.dp.toPx()
+                val stroke = Stroke(width = 1.25.dp.toPx(), cap = StrokeCap.Round)
+                var band = 0
+                var baseY = waveGap * 0.5f
+                while (baseY < size.height + waveGap) {
+                    val path = Path()
+                    val phase = band * 0.9f
+                    var x = 0f
+                    val step = 12.dp.toPx()
+                    var first = true
+                    while (x <= size.width + step) {
+                        val y = baseY + sin((x / 68.dp.toPx()) + phase) * amp
+                        if (first) {
+                            path.moveTo(x, y)
+                            first = false
+                        } else {
+                            path.lineTo(x, y)
+                        }
+                        x += step
+                    }
+                    drawPath(
+                        path = path,
+                        color = if (band % 2 == 0) patternTint else subtleTint,
+                        style = stroke
+                    )
+                    baseY += waveGap
+                    band++
                 }
             }
         }
@@ -753,11 +846,15 @@ internal fun SettingsAppearancePage(
                             Box(
                                 contentAlignment = Alignment.Center,
                                 modifier = Modifier
-                                    .size(44.dp)
+                                    .size(46.dp)
                                     .clip(CircleShape)
-                                    .background(swatchColor)
+                                    .background(
+                                        Brush.linearGradient(
+                                            colors = listOf(swatchColor, swatchBorder)
+                                        )
+                                    )
                                     .border(
-                                        width = if (selected) 2.5.dp else 1.dp,
+                                        width = if (selected) 2.5.dp else 1.2.dp,
                                         color = if (selected) MaterialTheme.colorScheme.primary else swatchBorder,
                                         shape = CircleShape
                                     )
@@ -766,7 +863,7 @@ internal fun SettingsAppearancePage(
                                     Icon(
                                         imageVector = Icons.Filled.Check,
                                         contentDescription = "Selected ${wp.label}",
-                                        tint = MaterialTheme.colorScheme.primary,
+                                        tint = if (isDark) Color.White else MaterialTheme.colorScheme.primary,
                                         modifier = Modifier.size(20.dp)
                                     )
                                 }
@@ -888,18 +985,13 @@ internal fun SettingsAppearancePage(
 @Composable
 internal fun SettingsAccessibilityPage(
     appSettings: AppSettings,
-    callVideoResolution: CallVideoResolution,
-    communicationPreferences: CommunicationPreferences,
     onUpdateSettings: ((AppSettings) -> AppSettings) -> Unit,
-    onSelectCallVideoResolution: (CallVideoResolution) -> Unit,
-    onUpdateCommunicationPreferences: (CommunicationPreferences) -> Unit,
     onRequestResetAllSettings: () -> Unit,
     onFeedback: (String) -> Unit,
     onBack: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
-    val talkBackActive = remember(context) { AppSettingsStore.isSystemScreenReaderActive(context) }
 
     val fontPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
@@ -1043,48 +1135,40 @@ internal fun SettingsAccessibilityPage(
             }
         }
 
-        // Screen Reader, Reduced Animations & High Contrast
+        // System Accessibility & Display Controls
         item(key = "a11y_controls_card") {
             SettingsSectionCard(
-                title = "Visual & Assistive Controls"
+                title = "System & Visual Controls"
             ) {
-                SettingsToggleItem(
-                    icon = Icons.Filled.RecordVoiceOver,
-                    title = "Screen Reader Compatibility",
-                    subtitle = if (talkBackActive) {
-                        "Android TalkBack detected — enhanced spoken labels for chats, media, and Vault are active"
-                    } else if (appSettings.screenReaderEnhanced) {
-                        "Enhanced TalkBack labels, live announcements, and structured focus order enabled"
-                    } else {
-                        "Add detailed spoken labels for chat bubbles, media states, and Vault files"
-                    },
-                    checked = appSettings.screenReaderEnhanced || talkBackActive,
-                    testTag = "a11y_screen_reader_switch",
-                    onCheckedChange = { enabled ->
-                        onUpdateSettings { s -> s.copy(screenReaderEnhanced = enabled) }
-                        onFeedback(
-                            if (enabled) "Screen reader compatibility enabled"
-                            else if (talkBackActive) "Android TalkBack remains active at system level"
-                            else "Screen reader compatibility turned off"
-                        )
-                    }
-                )
-
-                OutlinedButton(
-                    onClick = { AppSettingsStore.openSystemAccessibilitySettings(context) },
-                    shape = RoundedCornerShape(12.dp),
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
                     modifier = Modifier
                         .fillMaxWidth()
                         .heightIn(min = 48.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable(
+                            role = Role.Button,
+                            onClickLabel = "Open Android Accessibility Settings"
+                        ) {
+                            val opened = AppSettingsStore.openSystemAccessibilitySettings(context)
+                            if (!opened) {
+                                onFeedback("Android Accessibility Settings is not available on this device")
+                            }
+                        }
+                        .padding(vertical = 10.dp, horizontal = 4.dp)
                         .testTag("a11y_open_android_accessibility_settings")
                 ) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Filled.OpenInNew,
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp)
+                    Text(
+                        text = "Open Android Accessibility Settings",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.primary
                     )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text("Open Android Accessibility Settings")
+                    Text(
+                        text = "Manage TalkBack, system font size, captions, and device accessibility controls",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                 }
 
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
@@ -1111,103 +1195,6 @@ internal fun SettingsAccessibilityPage(
                         onUpdateSettings { s -> s.copy(highContrastMode = it) }
                         onFeedback(if (it) "High contrast mode enabled" else "Standard contrast restored")
                     }
-                )
-            }
-        }
-
-        // Audio & Media Quality Controls (moved from Chats)
-        item(key = "a11y_audio_media_quality_card") {
-            SettingsSectionCard(
-                title = "Audio & Media Optimization"
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.Videocam,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Text(
-                        text = "Video Call Resolution (${callVideoResolution.label})",
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                }
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState())
-                ) {
-                    CallVideoResolution.entries.forEach { preset ->
-                        FilterChip(
-                            selected = callVideoResolution == preset,
-                            onClick = {
-                                onSelectCallVideoResolution(preset)
-                                onFeedback("Video call resolution set to ${preset.label}")
-                            },
-                            label = { Text(preset.label) },
-                            modifier = Modifier.testTag("call_res_${preset.name.lowercase()}")
-                        )
-                    }
-                }
-
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-
-                SettingsToggleItem(
-                    icon = Icons.Filled.HighQuality,
-                    title = "Auto-Compress Chat Media",
-                    subtitle = "Compress copies before sending without modifying your original device files",
-                    checked = communicationPreferences.autoCompressVideos,
-                    testTag = "comm_compress_video_switch",
-                    onCheckedChange = {
-                        onUpdateCommunicationPreferences(
-                            communicationPreferences.copy(autoCompressVideos = it)
-                        )
-                        onFeedback(
-                            if (it) "Auto-compress chat media enabled" else "Auto-compress chat media turned off"
-                        )
-                    }
-                )
-
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-
-                Text(
-                    text = "Media Display Resolution (${appSettings.mediaDisplayResolution.label})",
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.SemiBold,
-                    modifier = Modifier.accessibleHeading()
-                )
-                Text(
-                    text = appSettings.mediaDisplayResolution.subtitle,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState())
-                ) {
-                    MediaDisplayResolution.entries.forEach { res ->
-                        FilterChip(
-                            selected = appSettings.mediaDisplayResolution == res,
-                            onClick = {
-                                onUpdateSettings { it.copy(mediaDisplayResolution = res) }
-                                onFeedback("Media display resolution set to ${res.label}")
-                            },
-                            label = { Text(res.label) },
-                            modifier = Modifier.testTag("a11y_media_res_${res.name.lowercase()}")
-                        )
-                    }
-                }
-                Text(
-                    text = "Applies to image previews, video thumbnails, and adaptive playback without altering original uploaded files. Audio and document files always render natively.",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
         }
@@ -1256,28 +1243,12 @@ internal fun SettingsAccessibilityPage(
 internal fun SettingsDataNetworksPage(
     appSettings: AppSettings,
     callVideoResolution: CallVideoResolution,
-    communicationPreferences: CommunicationPreferences,
-    calls: List<CallSession>,
     onUpdateSettings: ((AppSettings) -> AppSettings) -> Unit,
     onSelectCallVideoResolution: (CallVideoResolution) -> Unit,
-    onUpdateCommunicationPreferences: (CommunicationPreferences) -> Unit,
     onFeedback: (String) -> Unit,
     onBack: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val context = LocalContext.current
-    var statsRefresh by remember { mutableIntStateOf(0) }
-    val netStats = remember(statsRefresh) { AppSettingsStore.readNetworkUsage(context) }
-
-    val totalCallSeconds = remember(calls) {
-        calls.sumOf { it.resolvedTalkDurationSec.toLong().coerceAtLeast(0L) }
-    }
-    val estimatedCallBytes = remember(totalCallSeconds, callVideoResolution) {
-        // Estimate average combined audio/video bytes from call duration & preset bitrate
-        val avgBytesPerSec = (callVideoResolution.minBitrateBps.toLong() / 8L).coerceAtLeast(8_000L)
-        totalCallSeconds * avgBytesPerSec
-    }
-
     LazyColumn(
         contentPadding = PaddingValues(bottom = 28.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
@@ -1287,391 +1258,84 @@ internal fun SettingsDataNetworksPage(
             SettingsSubPageHeader(title = "Data & Networks", onBack = onBack)
         }
 
-        // Data Saver
+        // Data Saver & Compress Media
         item(key = "data_saver_card") {
             SettingsSectionCard(
-                title = "Data Saver",
-                subtitle = "Control bandwidth usage on metered mobile connections"
+                title = "Data & Media Usage",
+                subtitle = "Optimize bandwidth and file upload sizes across mobile and Wi-Fi networks"
             ) {
                 SettingsToggleItem(
                     icon = Icons.Filled.DataSaverOn,
                     title = "Data Saver",
-                    subtitle = "Lower call video bitrate and reduce media upload sizes",
+                    subtitle = "Lower call video bitrate, reduce media upload sizes, and pause automatic downloads on mobile data",
                     checked = appSettings.dataSaverEnabled,
                     testTag = "net_data_saver_switch",
                     onCheckedChange = { enabled ->
-                        onUpdateSettings {
-                            it.copy(
-                                dataSaverEnabled = enabled,
-                                callLowDataMode = if (enabled) true else it.callLowDataMode
-                            )
-                        }
+                        onUpdateSettings { it.copy(dataSaverEnabled = enabled) }
                         if (enabled) {
                             onSelectCallVideoResolution(CallVideoResolution.LOW)
-                            onFeedback("Data Saver ON — video calls capped to Low bitrate")
+                            onFeedback("Data Saver ON — video calls capped to Low bitrate and mobile auto-downloads paused")
+                        } else {
+                            onFeedback("Data Saver OFF")
                         }
                     }
                 )
-            }
-        }
 
-        // Background Data
-        item(key = "background_data_card") {
-            val systemBgRestricted = remember(statsRefresh) {
-                BackgroundDataPolicy.isSystemRestrictedOnCurrentNetwork(context)
-            }
-            SettingsSectionCard(
-                title = "Background Data",
-                subtitle = "Control non-essential background sync and system data usage"
-            ) {
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
                 SettingsToggleItem(
-                    icon = Icons.Filled.Sync,
-                    title = "Background Data Usage",
-                    subtitle = if (appSettings.allowBackgroundData) {
-                        "ON — Permitted background message summary polling and update checks run automatically"
-                    } else {
-                        "OFF — Non-essential background sync and update checks are paused; sign-in security and incoming calls remain protected"
-                    },
-                    checked = appSettings.allowBackgroundData,
-                    testTag = "net_bg_data_switch",
+                    icon = Icons.Filled.Compress,
+                    title = "Compress Media",
+                    subtitle = "Automatically compress photos and videos before sending for faster uploads and lower data usage",
+                    checked = appSettings.compressMediaEnabled,
+                    testTag = "net_compress_media_switch",
                     onCheckedChange = { enabled ->
-                        onUpdateSettings { s -> s.copy(allowBackgroundData = enabled) }
-                        onFeedback(
-                            if (enabled) "Background data enabled"
-                            else "Background data restricted — incoming calls remain active"
-                        )
+                        onUpdateSettings { it.copy(compressMediaEnabled = enabled) }
+                        onFeedback(if (enabled) "Media compression enabled" else "Sending original media quality")
                     }
                 )
-
-                if (systemBgRestricted) {
-                    Surface(
-                        shape = RoundedCornerShape(10.dp),
-                        color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.6f),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text(
-                            text = "Android Data Saver is currently restricting background data on this metered network.",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSecondaryContainer,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
-                        )
-                    }
-                }
-
-                OutlinedButton(
-                    onClick = { AppSettingsStore.openSystemDataUsageSettings(context) },
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 48.dp)
-                        .testTag("net_open_android_data_usage")
-                ) {
-                    Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text("Android Data Usage Settings")
-                }
             }
         }
 
-        // Wi-Fi Auto-Download (per media type)
-        item(key = "wifi_auto_download_card") {
-            val wifiCfg = appSettings.wifiAutoDownload
+        // Video Call Resolution
+        item(key = "net_video_call_resolution_card") {
             SettingsSectionCard(
-                title = "Wi-Fi Auto-Download",
-                subtitle = "Automatically download selected media types when connected to Wi-Fi"
+                title = "Video Call Resolution",
+                subtitle = "Choose target video quality for calls on your network"
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.fillMaxWidth()
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Icon(
-                        imageVector = Icons.Filled.Wifi,
+                        imageVector = Icons.Filled.Videocam,
                         contentDescription = null,
                         tint = MaterialTheme.colorScheme.primary,
                         modifier = Modifier.size(18.dp)
                     )
                     Text(
-                        text = "When using Wi-Fi (${wifiCfg.summaryLabel()})",
+                        text = "Video Call Resolution (${callVideoResolution.label})",
                         style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.SemiBold,
-                        modifier = Modifier.accessibleHeading()
+                        fontWeight = FontWeight.SemiBold
                     )
                 }
-                SettingsToggleItem(
-                    icon = Icons.Filled.Image,
-                    title = "Images",
-                    subtitle = "Auto-download photos over Wi-Fi",
-                    checked = wifiCfg.images,
-                    testTag = "net_wifi_autodl_images",
-                    onCheckedChange = { checked ->
-                        onUpdateSettings { s ->
-                            val updated = s.wifiAutoDownload.copy(images = checked)
-                            s.copy(wifiAutoDownload = updated, autoDownloadWifi = updated.toLegacyPolicy())
-                        }
-                    }
-                )
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                SettingsToggleItem(
-                    icon = Icons.Filled.Videocam,
-                    title = "Videos",
-                    subtitle = "Auto-download videos over Wi-Fi",
-                    checked = wifiCfg.videos,
-                    testTag = "net_wifi_autodl_videos",
-                    onCheckedChange = { checked ->
-                        onUpdateSettings { s ->
-                            val updated = s.wifiAutoDownload.copy(videos = checked)
-                            s.copy(wifiAutoDownload = updated, autoDownloadWifi = updated.toLegacyPolicy())
-                        }
-                    }
-                )
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                SettingsToggleItem(
-                    icon = Icons.Filled.AudioFile,
-                    title = "Audio",
-                    subtitle = "Auto-download voice notes and audio over Wi-Fi",
-                    checked = wifiCfg.audio,
-                    testTag = "net_wifi_autodl_audio",
-                    onCheckedChange = { checked ->
-                        onUpdateSettings { s ->
-                            val updated = s.wifiAutoDownload.copy(audio = checked)
-                            s.copy(wifiAutoDownload = updated, autoDownloadWifi = updated.toLegacyPolicy())
-                        }
-                    }
-                )
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                SettingsToggleItem(
-                    icon = Icons.Filled.Description,
-                    title = "Documents",
-                    subtitle = "Auto-download PDFs and files over Wi-Fi",
-                    checked = wifiCfg.documents,
-                    testTag = "net_wifi_autodl_documents",
-                    onCheckedChange = { checked ->
-                        onUpdateSettings { s ->
-                            val updated = s.wifiAutoDownload.copy(documents = checked)
-                            s.copy(wifiAutoDownload = updated, autoDownloadWifi = updated.toLegacyPolicy())
-                        }
-                    }
-                )
-            }
-        }
-
-        // Mobile Data Auto-Download (per media type)
-        item(key = "mobile_auto_download_card") {
-            val mobileCfg = appSettings.mobileAutoDownload
-            val systemRestricted = remember(statsRefresh) {
-                BackgroundDataPolicy.isSystemRestrictedOnCurrentNetwork(context)
-            }
-            SettingsSectionCard(
-                title = "Mobile Data Auto-Download",
-                subtitle = "Independent auto-download rules on cellular or metered networks"
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.CellTower,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Text(
-                        text = "When using Mobile Data (${mobileCfg.summaryLabel()})",
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.SemiBold,
-                        modifier = Modifier.accessibleHeading()
-                    )
-                }
-                if (appSettings.dataSaverEnabled || systemRestricted) {
-                    Surface(
-                        shape = RoundedCornerShape(10.dp),
-                        color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.6f),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text(
-                            text = "Data Saver is active — automatic downloads on mobile data are paused. Tap any attachment to download manually.",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSecondaryContainer,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
-                        )
-                    }
-                }
-                SettingsToggleItem(
-                    icon = Icons.Filled.Image,
-                    title = "Images",
-                    subtitle = "Auto-download photos on mobile data",
-                    checked = mobileCfg.images,
-                    testTag = "net_mobile_autodl_images",
-                    onCheckedChange = { checked ->
-                        onUpdateSettings { s ->
-                            val updated = s.mobileAutoDownload.copy(images = checked)
-                            s.copy(mobileAutoDownload = updated, autoDownloadMobile = updated.toLegacyPolicy())
-                        }
-                    }
-                )
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                SettingsToggleItem(
-                    icon = Icons.Filled.Videocam,
-                    title = "Videos",
-                    subtitle = "Auto-download videos on mobile data",
-                    checked = mobileCfg.videos,
-                    testTag = "net_mobile_autodl_videos",
-                    onCheckedChange = { checked ->
-                        onUpdateSettings { s ->
-                            val updated = s.mobileAutoDownload.copy(videos = checked)
-                            s.copy(mobileAutoDownload = updated, autoDownloadMobile = updated.toLegacyPolicy())
-                        }
-                    }
-                )
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                SettingsToggleItem(
-                    icon = Icons.Filled.AudioFile,
-                    title = "Audio",
-                    subtitle = "Auto-download voice notes and audio on mobile data",
-                    checked = mobileCfg.audio,
-                    testTag = "net_mobile_autodl_audio",
-                    onCheckedChange = { checked ->
-                        onUpdateSettings { s ->
-                            val updated = s.mobileAutoDownload.copy(audio = checked)
-                            s.copy(mobileAutoDownload = updated, autoDownloadMobile = updated.toLegacyPolicy())
-                        }
-                    }
-                )
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                SettingsToggleItem(
-                    icon = Icons.Filled.Description,
-                    title = "Documents",
-                    subtitle = "Auto-download PDFs and files on mobile data",
-                    checked = mobileCfg.documents,
-                    testTag = "net_mobile_autodl_documents",
-                    onCheckedChange = { checked ->
-                        onUpdateSettings { s ->
-                            val updated = s.mobileAutoDownload.copy(documents = checked)
-                            s.copy(mobileAutoDownload = updated, autoDownloadMobile = updated.toLegacyPolicy())
-                        }
-                    }
-                )
-                Text(
-                    text = "Manual downloads always work on any network even when auto-download is turned off.",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-        }
-
-        // Media Upload Settings (moved from Chats)
-        item(key = "media_upload_settings_card") {
-            SettingsSectionCard(
-                title = "Media Upload Preferences",
-                subtitle = "Control outgoing image/file compression quality and filenames"
-            ) {
-                Text(
-                    text = "Media Upload Quality",
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.SemiBold
-                )
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier
                         .fillMaxWidth()
                         .horizontalScroll(rememberScrollState())
                 ) {
-                    MediaShareQuality.entries.forEach { quality ->
+                    CallVideoResolution.entries.forEach { preset ->
                         FilterChip(
-                            selected = communicationPreferences.mediaShareQuality == quality,
+                            selected = callVideoResolution == preset,
                             onClick = {
-                                onUpdateCommunicationPreferences(
-                                    communicationPreferences.copy(mediaShareQuality = quality)
-                                )
-                                onFeedback("Media upload quality set to ${quality.label}")
+                                onSelectCallVideoResolution(preset)
+                                onFeedback("Video call resolution set to ${preset.label}")
                             },
-                            label = { Text(quality.label) },
-                            modifier = Modifier.testTag("media_quality_${quality.name.lowercase()}")
+                            label = { Text(preset.label) },
+                            modifier = Modifier.testTag("call_res_${preset.name.lowercase()}")
                         )
                     }
-                }
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                SettingsToggleItem(
-                    icon = Icons.Filled.PhotoLibrary,
-                    title = "Preserve Original Filenames",
-                    subtitle = "Keep document & media filenames visible inside encrypted chats",
-                    checked = communicationPreferences.preserveOriginalFilenames,
-                    testTag = "comm_preserve_names_switch",
-                    onCheckedChange = {
-                        onUpdateCommunicationPreferences(
-                            communicationPreferences.copy(preserveOriginalFilenames = it)
-                        )
-                    }
-                )
-            }
-        }
-
-        // Network Usage Statistics & Call Data Usage
-        item(key = "network_stats_card") {
-            SettingsSectionCard(
-                title = "Network & Call Data Usage",
-                subtitle = "Live app traffic measured via Android TrafficStats"
-            ) {
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column(verticalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.padding(12.dp)) {
-                        Row(horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
-                            Text("Active Network", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            Text(
-                                text = "${netStats.activeConnectionLabel}${if (netStats.isMetered) " (Metered)" else ""}",
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.SemiBold,
-                                color = MaterialTheme.colorScheme.primary
-                            )
-                        }
-                        Row(horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
-                            Text("Received (Download)", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            Text(MediaAttachmentHelper.formatByteSize(netStats.rxBytesSinceBaseline), style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
-                        }
-                        Row(horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
-                            Text("Sent (Upload)", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            Text(MediaAttachmentHelper.formatByteSize(netStats.txBytesSinceBaseline), style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
-                        }
-                        Row(horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
-                            Text("Estimated Call Data (${calls.size} calls)", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            Text(
-                                text = "${MediaAttachmentHelper.formatSeconds(totalCallSeconds.coerceAtMost(Int.MAX_VALUE.toLong()).toInt())} • ~${MediaAttachmentHelper.formatByteSize(estimatedCallBytes)}",
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                        }
-                    }
-                }
-
-                SettingsToggleItem(
-                    icon = Icons.Filled.Call,
-                    title = "Use Less Data for Calls",
-                    subtitle = "Prefer Low video bitrate & audio-first mode during calls",
-                    checked = appSettings.callLowDataMode,
-                    testTag = "net_call_low_data_switch",
-                    onCheckedChange = { enabled ->
-                        onUpdateSettings { it.copy(callLowDataMode = enabled) }
-                        if (enabled) onSelectCallVideoResolution(CallVideoResolution.LOW)
-                    }
-                )
-
-                OutlinedButton(
-                    onClick = {
-                        AppSettingsStore.resetNetworkUsageBaseline(context)
-                        statsRefresh += 1
-                        onFeedback("Network usage statistics reset")
-                    },
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("net_reset_stats_button")
-                ) {
-                    Text("Reset Network Statistics")
                 }
             }
         }
@@ -1684,12 +1348,8 @@ internal fun SettingsDataNetworksPage(
 
 @Composable
 internal fun SettingsPrivacySecurityPage(
-    currentUserId: String,
-    userEmail: String?,
-    uniqueHandle: String?,
     chatPublicKeyB64: String?,
     showOnlineStatus: Boolean,
-    friends: List<FriendRecord>,
     blockedUsersCount: Int,
     appSettings: AppSettings,
     vaultState: VaultUiState,
@@ -1699,14 +1359,12 @@ internal fun SettingsPrivacySecurityPage(
     onOpenBlockedUsers: () -> Unit,
     onUpdateSettings: ((AppSettings) -> AppSettings) -> Unit,
     onOpenPrivacyPolicy: () -> Unit,
-    onSignOut: () -> Unit,
     onFeedback: (String) -> Unit,
     onBack: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
-    var showSelectContactsDialog by remember { mutableStateOf(false) }
     var permissionRefreshTick by remember { mutableIntStateOf(0) }
 
     DisposableEffect(lifecycleOwner) {
@@ -1716,11 +1374,10 @@ internal fun SettingsPrivacySecurityPage(
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
-        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
     }
-
-    val firebaseUser = remember { Firebase.auth.currentUser }
-    val lastSignInMs = firebaseUser?.metadata?.lastSignInTimestamp ?: 0L
 
     LazyColumn(
         contentPadding = PaddingValues(bottom = 28.dp),
@@ -1943,7 +1600,7 @@ internal fun SettingsPrivacySecurityPage(
             }
         }
 
-        // Visibility Controls (Online Visibility, Last Seen, Profile Visibility — moved from Accessibility)
+        // Visibility Controls (Online Visibility and Last Seen)
         item(key = "privacy_visibility_card") {
             SettingsSectionCard(
                 title = "Visibility"
@@ -1968,168 +1625,6 @@ internal fun SettingsPrivacySecurityPage(
                         onFeedback(if (enabled) "Last seen visible" else "Last seen hidden")
                     }
                 )
-
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Box(
-                            contentAlignment = Alignment.Center,
-                            modifier = Modifier
-                                .size(34.dp)
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.14f))
-                        ) {
-                            Icon(
-                                imageVector = Icons.Filled.Visibility,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(18.dp)
-                            )
-                        }
-                        Text(
-                            text = "Profile Visibility",
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                    }
-                    Text(
-                        text = appSettings.profileVisibility.label,
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.primary
-                    )
-                }
-
-                Text(
-                    text = appSettings.profileVisibility.subtitle,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-
-                // Compact single-row segmented pill selector
-                Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(4.dp)
-                    ) {
-                        ProfileVisibility.entries.forEach { vis ->
-                            val isSelected = appSettings.profileVisibility == vis
-                            val shortLabel = when (vis) {
-                                ProfileVisibility.EVERYONE -> "Everyone"
-                                ProfileVisibility.MUTUAL_FRIENDS -> "Mutual Friends"
-                                ProfileVisibility.SELECTED_FRIENDS -> "Selected Users"
-                            }
-                            Surface(
-                                onClick = {
-                                    onUpdateSettings { it.copy(profileVisibility = vis) }
-                                    if (vis == ProfileVisibility.SELECTED_FRIENDS) {
-                                        showSelectContactsDialog = true
-                                    } else {
-                                        onFeedback("Profile visibility: ${vis.label}")
-                                    }
-                                },
-                                shape = RoundedCornerShape(10.dp),
-                                color = if (isSelected) {
-                                    MaterialTheme.colorScheme.primary
-                                } else {
-                                    Color.Transparent
-                                },
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .heightIn(min = 44.dp)
-                                    .semantics {
-                                        role = Role.RadioButton
-                                        semanticsSelected = isSelected
-                                    }
-                                    .testTag("sec_profile_vis_${vis.name.lowercase()}")
-                            ) {
-                                Box(
-                                    contentAlignment = Alignment.Center,
-                                    modifier = Modifier.padding(horizontal = 4.dp)
-                                ) {
-                                    Text(
-                                        text = shortLabel,
-                                        style = MaterialTheme.typography.labelMedium,
-                                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-                                        color = if (isSelected) {
-                                            MaterialTheme.colorScheme.onPrimary
-                                        } else {
-                                            MaterialTheme.colorScheme.onSurfaceVariant
-                                        },
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-
-                if (appSettings.profileVisibility == ProfileVisibility.SELECTED_FRIENDS) {
-                    val selectedCount = appSettings.selectedProfileViewerUids.count { uid ->
-                        friends.any { it.friendUid == uid }
-                    }
-                    Surface(
-                        onClick = { showSelectContactsDialog = true },
-                        shape = RoundedCornerShape(12.dp),
-                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = 48.dp)
-                            .testTag("sec_choose_selected_contacts_button")
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 12.dp, vertical = 10.dp)
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Filled.Group,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                                Text(
-                                    text = if (selectedCount > 0) {
-                                        "$selectedCount selected user${if (selectedCount == 1) "" else "s"}"
-                                    } else {
-                                        "Choose selected users"
-                                    },
-                                    style = MaterialTheme.typography.labelLarge,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = MaterialTheme.colorScheme.onSurface
-                                )
-                            }
-                            Text(
-                                text = "Edit",
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.primary
-                            )
-                        }
-                    }
-                }
             }
         }
 
@@ -2154,55 +1649,6 @@ internal fun SettingsPrivacySecurityPage(
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.SemiBold
                     )
-                }
-            }
-        }
-
-        // Active Sessions & Connected Devices
-        item(key = "active_sessions_card") {
-            SettingsSectionCard(
-                title = "Active Sessions & Connected Devices"
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Box(
-                        contentAlignment = Alignment.Center,
-                        modifier = Modifier
-                            .size(42.dp)
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(MaterialTheme.colorScheme.primaryContainer)
-                    ) {
-                        Icon(Icons.Filled.Devices, contentDescription = null, tint = MaterialTheme.colorScheme.onPrimaryContainer)
-                    }
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "${Build.MANUFACTURER.replaceFirstChar { it.uppercase() }} ${Build.MODEL}",
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                        Text(
-                            text = "Android ${Build.VERSION.RELEASE} • ${userEmail ?: uniqueHandle ?: "Signed In"}",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        Text(
-                            text = "Session active since: ${formatSettingsTimestamp(lastSignInMs)}",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.primary
-                        )
-                    }
-                }
-                OutlinedButton(
-                    onClick = onSignOut,
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("sec_end_session_button")
-                ) {
-                    Text("End This Session (Log Out)")
                 }
             }
         }
@@ -2282,147 +1728,6 @@ internal fun SettingsPrivacySecurityPage(
                     testTag = "sec_open_privacy_policy",
                     onClick = onOpenPrivacyPolicy
                 )
-            }
-        }
-    }
-
-    if (showSelectContactsDialog) {
-        var draftSelected by remember(appSettings.selectedProfileViewerUids) {
-            mutableStateOf(appSettings.selectedProfileViewerUids)
-        }
-        val darkCardBrush = Brush.linearGradient(listOf(BrandHeroNavy, BrandHeroNavyDeep))
-        Dialog(
-            onDismissRequest = { showSelectContactsDialog = false },
-            properties = DialogProperties(usePlatformDefaultWidth = false)
-        ) {
-            Surface(
-                shape = RoundedCornerShape(24.dp),
-                color = Color.Transparent,
-                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f)),
-                shadowElevation = 12.dp,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 20.dp)
-                    .widthIn(max = 420.dp)
-                    .clip(RoundedCornerShape(24.dp))
-                    .background(darkCardBrush)
-            ) {
-                Column(
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                    modifier = Modifier.padding(20.dp)
-                ) {
-                    Text(
-                        text = "Selected Users",
-                        style = MaterialTheme.typography.titleLarge,
-                        fontWeight = FontWeight.Bold,
-                        color = Color.White,
-                        modifier = Modifier.accessibleHeading()
-                    )
-                    Text(
-                        text = "Only the users checked below will be permitted to view your profile details and presence.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = Color.White.copy(alpha = 0.78f)
-                    )
-                    Column(
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(max = 300.dp)
-                            .verticalScroll(rememberScrollState())
-                    ) {
-                        if (friends.isEmpty()) {
-                            Text(
-                                text = "You have no friends yet. Add friends in Chats to select them here.",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = Color.White.copy(alpha = 0.78f),
-                                modifier = Modifier.padding(vertical = 8.dp)
-                            )
-                        } else {
-                            friends.forEach { friend ->
-                                val isChecked = friend.friendUid in draftSelected
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clip(RoundedCornerShape(10.dp))
-                                        .clickable {
-                                            draftSelected = if (isChecked) {
-                                                draftSelected - friend.friendUid
-                                            } else {
-                                                draftSelected + friend.friendUid
-                                            }
-                                        }
-                                        .padding(vertical = 6.dp, horizontal = 4.dp)
-                                ) {
-                                    Checkbox(
-                                        checked = isChecked,
-                                        onCheckedChange = { checked ->
-                                            draftSelected = if (checked) {
-                                                draftSelected + friend.friendUid
-                                            } else {
-                                                draftSelected - friend.friendUid
-                                            }
-                                        },
-                                        colors = CheckboxDefaults.colors(
-                                            checkedColor = MaterialTheme.colorScheme.primary,
-                                            uncheckedColor = Color.White.copy(alpha = 0.6f),
-                                            checkmarkColor = Color.White
-                                        )
-                                    )
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            text = friend.resolvedDisplayName(null),
-                                            style = MaterialTheme.typography.titleSmall,
-                                            fontWeight = FontWeight.Medium,
-                                            color = Color.White,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                        if (friend.friendHandle.isNotBlank()) {
-                                            Text(
-                                                text = friend.friendHandle,
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = Color.White.copy(alpha = 0.68f)
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        OutlinedButton(
-                            onClick = { showSelectContactsDialog = false },
-                            shape = RoundedCornerShape(14.dp),
-                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.24f)),
-                            colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.White),
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(46.dp)
-                        ) { Text("Cancel") }
-                        Button(
-                            onClick = {
-                                onUpdateSettings {
-                                    it.copy(
-                                        profileVisibility = ProfileVisibility.SELECTED_FRIENDS,
-                                        selectedProfileViewerUids = draftSelected
-                                    )
-                                }
-                                showSelectContactsDialog = false
-                                onFeedback("Profile visibility updated (${draftSelected.size} selected)")
-                            },
-                            shape = RoundedCornerShape(14.dp),
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(46.dp)
-                                .testTag("sec_save_selected_contacts_button")
-                        ) { Text("Save", fontWeight = FontWeight.SemiBold) }
-                    }
-                }
             }
         }
     }

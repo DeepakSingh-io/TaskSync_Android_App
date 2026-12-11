@@ -1,329 +1,392 @@
 #!/usr/bin/env node
 /**
- * MediaChat Controlled Account ID Migration Tool (Dry-Run by Default)
+ * TaskSync Safe 8-Digit Public User ID Migration Tool
  *
- * SAFETY GUARANTEES:
- * - Dry-run by default: makes ZERO writes unless --apply is explicitly passed.
- * - Never blindly regenerates valid existing 8-digit numeric IDs.
- * - Preserves permanent Firebase Authentication UIDs and all user data/relationships.
- * - Creates generic temporary compatibility aliases under account_id_aliases/{oldHandle}.
- * - Contains ZERO hardcoded personal account IDs.
+ * SAFETY DEFAULTS:
+ * - Dry-run by default! Writes ZERO documents unless BOTH `--apply` AND `--confirm-migration` are provided.
+ * - Never deletes Firebase Authentication accounts.
+ * - Never wipes Firestore or deletes chats, messages, friendships, calls, statuses, or profiles.
+ * - Generates a complete dry-run report mapping (oldId, proposedNewPublicId, firebaseUid).
+ * - Creates a full pre-migration JSON backup snapshot before modifying any Firestore document.
+ * - Idempotent on re-run: accounts already migrated to publicIdVersion >= 2 with a valid 1-to-1
+ *   `publicUserIds/{publicId}` mapping are preserved unless `--force-rotate` is explicitly passed.
+ * - Runs a post-migration verification audit automatically after applying changes.
  *
- * Examples:
- *   # 1. Preview migrating a specific UID or handle:
- *   node scripts/migrate_account_ids.js --handle <current-handle> --also-alias <legacy-alias>
+ * Usage:
+ *   # Step 1: Dry-run (safe, read-only, prints/saves proposed mapping report)
+ *   node scripts/migrate_account_ids.js --report-out migration-dry-run.json
  *
- *   # 2. Apply migrating that specific account:
- *   node scripts/migrate_account_ids.js --handle <current-handle> --also-alias <legacy-alias> --apply
- *
- *   # 3. Preview migrating ONLY unmigrated legacy accounts (ID-XXXXXX / ID-XXXXXXXX):
- *   node scripts/migrate_account_ids.js --migrate-legacy
- *
- *   # 4. Preview repairing confirmed anomalies (missing/orphaned directory docs, duplicate collisions):
- *   node scripts/migrate_account_ids.js --repair-anomalies
- *
- *   # 5. Refresh stale friend/blocked/request handle metadata after migration:
- *   node scripts/migrate_account_ids.js --refresh-metadata [--apply]
+ *   # Step 2: Controlled live execution (writes pre-migration backup FIRST, then migrates)
+ *   node scripts/migrate_account_ids.js \
+ *     --apply --confirm-migration \
+ *     --backup-out pre-migration-backup.json \
+ *     --report-out migration-applied-report.json
  */
 
+const fs = require("node:fs");
+const crypto = require("node:crypto");
 const {
-  DATABASE_ID,
-  DEFAULT_ALIAS_TTL_MS,
-  isValidEightDigitId,
-  allocateAccountIdForUid,
-  migrateAccountToFreshId,
+  PUBLIC_ID_VERSION,
+  isValidPublicId,
+  generateSecurePublicId,
+  sanitizeDisplayName,
+  deriveUsername,
+  serializeValue,
+  initAdmin,
+  listAllAuthUsers,
+  parseCliArgs,
 } = require("./account_id_utils");
-const { runReadOnlyAudit } = require("./audit_account_ids");
+const { runAudit } = require("./audit_account_ids");
 
-function parseArgs(argv) {
-  const args = {
-    apply: false,
-    uid: null,
-    handle: null,
-    alsoAliases: [],
-    migrateLegacy: false,
-    repairAnomalies: false,
-    refreshMetadata: false,
-    aliasTtlDays: 90,
-  };
+async function captureBackupSnapshot({ db, authUsers }) {
+  const [usersSnap, publicIdsSnap, legacyDirSnap, legacyAliasSnap, presenceSnap, requestsSnap] =
+    await Promise.all([
+      db.collection("users").get(),
+      db.collection("publicUserIds").get(),
+      db.collection("user_directory").get(),
+      db.collection("account_id_aliases").get(),
+      db.collection("user_presence").get(),
+      db.collection("friend_requests").get(),
+    ]);
 
-  for (let i = 0; i < argv.length; i++) {
-    const token = argv[i];
-    if (token === "--apply") args.apply = true;
-    else if (token === "--uid" && argv[i + 1]) args.uid = argv[++i].trim();
-    else if (token === "--handle" && argv[i + 1]) args.handle = argv[++i].trim().toUpperCase();
-    else if (token === "--also-alias" && argv[i + 1]) args.alsoAliases.push(argv[++i].trim().toUpperCase());
-    else if (token === "--migrate-legacy") args.migrateLegacy = true;
-    else if (token === "--repair-anomalies") args.repairAnomalies = true;
-    else if (token === "--refresh-metadata") args.refreshMetadata = true;
-    else if (token === "--alias-ttl-days" && argv[i + 1]) {
-      const days = Number(argv[++i]);
-      if (Number.isFinite(days) && days >= 0) args.aliasTtlDays = days;
-    }
-  }
-  return args;
-}
+  const users = {};
+  const friendsByOwner = {};
+  const blockedByOwner = {};
 
-async function runMigration(db, args, fieldValue = null) {
-  const FieldValue = fieldValue || { serverTimestamp: () => new Date() };
-  const aliasTtlMs =
-    args.aliasTtlDays > 0 ? args.aliasTtlDays * 24 * 60 * 60 * 1000 : DEFAULT_ALIAS_TTL_MS;
-  const audit = await runReadOnlyAudit(db);
-  const actions = [];
-
-  // 1. Targeted single-account migration by --uid or --handle
-  if (args.uid || args.handle) {
-    let targetUid = args.uid;
-    if (!targetUid && args.handle) {
-      const dirSnap = await db.collection("user_directory").doc(args.handle).get();
-      if (dirSnap.exists && dirSnap.data()?.uid) {
-        targetUid = dirSnap.data().uid;
-      } else {
-        const usersSnap = await db
-          .collection("users")
-          .where("handle", "==", args.handle)
-          .limit(2)
-          .get();
-        if (usersSnap.size === 1) {
-          targetUid = usersSnap.docs[0].id;
-        } else if (usersSnap.size > 1) {
-          throw new Error(
-            `Multiple users share handle ${args.handle}. Specify --uid explicitly.`
-          );
-        }
+  for (const doc of usersSnap.docs) {
+    users[doc.id] = serializeValue(doc.data());
+    const [fSnap, bSnap] = await Promise.all([
+      db.collection("users").doc(doc.id).collection("friends").get(),
+      db.collection("users").doc(doc.id).collection("blocked_users").get(),
+    ]);
+    if (!fSnap.empty) {
+      friendsByOwner[doc.id] = {};
+      for (const fDoc of fSnap.docs) {
+        friendsByOwner[doc.id][fDoc.id] = serializeValue(fDoc.data());
       }
     }
-
-    if (!targetUid) {
-      throw new Error(`No account found matching uid=${args.uid} handle=${args.handle}.`);
-    }
-
-    if (!args.apply) {
-      actions.push({
-        mode: "DRY_RUN",
-        action: "MIGRATE_ACCOUNT_TO_FRESH_8_DIGIT_ID",
-        uid: targetUid,
-        fromHandle: args.handle || "(from users doc)",
-        additionalLegacyAliases: args.alsoAliases,
-        aliasTtlDays: args.aliasTtlDays,
-      });
-    } else {
-      const result = await migrateAccountToFreshId({
-        db,
-        FieldValue,
-        uid: targetUid,
-        additionalLegacyAliases: args.alsoAliases,
-        aliasTtlMs,
-      });
-      actions.push({
-        mode: "APPLIED",
-        action: "MIGRATE_ACCOUNT_TO_FRESH_8_DIGIT_ID",
-        ...result,
-      });
-    }
-  }
-
-  // 2. Migrate ONLY unmigrated legacy accounts (ID-XXXXXX / ID-XXXXXXXX / invalid)
-  if (args.migrateLegacy) {
-    const targets = [...audit.details.legacyAccounts, ...audit.details.invalidAccounts];
-    for (const target of targets) {
-      if (!args.apply) {
-        actions.push({
-          mode: "DRY_RUN",
-          action: "MIGRATE_LEGACY_ACCOUNT",
-          uid: target.uid,
-          previousHandle: target.handle,
-        });
-      } else {
-        const result = await allocateAccountIdForUid({
-          db,
-          FieldValue,
-          uid: target.uid,
-          aliasTtlMs,
-        });
-        actions.push({
-          mode: "APPLIED",
-          action: "MIGRATE_LEGACY_ACCOUNT",
-          uid: target.uid,
-          previousHandle: target.handle,
-          newHandle: result.handle,
-        });
+    if (!bSnap.empty) {
+      blockedByOwner[doc.id] = {};
+      for (const bDoc of bSnap.docs) {
+        blockedByOwner[doc.id][bDoc.id] = serializeValue(bDoc.data());
       }
     }
   }
 
-  // 3. Repair confirmed anomalies ONLY (never touches healthy numeric accounts)
-  if (args.repairAnomalies) {
-    // 3a. Missing directory entries for valid numeric accounts (preserves existing ID)
-    for (const missing of audit.details.missingDirectoryRecords) {
-      if (!isValidEightDigitId(missing.handle)) continue;
-      if (!args.apply) {
-        actions.push({
-          mode: "DRY_RUN",
-          action: "REPAIR_MISSING_DIRECTORY_ENTRY",
-          uid: missing.uid,
-          preservedHandle: missing.handle,
-        });
-      } else {
-        const result = await allocateAccountIdForUid({
-          db,
-          FieldValue,
-          uid: missing.uid,
-          aliasTtlMs,
-        });
-        actions.push({
-          mode: "APPLIED",
-          action: "REPAIR_MISSING_DIRECTORY_ENTRY",
-          uid: missing.uid,
-          preservedHandle: result.handle,
-        });
-      }
-    }
+  const publicUserIds = {};
+  for (const doc of publicIdsSnap.docs) publicUserIds[doc.id] = serializeValue(doc.data());
 
-    // 3b. Directory ownership conflicts (reassigns ONLY the non-owning conflicted UID)
-    for (const broken of audit.details.brokenAccountReferences) {
-      if (broken.type !== "DIRECTORY_OWNERSHIP_CONFLICT") continue;
-      if (!args.apply) {
-        actions.push({
-          mode: "DRY_RUN",
-          action: "RESOLVE_DIRECTORY_OWNERSHIP_CONFLICT",
-          conflictedUid: broken.uid,
-          conflictedHandle: broken.handle,
-          preservedOwnerUid: broken.directoryOwnerUid,
-        });
-      } else {
-        const result = await allocateAccountIdForUid({
-          db,
-          FieldValue,
-          uid: broken.uid,
-          aliasTtlMs,
-        });
-        actions.push({
-          mode: "APPLIED",
-          action: "RESOLVE_DIRECTORY_OWNERSHIP_CONFLICT",
-          conflictedUid: broken.uid,
-          newHandle: result.handle,
-          preservedOwnerUid: broken.directoryOwnerUid,
-        });
-      }
-    }
+  const userDirectory = {};
+  for (const doc of legacyDirSnap.docs) userDirectory[doc.id] = serializeValue(doc.data());
 
-    // 3c. Orphaned directory docs (mismatch or missing user profile)
-    for (const orphan of audit.details.orphanedDirectoryRecords) {
-      if (!args.apply) {
-        actions.push({
-          mode: "DRY_RUN",
-          action: "DELETE_ORPHANED_DIRECTORY_DOC",
-          ...orphan,
-        });
-      } else {
-        await db.collection("user_directory").doc(orphan.dirHandle).delete();
-        actions.push({
-          mode: "APPLIED",
-          action: "DELETE_ORPHANED_DIRECTORY_DOC",
-          ...orphan,
-        });
-      }
-    }
-  }
+  const accountIdAliases = {};
+  for (const doc of legacyAliasSnap.docs) accountIdAliases[doc.id] = serializeValue(doc.data());
 
-  // 4. Refresh stale metadata in user_presence, friends, blocked_users, and friend_requests
-  if (args.refreshMetadata) {
-    for (const stale of audit.details.stalePresenceRecords) {
-      if (!args.apply) {
-        actions.push({ mode: "DRY_RUN", action: "REFRESH_PRESENCE_HANDLE", ...stale });
-      } else {
-        await db.collection("user_presence").doc(stale.uid).update({
-          handle: stale.currentHandle,
-          updatedAt: FieldValue.serverTimestamp(),
-        });
-        actions.push({ mode: "APPLIED", action: "REFRESH_PRESENCE_HANDLE", ...stale });
-      }
-    }
+  const userPresence = {};
+  for (const doc of presenceSnap.docs) userPresence[doc.id] = serializeValue(doc.data());
 
-    for (const stale of audit.details.staleFriendContacts) {
-      if (!args.apply) {
-        actions.push({ mode: "DRY_RUN", action: "REFRESH_FRIEND_HANDLE", ...stale });
-      } else {
-        await db
-          .collection("users")
-          .doc(stale.ownerUid)
-          .collection("friends")
-          .doc(stale.friendUid)
-          .update({
-            friendHandle: stale.currentHandle,
-            updatedAt: FieldValue.serverTimestamp(),
-          });
-        actions.push({ mode: "APPLIED", action: "REFRESH_FRIEND_HANDLE", ...stale });
-      }
-    }
-
-    for (const stale of audit.details.staleBlockedUsers) {
-      if (!args.apply) {
-        actions.push({ mode: "DRY_RUN", action: "REFRESH_BLOCKED_HANDLE", ...stale });
-      } else {
-        await db
-          .collection("users")
-          .doc(stale.ownerUid)
-          .collection("blocked_users")
-          .doc(stale.blockedUid)
-          .update({
-            blockedHandle: stale.currentHandle,
-          });
-        actions.push({ mode: "APPLIED", action: "REFRESH_BLOCKED_HANDLE", ...stale });
-      }
-    }
-
-    for (const stale of audit.details.staleFriendRequests) {
-      const patch = {};
-      if (stale.fromCurrentHandle && stale.fromHandle !== stale.fromCurrentHandle) {
-        patch.fromHandle = stale.fromCurrentHandle;
-      }
-      if (stale.toCurrentHandle && stale.toHandle !== stale.toCurrentHandle) {
-        patch.toHandle = stale.toCurrentHandle;
-      }
-      if (Object.keys(patch).length === 0) continue;
-
-      if (!args.apply) {
-        actions.push({ mode: "DRY_RUN", action: "REFRESH_FRIEND_REQUEST_HANDLE", requestId: stale.requestId, patch });
-      } else {
-        patch.updatedAt = FieldValue.serverTimestamp();
-        await db.collection("friend_requests").doc(stale.requestId).update(patch);
-        actions.push({ mode: "APPLIED", action: "REFRESH_FRIEND_REQUEST_HANDLE", requestId: stale.requestId, patch });
-      }
-    }
-  }
+  const friendRequests = {};
+  for (const doc of requestsSnap.docs) friendRequests[doc.id] = serializeValue(doc.data());
 
   return {
-    dryRun: !args.apply,
-    databaseId: DATABASE_ID,
-    auditSummaryBefore: audit.summary,
-    actions,
+    backupVersion: 1,
+    createdAt: new Date().toISOString(),
+    authUserCount: authUsers.length,
+    collections: {
+      users,
+      publicUserIds,
+      user_directory: userDirectory,
+      account_id_aliases: accountIdAliases,
+      user_presence: userPresence,
+      friend_requests: friendRequests,
+      friendsByOwner,
+      blockedByOwner,
+    },
   };
+}
+
+function allocateFreshPublicId(reservedIds, forbiddenOldId, randomIntFn = crypto.randomInt) {
+  for (let i = 0; i < 1000; i++) {
+    const candidate = generateSecurePublicId(randomIntFn);
+    if (candidate === forbiddenOldId) continue;
+    if (reservedIds.has(candidate)) continue;
+    reservedIds.add(candidate);
+    return candidate;
+  }
+  throw new Error("Unable to allocate a unique 8-digit publicId after 1000 attempts.");
+}
+
+async function runMigration({
+  db,
+  authUsers = [],
+  apply = false,
+  confirmMigration = false,
+  forceRotate = false,
+  backupOut = "",
+  randomIntFn = crypto.randomInt,
+}) {
+  if (apply && !confirmMigration) {
+    throw new Error(
+      "Refusing to mutate Firestore without explicit --confirm-migration flag. Re-run without --apply for a dry-run, or pass both --apply and --confirm-migration."
+    );
+  }
+
+  const preAudit = await runAudit({ db, authUsers });
+  const backupSnapshot = await captureBackupSnapshot({ db, authUsers });
+
+  const usersSnap = await db.collection("users").get();
+  const publicIdsSnap = await db.collection("publicUserIds").get();
+  const legacyDirSnap = await db.collection("user_directory").get();
+  const legacyAliasSnap = await db.collection("account_id_aliases").get();
+
+  const authByUid = new Map(authUsers.map((u) => [u.uid, u]));
+  const existingUsersByUid = new Map(usersSnap.docs.map((d) => [d.id, d.data() || {}]));
+  const existingPublicIds = new Map(publicIdsSnap.docs.map((d) => [d.id, d.data() || {}]));
+
+  // Union of all Firebase Auth accounts and Firestore user profiles (never drops any account)
+  const allUids = Array.from(
+    new Set([...authByUid.keys(), ...existingUsersByUid.keys()])
+  ).sort();
+
+  // Track all reserved IDs: every kept v2 ID + every newly allocated ID + every old ID (so no user receives someone else's old ID during the same migration)
+  const reservedIds = new Set();
+  for (const data of existingUsersByUid.values()) {
+    if (typeof data.publicId === "string" && data.publicId) reservedIds.add(data.publicId);
+    if (typeof data.handle === "string" && data.handle) reservedIds.add(data.handle);
+  }
+  for (const id of existingPublicIds.keys()) {
+    reservedIds.add(id);
+  }
+
+  const planEntries = [];
+  const finalPublicIdByUid = new Map();
+  const keptPublicIds = new Set();
+
+  for (const uid of allUids) {
+    const authUser = authByUid.get(uid) || null;
+    const existing = existingUsersByUid.get(uid) || null;
+    const oldId = (existing && (existing.publicId || existing.handle)) || null;
+    const isAlreadyV2 =
+      Boolean(existing) &&
+      Number(existing.publicIdVersion || 0) >= PUBLIC_ID_VERSION &&
+      isValidPublicId(existing.publicId) &&
+      existingPublicIds.get(existing.publicId)?.uid === uid;
+
+    if (isAlreadyV2 && !forceRotate && !keptPublicIds.has(existing.publicId)) {
+      keptPublicIds.add(existing.publicId);
+      finalPublicIdByUid.set(uid, existing.publicId);
+      planEntries.push({
+        firebaseUid: uid,
+        oldPublicId: existing.publicId,
+        proposedNewPublicId: existing.publicId,
+        action: "SKIP_ALREADY_MIGRATED_V2",
+        preservedProfileFields: {
+          displayName: existing.displayName || "",
+          username: existing.username || "",
+          hasChatPublicKey: Boolean(existing.chatPublicKey),
+        },
+      });
+      continue;
+    }
+
+    const newPublicId = allocateFreshPublicId(reservedIds, oldId, randomIntFn);
+    finalPublicIdByUid.set(uid, newPublicId);
+
+    const displayName = sanitizeDisplayName(
+      (existing && existing.displayName) ||
+        (authUser && authUser.displayName) ||
+        (authUser && authUser.email ? authUser.email.split("@")[0] : ""),
+      "TaskSync User"
+    );
+    const email =
+      (authUser && authUser.email) || (existing && typeof existing.email === "string" ? existing.email : "") || "";
+    const username = deriveUsername(existing && existing.username, displayName, email);
+    const photoUrl =
+      (existing && typeof existing.photoUrl === "string" && existing.photoUrl) ||
+      (authUser && authUser.photoURL) ||
+      "";
+
+    planEntries.push({
+      firebaseUid: uid,
+      oldPublicId: oldId,
+      proposedNewPublicId: newPublicId,
+      action: existing ? "MIGRATE_TO_NEW_PUBLIC_ID" : "CREATE_PROFILE_FOR_AUTH_USER",
+      preservedProfileFields: {
+        displayName,
+        username,
+        hasEmail: Boolean(email),
+        hasPhotoUrl: Boolean(photoUrl),
+        hasChatPublicKey: Boolean(existing && existing.chatPublicKey),
+      },
+      _canonicalPayload: {
+        uid,
+        publicId: newPublicId,
+        username,
+        displayName,
+        email,
+        photoUrl,
+        publicIdVersion: PUBLIC_ID_VERSION,
+        chatPublicKey: (existing && typeof existing.chatPublicKey === "string" && existing.chatPublicKey) || "",
+        showOnlineStatus: typeof existing?.showOnlineStatus === "boolean" ? existing.showOnlineStatus : true,
+        deletionScheduledAtMillis:
+          typeof existing?.deletionScheduledAtMillis === "number" && existing.deletionScheduledAtMillis >= 0
+            ? existing.deletionScheduledAtMillis
+            : 0,
+        createdAt: (existing && existing.createdAt) || new Date(),
+        updatedAt: new Date(),
+      },
+    });
+  }
+
+  const dryRunReport = {
+    mode: apply ? "APPLIED" : "DRY_RUN",
+    generatedAt: new Date().toISOString(),
+    summary: {
+      totalAccountsEvaluated: planEntries.length,
+      accountsToMigrateOrCreate: planEntries.filter((e) => e.action !== "SKIP_ALREADY_MIGRATED_V2").length,
+      accountsAlreadyMigratedSkipped: planEntries.filter((e) => e.action === "SKIP_ALREADY_MIGRATED_V2").length,
+      retiredLegacyDirectoryDocsToRemove: legacyDirSnap.size,
+      retiredLegacyAliasDocsToRemove: legacyAliasSnap.size,
+    },
+    preMigrationAudit: preAudit,
+    mappings: planEntries.map(({ _canonicalPayload, ...publicEntry }) => publicEntry),
+    backupPath: backupOut || null,
+    postMigrationAudit: null,
+  };
+
+  if (!apply) {
+    return { report: dryRunReport, backupSnapshot };
+  }
+
+  // Write pre-migration backup snapshot BEFORE mutating a single Firestore document
+  if (backupOut) {
+    fs.writeFileSync(backupOut, JSON.stringify(backupSnapshot, null, 2), "utf8");
+  }
+
+  // 1. Atomically reserve new publicUserIds and update users/{uid} per user
+  const activePublicIdSet = new Set(finalPublicIdByUid.values());
+  for (const entry of planEntries) {
+    if (entry.action === "SKIP_ALREADY_MIGRATED_V2") continue;
+    const uid = entry.firebaseUid;
+    const newPublicId = entry.proposedNewPublicId;
+    const userRef = db.collection("users").doc(uid);
+    const newPublicIdRef = db.collection("publicUserIds").doc(newPublicId);
+
+    await db.runTransaction(async (tx) => {
+      const idxSnap = await tx.get(newPublicIdRef);
+      if (idxSnap.exists && idxSnap.data()?.uid !== uid) {
+        throw new Error(`Collision detected during apply for publicId ${newPublicId}`);
+      }
+      tx.set(newPublicIdRef, {
+        uid,
+        createdAt: entry._canonicalPayload.updatedAt,
+      });
+      tx.set(userRef, entry._canonicalPayload);
+    });
+  }
+
+  // 2. Remove stale/orphaned publicUserIds entries that no longer correspond to any user's canonical publicId
+  for (const doc of publicIdsSnap.docs) {
+    const mappedUid = doc.data()?.uid;
+    const expectedId = mappedUid ? finalPublicIdByUid.get(mappedUid) : null;
+    if (!activePublicIdSet.has(doc.id) || expectedId !== doc.id) {
+      await doc.ref.delete();
+    }
+  }
+
+  // 3. Remove retired legacy user_directory and account_id_aliases entries so old IDs never resolve
+  for (const doc of legacyDirSnap.docs) {
+    await doc.ref.delete();
+  }
+  for (const doc of legacyAliasSnap.docs) {
+    await doc.ref.delete();
+  }
+
+  // 4. Refresh cached display handles in presence, friends, blocked_users, and friend_requests (preserving all Firebase UIDs!)
+  const presenceSnap = await db.collection("user_presence").get();
+  for (const doc of presenceSnap.docs) {
+    const newId = finalPublicIdByUid.get(doc.id);
+    if (newId && doc.data()?.handle !== newId) {
+      await doc.ref.set({ ...doc.data(), handle: newId, updatedAt: new Date() });
+    }
+  }
+
+  const requestsSnap = await db.collection("friend_requests").get();
+  for (const doc of requestsSnap.docs) {
+    const data = doc.data() || {};
+    const newFrom = finalPublicIdByUid.get(data.fromUid);
+    const newTo = finalPublicIdByUid.get(data.toUid);
+    if ((newFrom && data.fromHandle !== newFrom) || (newTo && data.toHandle !== newTo)) {
+      await doc.ref.set({
+        ...data,
+        fromHandle: newFrom || data.fromHandle,
+        toHandle: newTo || data.toHandle,
+        updatedAt: new Date(),
+      });
+    }
+  }
+
+  for (const ownerUid of allUids) {
+    const [friendsSnap, blockedSnap] = await Promise.all([
+      db.collection("users").doc(ownerUid).collection("friends").get(),
+      db.collection("users").doc(ownerUid).collection("blocked_users").get(),
+    ]);
+    for (const fDoc of friendsSnap.docs) {
+      const peerNewId = finalPublicIdByUid.get(fDoc.id);
+      if (peerNewId && fDoc.data()?.friendHandle !== peerNewId) {
+        await fDoc.ref.set({ ...fDoc.data(), friendHandle: peerNewId, updatedAt: new Date() });
+      }
+    }
+    for (const bDoc of blockedSnap.docs) {
+      const peerNewId = finalPublicIdByUid.get(bDoc.id);
+      if (peerNewId && bDoc.data()?.blockedHandle !== peerNewId) {
+        await bDoc.ref.set({ ...bDoc.data(), blockedHandle: peerNewId });
+      }
+    }
+  }
+
+  // 5. Run automatic post-migration verification audit
+  dryRunReport.postMigrationAudit = await runAudit({ db, authUsers });
+  return { report: dryRunReport, backupSnapshot };
 }
 
 async function main() {
-  const args = parseArgs(process.argv.slice(2));
-  if (!args.uid && !args.handle && !args.migrateLegacy && !args.repairAnomalies && !args.refreshMetadata) {
-    console.log(
-      "Usage: node scripts/migrate_account_ids.js [--uid <uid> | --handle <handle>] [--also-alias <alias>] [--migrate-legacy] [--repair-anomalies] [--refresh-metadata] [--alias-ttl-days 90] [--apply]"
-    );
-    process.exit(1);
+  const flags = parseCliArgs(process.argv.slice(2));
+  const { auth, db } = initAdmin(flags.databaseId);
+  const authUsers = flags.skipAuth ? [] : await listAllAuthUsers(auth);
+
+  const backupOut =
+    flags.backupOut ||
+    (flags.apply ? `pre-migration-backup-${Date.now()}.json` : "");
+
+  const { report } = await runMigration({
+    db,
+    authUsers,
+    apply: flags.apply,
+    confirmMigration: flags.confirmMigration,
+    forceRotate: flags.forceRotate,
+    backupOut,
+  });
+
+  const json = JSON.stringify(report, null, 2);
+  if (flags.reportOut) {
+    fs.writeFileSync(flags.reportOut, json, "utf8");
+    console.log(`Migration report (${report.mode}) written to ${flags.reportOut}`);
+  } else {
+    console.log(json);
   }
 
-  const { initializeApp, applicationDefault } = require("firebase-admin/app");
-  const { getFirestore, FieldValue } = require("firebase-admin/firestore");
-  initializeApp({ credential: applicationDefault() });
-  const db = getFirestore(DATABASE_ID);
-  const result = await runMigration(db, args, FieldValue);
-  console.log(JSON.stringify(result, null, 2));
+  if (flags.apply && report.postMigrationAudit && !report.postMigrationAudit.healthy) {
+    console.error("Post-migration verification detected issues. Review report before proceeding.");
+    process.exitCode = 1;
+  }
 }
 
 if (require.main === module) {
   main().catch((err) => {
-    console.error("Migration script failed:", err);
+    console.error("Migration failed:", err.message || err);
     process.exit(1);
   });
 }
 
-module.exports = { runMigration, parseArgs };
+module.exports = { captureBackupSnapshot, runMigration };
